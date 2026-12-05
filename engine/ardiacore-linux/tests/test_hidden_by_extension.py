@@ -98,14 +98,60 @@ class PatchHiddenRuleTests(unittest.TestCase):
         shown_by_host = body(self.patch, '+void ExtensionTabUtil::SetTabShownByHost(', '+base::CallbackListSubscription')
         self.assertIn('+  if (shown) {\n+    ShowTab(contents);', shown_by_host)
 
-    def test_tabs_stay_hidden_across_an_update_or_a_crash(self):
-        unloaded = body(self.patch, '+  void OnExtensionUnloaded(', '+  void OnExtensionInstalled(')
+    def test_tabs_stay_hidden_across_an_update_a_reload_or_a_crash(self):
+        unloaded = body(self.patch, '+  void OnExtensionUnloaded(', '+  void OnExtensionDisableReasonsChanged(')
         for reason in ('PROFILE_SHUTDOWN', 'UPDATE', 'TERMINATE'):
-            self.assertIn(f'reason != UnloadedExtensionReason::{reason}', unloaded)
+            self.assertIn(f'reason == UnloadedExtensionReason::{reason} ||', unloaded)
+        self.assertIn('(reason == UnloadedExtensionReason::DISABLE &&\n'
+                      '+         ExtensionPrefs::Get(profile_)->HasOnlyDisableReason(\n'
+                      '+             extension->id(), disable_reason::DISABLE_RELOAD))) {\n'
+                      '+      return;\n+    }\n'
+                      '+    ExtensionTabUtil::ShowTabsHiddenBy(profile_, extension->id());', unloaded)
         loaded = body(self.patch, '+  void OnExtensionLoaded(', '+  void OnExtensionUnloaded(')
         self.assertIn('if (!MayHideTabs(*extension)) {', loaded)
         self.assertIn('+  void OnExtensionUninstalled(', self.patch)
         self.assertIn('mojom::APIPermissionID::kTab) ||', self.patch)
+
+    def test_a_disable_or_blocklist_without_an_unload_shows_the_tabs(self):
+        reasons = body(self.patch, '+  void OnExtensionDisableReasonsChanged(', '+  void OnExtensionPrefsUpdated(')
+        self.assertIn('if (!disable_reasons.empty() &&\n'
+                      '+        disable_reasons != DisableReasonSet{disable_reason::DISABLE_RELOAD}) {\n'
+                      '+      ExtensionTabUtil::ShowTabsHiddenBy(profile_, extension_id);', reasons)
+        updated = body(self.patch, '+  void OnExtensionPrefsUpdated(', '+  void OnExtensionPrefsWillBeDestroyed(')
+        self.assertIn('blocklist_prefs::IsExtensionBlocklisted(extension_id,', updated)
+        self.assertIn('ExtensionTabUtil::ShowTabsHiddenBy(profile_, extension_id);', updated)
+
+    def test_losing_both_permissions_at_runtime_shows_the_tabs(self):
+        updated = body(self.patch, '+  void OnExtensionPermissionsUpdated(', '+  void OnPermissionsManagerShutdown(')
+        self.assertIn('if (!MayHideTabs(extension)) {\n'
+                      '+      ExtensionTabUtil::ShowTabsHiddenBy(profile_, extension.id());', updated)
+
+    def test_every_observation_ends_before_its_source_goes_away(self):
+        restorer = body(self.patch, '+class HiddenTabsRestorer ', '+};')
+        for observation, source in (('observation_', 'ExtensionRegistry'),
+                                    ('prefs_observation_', 'ExtensionPrefs'),
+                                    ('permissions_observation_', 'PermissionsManager')):
+            self.assertIn(f'{observation}.Observe({source}::Get(profile));', restorer)
+        shutdown = body(restorer, '+  void OnShutdown(ExtensionRegistry* registry) override {', '+ private:')
+        for observation in ('observation_', 'prefs_observation_', 'permissions_observation_'):
+            self.assertIn(f'+    {observation}.Reset();', shutdown)
+        self.assertIn('OnExtensionPrefsWillBeDestroyed(ExtensionPrefs* prefs) override {\n'
+                      '+    prefs_observation_.Reset();', restorer)
+        self.assertIn('OnPermissionsManagerShutdown() override {\n'
+                      '+    permissions_observation_.Reset();', restorer)
+
+    def test_hide_and_show_reach_only_tabs_the_extension_may_see_and_hold_no_raw_pointer(self):
+        with_ids = body(self.patch, '+TabsWithIds(', '+}  // namespace')
+        self.assertIn('if (!window || !window->IsVisibleToTabsAPIForExtension(\n'
+                      '+                       extension, /*include_dev_tools_windows=*/false)) {', with_ids)
+        self.assertIn('found.push_back(contents->GetWeakPtr());', with_ids)
+        self.assertNotIn('std::vector<content::WebContents*>', with_ids)
+        hide = body(self.patch, '+ExtensionFunction::ResponseAction TabsHideFunction::Run() {', '+ExtensionFunction::ResponseAction TabsShowFunction::Run() {')
+        self.assertIn('include_incognito_information(), extension());', hide)
+        self.assertIn('if (contents && ExtensionTabUtil::HideTab(contents, extension_id())) {', hide)
+        show = body(self.patch, '+ExtensionFunction::ResponseAction TabsShowFunction::Run() {', '+  return RespondNow(NoArguments());')
+        self.assertIn('include_incognito_information(), extension());', show)
+        self.assertIn('if (contents) {\n+      ExtensionTabUtil::ShowTab(contents.get());', show)
 
     def test_tabs_or_tab_hide_grants_the_api(self):
         for name in ('tabs.hide', 'tabs.show'):
