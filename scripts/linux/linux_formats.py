@@ -357,20 +357,21 @@ def deb_md5sums(tree):
     return ''.join(lines)
 
 
-PACKAGE_MANAGER_MODULE = 'ardia-ui/package-manager.js'
+APP_LIBRARY_NAME = 'libardia_app.so'
+PACKAGE_MANAGER_MARKER = 'package-manager'
+PACKAGE_MANAGERS = ('pacman', 'rpm', 'flatpak')
 
 
-def package_manager_module(manager):
-    if manager not in ('pacman', 'rpm', 'flatpak'):
+def package_manager_line(manager):
+    if manager not in PACKAGE_MANAGERS:
         raise ValueError(f'no package manager named {manager!r}')
-    return f'export default "{manager}";'
+    return manager
 
 
 def mark_package_manager(runtime, manager):
-    marker = runtime / PACKAGE_MANAGER_MODULE
-    if not (marker.parent / 'index.html').is_file():
-        raise ValueError(f'{marker.parent} has no index.html to mark as installed by {manager}')
-    marker.write_text(package_manager_module(manager) + '\n')
+    if not (runtime / APP_LIBRARY_NAME).is_file():
+        raise ValueError(f'{runtime} has no {APP_LIBRARY_NAME} to mark as installed by {manager}')
+    (runtime / PACKAGE_MANAGER_MARKER).write_text(package_manager_line(manager) + '\n')
 
 
 def stage_usr(root, tree):
@@ -611,7 +612,7 @@ def flatpak_manifest(source):
                 'install -d /app/lib /app/bin',
                 'cp -a lib/ardia /app/lib/ardia',
                 'chmod 0755 /app/lib/ardia/chrome-sandbox',
-                f"test -f /app/lib/ardia/ardia-ui/index.html && echo '{package_manager_module('flatpak')}' > /app/lib/ardia/{PACKAGE_MANAGER_MODULE}",
+                f"test -f /app/lib/ardia/{APP_LIBRARY_NAME} && echo {package_manager_line('flatpak')} > /app/lib/ardia/{PACKAGE_MANAGER_MARKER}",
                 'ln -s ../lib/ardia/ardia-launch /app/bin/ardia',
                 'install -Dm644 cobalt.ini /app/etc/cobalt.ini',
                 f'sed -e "s/^Icon=ardia$/Icon={FLATPAK_ID}/" share/applications/ardia.desktop > {FLATPAK_ID}.desktop',

@@ -503,8 +503,8 @@ su builder -c 'cd /home/builder/build && makepkg -d --noconfirm >/tmp/makepkg.lo
 pacman -U --noconfirm -dd /home/builder/build/*.pkg.tar.* >/dev/null
 got=$(su builder -c '/usr/lib/ardia/ardia-update kind')
 if [[ "$got" == managed ]]; then echo "ok   pacman install kind: managed"; else echo "FAIL pacman install kind: wanted managed, got '$got'"; exit 1; fi
-marker=$(cat /usr/lib/ardia/ardia-ui/package-manager.js 2>&1 || true)
-if [[ "$marker" == 'export default "pacman";' ]]; then echo "ok   the update dialog is told pacman installed it"; else echo "FAIL the UI isn't told pacman installed Ardia: '$marker'"; exit 1; fi
+marker=$(cat /usr/lib/ardia/package-manager 2>&1 || true)
+if [[ "$marker" == pacman ]]; then echo "ok   the update dialog is told pacman installed it"; else echo "FAIL the app isn't told pacman installed Ardia: '$marker'"; exit 1; fi
 echo "all checks passed"
 CHECK
 
