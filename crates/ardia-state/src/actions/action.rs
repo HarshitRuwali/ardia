@@ -146,6 +146,9 @@ pub enum Action {
     CloseSyncedTabs {
         tabs: Vec<TabId>,
     },
+    CloseTabsClosedElsewhere {
+        tabs: Vec<TabId>,
+    },
     ForgetTabs {
         tabs: Vec<TabId>,
     },
@@ -439,6 +442,9 @@ pub enum Action {
     },
     SetSyncMark {
         mark: String,
+    },
+    RememberFolderLooks {
+        looks: Vec<(BookmarkId, FolderLook)>,
     },
     ForgetSyncRetired {
         profiles: Vec<String>,
