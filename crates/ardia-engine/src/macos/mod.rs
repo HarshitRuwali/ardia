@@ -1343,6 +1343,9 @@ impl BrowserEngine for MacEngine {
             TabCommand::ResolvePasswordPrompt { action, username } => {
                 self.resolve_password(tab, action, username.as_deref(), None)
             }
+            TabCommand::ShowHiddenByExtension => Err(EngineError::Unsupported(
+                "show a tab hidden by an extension on the Mac",
+            )),
             command => self.tab_call(tab, &command, false).map(|_| ()),
         }
     }
