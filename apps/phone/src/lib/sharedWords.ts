@@ -19,6 +19,8 @@ export const actionWords = {
   open: "Open",
   setUp: "Set Up",
   showTabs: "Show Tabs",
+  show: "Show",
+  retry: "Retry",
   update: "Update",
   openSettings: "Open Settings",
   color: "Color",
@@ -72,6 +74,7 @@ export const connectionWords = {
 
 export const incognitoWords = {
   closeIncognitoTabs: "Close Incognito Tabs",
+  closingClears: "Their pages, cookies and history are cleared.",
 } as const;
 
 export const blockingWords = {

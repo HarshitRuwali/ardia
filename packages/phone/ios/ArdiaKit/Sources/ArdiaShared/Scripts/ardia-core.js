@@ -1143,6 +1143,7 @@ const BUILT_IN_ENGINES                          = [
   },
   { id: "perplexity", name: "Perplexity", keyword: "perplexity.ai", url: "https://www.perplexity.ai/search?q=%s" },
   { id: "chatgpt", name: "ChatGPT", keyword: "chatgpt.com", url: "https://chatgpt.com/?q=%s" },
+  { id: "claude", name: "Claude", keyword: "claude.ai", url: "https://claude.ai/new?q=%s" },
   {
     id: "ecosia",
     name: "Ecosia",
@@ -1299,6 +1300,7 @@ __define("packages/core/src/omnibox.ts", function (exports, __require) {
   __export(exports, "withoutJavaScriptScheme", () => withoutJavaScriptScheme);
   __export(exports, "fixupUrl", () => fixupUrl);
   __export(exports, "sameAddress", () => sameAddress);
+  __export(exports, "asciiHostOf", () => asciiHostOf);
   __export(exports, "spacedAddressGuess", () => spacedAddressGuess);
   __export(exports, "searchUrlFor", () => searchUrlFor);
   __export(exports, "resolveInput", () => resolveInput);
@@ -1434,6 +1436,8 @@ function addressKey(url        )         {
 }
 
 const sameAddress = (a        , b        ) => addressKey(a) === addressKey(b);
+
+const asciiHostOf = (url        ) => hostOf(url).replace(/\.$/, "").split(".").map(asciiLabel).join(".");
 
 function spacedAddressGuess(raw        )                {
   const spaced = spacedAddress(raw.trim());
@@ -2767,7 +2771,9 @@ class SecretEscapeError extends Error {
 class Secret                                    {
                    secretKind    ;
 
-          constructor() {}
+          constructor() {
+    void this.secretKind;
+  }
 
   get kind()    {
     return kinds.get(this)     ;
@@ -3043,6 +3049,8 @@ function siteSearchKey(key        , modifiers                        , state    
 __define("packages/core/src/suggest.ts", function (exports, __require) {
   __export(exports, "buildSuggestions", () => buildSuggestions);
   __export(exports, "displayUrl", () => __require("packages/core/src/pageText.ts")["displayUrl"]);
+  __export(exports, "pageKey", () => __require("packages/core/src/pageText.ts")["pageKey"]);
+  __export(exports, "withRootSlash", () => __require("packages/core/src/pageText.ts")["withRootSlash"]);
   __export(exports, "prepareSuggestions", () => __require("packages/core/src/candidatePool.ts")["prepareSuggestions"]);
   __export(exports, "dedupeSuggestions", () => __require("packages/core/src/suggestionRows.ts")["dedupeSuggestions"]);
   __export(exports, "listsRoutesApart", () => __require("packages/core/src/suggestionRows.ts")["listsRoutesApart"]);
@@ -3157,7 +3165,7 @@ function buildSuggestions(raw        , source                  , options        
   let found = 0;
   const top = new TopList(limit + 1);
   const tabTop = new TabList();
-  const typedUrl = scope ? null : fixupUrl(query);
+  const typedUrl = scope ? null : typedSettingsEngineUrl(query) ?? fixupUrl(query);
   const guessedUrl = scope || typedUrl ? null : spacedAddressGuess(query);
   const tabUrls = guessedUrl ? new Map(source.tabs.map((t) => [t.id, t.url])) : null;
   const tabUrl = (tabId                    ) => (tabUrls && tabId ? tabUrls.get(tabId) : undefined);
@@ -3238,14 +3246,28 @@ function buildSuggestions(raw        , source                  , options        
   const target = inline && inlineTarget(q, inline.c);
   const completion = target ? target.text.slice(bare.length) : "";
 
+  const tabsLead = options.switchToOpenTab && websiteFirst && !guessedUrl;
+  const bestTab = tabsLead ? tabTop.items[0] : undefined;
+  const tabLeads = bestTab !== undefined && bestTab.m >= 40 && (!noInline || typedIsPage(bestTab.c.text, q)) ? bestTab : undefined;
+  const siteRoot = tabsLead && target && completion ? target.url.toLowerCase() : null;
+  const rootOf = (url        ) => `${/^https?:\/\/[^/?#]+/i.exec(url)?.[0] ?? ""}/`.toLowerCase();
+  let siteTab                                          ;
+  for (const t of siteRoot ? source.tabs : []) {
+    if (siteTab || !t.url || t.id === options.currentTabId || rootOf(t.url) !== siteRoot) continue;
+    const c = extra.find((x) => x.tabId === t.id) ?? pool.byKey.get(pageKey(t.url));
+    if (c) siteTab = { id: c.tabId ?? t.id, c };
+  }
+  const tabOnSite = siteRoot ? (tabTop.items.find((x) => x.m >= 40 && rootOf(x.c.url) === siteRoot) ?? (siteTab ? { c: siteTab.c, tabId: siteTab.id, m: 0, s: 0 } : undefined)) : undefined;
+  const leadingTab = (x        ) => tag(pageSuggestion(x.c, x.tabId), "matching_tab");
+
   let first            ;
   if (creates.length && /^\S+\s+\S/.test(query)) first = createRow(creates[0] );
   else if (actionMatches[0]?.exact) first = actionRow(actionMatches[0].action);
-  else if (target && completion) first = openTabAt(target.url) ?? tag(known(target.url) ?? { kind: "page", url: target.url, title: "", favicon: target.favicon }, !websiteFirst && "search_first_inline");
+  else if (target && completion) first = openTabAt(target.url) ?? (tabOnSite ? leadingTab(tabOnSite) : tag(known(target.url) ?? { kind: "page", url: target.url, title: "", favicon: target.favicon }, !websiteFirst && "search_first_inline"));
   else if (typedUrl) first = openTabAt(typedUrl) ?? known(typedUrl) ?? { kind: "page", url: typedUrl, title: "", favicon: null };
   else if (extensionMatches.exact) first = extensionMatches.rows[0] ;
-  else if (!guessedUrl && websiteFirst && best && best.m >= 40 && (!noInline || typedIsPage(best.c.text, q))) first = tag(pageSuggestion(best.c, best.tabId), best.c.renamed && "renamed_tab");
-  else first = search;
+  else if (!guessedUrl && websiteFirst && best && best.m >= 40 && (!noInline || typedIsPage(best.c.text, q))) first = tabLeads && !best.tabId && tabLeads.m >= best.m ? leadingTab(tabLeads) : tag(pageSuggestion(best.c, best.tabId), best.c.renamed && "renamed_tab");
+  else first = tabLeads ? leadingTab(tabLeads) : search;
 
   const savedGuess = guessedUrl ? ranked.find((x) => !x.tabId && sameAddress(x.c.url, guessedUrl)) : undefined;
   const guessTab = guessedUrl ? source.tabs.find((t) => t.id !== options.currentTabId && sameAddress(t.url, guessedUrl)) : undefined;
@@ -3276,6 +3298,11 @@ function buildSuggestions(raw        , source                  , options        
   if (guessRow && out.items.includes(guessRow)) tag(guessRow, "spaced_address");
   const shownVia = via.size ? viaOf(items, via) : undefined;
   return shownVia ? { items, completion, via: shownVia } : { items, completion };
+}
+
+function typedSettingsEngineUrl(input        )                {
+  const match = /^(view-source:)?chrome:\/\/settings(?=[/?#]|$)/i.exec(input);
+  return match ? `${match[1] ?? ""}chrome://settings${input.slice(match[0].length)}` : null;
 }
 
 function providerScopeSuggestions(query        , scope             , sections                            , limit        )                   {
@@ -4046,11 +4073,10 @@ const MAX_CONTEXT_WORDS = 5;
 const normalize = (s        ) => s.replace(/\s+/g, " ").trim();
 const wordsOf = (s        ) => normalize(s).split(" ").filter(Boolean);
 
-function occurrences(haystack        , needle        )         {
-  if (!needle) return 0;
-  let count = 0;
-  for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + 1)) count++;
-  return count;
+function hasMultipleMatches(haystack        , needle        )          {
+  if (!needle) return false;
+  const firstMatch = haystack.indexOf(needle);
+  return firstMatch !== -1 && haystack.includes(needle, firstMatch + 1);
 }
 
 const WORD_END = /[\p{L}\p{N}_]+$/u;
@@ -4072,19 +4098,19 @@ function chooseTextFragment(context                  )                      {
   const blocks = selected.split(/\s*\n\s*/).map(normalize).filter(Boolean);
   if (!blocks.length) return null;
   const page = normalize(pageText).toLowerCase();
-  const count = (text        ) => occurrences(page, text.toLowerCase());
+  const isRepeated = (text        ) => hasMultipleMatches(page, text.toLowerCase());
   const all = blocks.flatMap(wordsOf);
   const beforeWords = wordsOf(before);
   const afterWords = wordsOf(after);
 
   if (blocks.length === 1 && all.length <= MAX_EXACT_WORDS) {
     const start = all.join(" ");
-    if (count(start) <= 1) return { start };
+    if (!isRepeated(start)) return { start };
     for (let n = 1; ; n++) {
       const prefix = beforeWords.slice(-n).join(" ");
       const suffix = afterWords.slice(0, n).join(" ");
       const exhausted = n >= MAX_CONTEXT_WORDS || n >= Math.max(beforeWords.length, afterWords.length);
-      if (exhausted || count([prefix, start, suffix].filter(Boolean).join(" ")) <= 1)
+      if (exhausted || !isRepeated([prefix, start, suffix].filter(Boolean).join(" ")))
         return { ...(prefix && { prefix }), start, ...(suffix && { suffix }) };
     }
   }
@@ -4092,10 +4118,10 @@ function chooseTextFragment(context                  )                      {
   const last = wordsOf(blocks[blocks.length - 1] );
   const most = blocks.length === 1 ? Math.floor(all.length / 2) : Math.min(first.length, last.length);
   let n = Math.min(RANGE_WORDS, most);
-  while (n < most && count(first.slice(0, n).join(" ")) > 1) n++;
+  while (n < most && isRepeated(first.slice(0, n).join(" "))) n++;
   const start = first.slice(0, n).join(" ");
   const end = last.slice(-n).join(" ");
-  if (count(start) <= 1 || !beforeWords.length) return { start, end };
+  if (!isRepeated(start) || !beforeWords.length) return { start, end };
   return { prefix: beforeWords.slice(-RANGE_WORDS).join(" "), start, end };
 }
 

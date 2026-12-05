@@ -12,7 +12,9 @@ import type { ConsentToken } from "../telemetry/client";
 import { noteCommandBarKeyDismissal } from "../telemetry/inlineCompletionCounts";
 import { noteBarLoad } from "../telemetry/barLoadFocus";
 import { navigateTyped, noteTypedOpen } from "../plugins/typedAddresses";
+import { noteTypedLoad, typedLoadStart } from "./typedRedirects";
 import { focusHeroBar } from "./barState";
+import { heldBarDismissed } from "./barKeyLoss";
 
 export { isEmptyCardTab };
 
@@ -80,18 +82,23 @@ export function openFromNewTabBar(windowId: string, target: NewTabTarget, url: s
   s.closePanel(windowId);
   const into = target.kind === "into" ? s.tabs[target.tabId] : undefined;
   if (into && into.windowId === windowId && isEmptyCardTab(s, into)) {
+    const start = typedLoadStart(into.id);
     navigateTyped(into.id, url, () => store().navigate(into.id, url));
+    noteTypedLoad(into.id, url, start);
     return noteBarLoad(into.id);
   }
   const group = target.kind === "group" ? s.groups[target.groupId] : undefined;
   if (group && group.windowId === windowId && group.profileId === s.windows[windowId]!.profileId) {
     const id = store().newTabInGroup(group.id);
     if (!id) return;
+    const start = typedLoadStart(id);
     navigateTyped(id, url, () => store().navigate(id, url));
+    noteTypedLoad(id, url, start);
     store().activate(id);
     return noteBarLoad(id);
   }
   const opened = store().newTab(windowId, { url, newTabCommand: true });
+  noteTypedLoad(opened, url);
   noteTypedOpen(opened, url);
   noteBarLoad(opened);
 }
@@ -124,15 +131,18 @@ function noteLaunchCards() {
 
 function dismissBars(except?: string) {
   const s = store();
-  for (const [windowId, ui] of Object.entries(s.windowUi)) if (windowId !== except && ui.panel.newTab) s.closePanel(windowId);
+  for (const [windowId, ui] of Object.entries(s.windowUi)) {
+    if (windowId === except || !ui.panel.newTab) continue;
+    heldBarDismissed(windowId);
+    s.closePanel(windowId);
+  }
 }
 
 export function startNewTabBar() {
   for (const id of Object.keys(store().tabs)) launchTabs.add(id);
   queueMicrotask(noteLaunchCards);
-  if (!NEW_TAB_BAR_POLICY.dismissOnWindowDeactivation) return;
   onAppEvent((e) => {
-    if (e.type === "resignActive" || e.type === "screenLocked") dismissBars();
+    if (e.type === "screenLocked" || (e.type === "resignActive" && NEW_TAB_BAR_POLICY.dismissOnWindowDeactivation)) dismissBars();
   });
   onWindowEvent((e) => {
     if (e.type === "focus") dismissBars(e.id);

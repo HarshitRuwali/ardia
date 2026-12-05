@@ -23,7 +23,7 @@ import {
   noteSidebarPeekClosedWhileResizing,
   noteSidebarPeekFrame,
   noteSidebarPeekRevealHeldBack,
-  noteSidebarScreenEdge,
+  noteSidebarEdgeEvent,
   noteSidebarSlide,
 } from "../../state/telemetry/dockCounts";
 import { ProfileSwipe } from "./ProfileSwipe";
@@ -60,7 +60,7 @@ import {
 import { useTabDrag } from "../../state/drag/tabDrag";
 import { usePeek } from "./usePeek";
 import { useEmptyWindowPeek } from "./useEmptyWindowPeek";
-import { useSidebarLights, useTopStripLights } from "./useDockLights";
+import { useSidebarLights, useStableDuringFramePreview, useTopStripLights } from "./useDockLights";
 import { useCardFrame } from "./cardFrame";
 import { forgetSidebarDock, noteSidebarDock } from "./sidebarDockCheck";
 
@@ -126,10 +126,10 @@ export function DockedLayout({
   const shownWidth = useShownSidebarWidth(windowId);
   const width = dragWidth ?? shownWidth;
   const arc = addressBar && !topTabs && switchOn("sidebarSlide");
-  const toolbarLights = useToolbarLightsCenter();
-  const lights = addressBar && !topTabs ? ARC_LIGHTS_CENTER : toolbarLights;
-  const { dock, away } = useSidebarDock(open, !fullscreen, arc);
   const frame = useCardFrame();
+  const lightPlacement = useStableDuringFramePreview(windowId, { lights: useToolbarLightsCenter(), peekAt: frame.peek });
+  const lights = addressBar && !topTabs ? { ...lightPlacement, lights: ARC_LIGHTS_CENTER } : lightPlacement;
+  const { dock, away } = useSidebarDock(open, !fullscreen, arc);
   const sideInset = right ? inset.right : inset.left;
   const edge = useMemo(
     () =>
@@ -206,7 +206,7 @@ function SidebarDock({
   width: number;
   fullscreen: boolean;
   arc: boolean;
-  lights: readonly [number, number];
+  lights: { lights: readonly [number, number]; peekAt: { left: number; top: number } };
   right: boolean;
   windowWidth: number;
 }) {
@@ -238,9 +238,9 @@ function SidebarDock({
     dismissHoverIn(windowId);
   };
   const peek = usePeek((!open || fullscreen) && !moving, arc, () => edgeOver.current || emptyWindow.held() || peekHeld(windowId), closed, opened);
-  const reveal = () => {
+  const reveal = (throughOverlay = false) => {
     emptyWindow.byHand();
-    if (arm.current.armed) latestPeek.current.show();
+    if (arm.current.armed) latestPeek.current[throughOverlay ? "showThroughOverlay" : "show"]();
     else noteSidebarPeekRevealHeldBack();
   };
   const latestPeek = useRef(peek);
@@ -267,13 +267,13 @@ function SidebarDock({
     if (!watching) return;
     const sub = onWindowEvent((e) => {
       if (e.type !== "sidebarEdge" || e.id !== windowId) return;
-      if (e.screenEdge) noteSidebarScreenEdge(e.screenEdge);
+      noteSidebarEdgeEvent(e);
       const at = latestReveal.current;
       if (e.over && e.screenEdge !== "returned" && !edgeEventReveals(at.state, e.point[0], at.right, at.windowWidth, at.band)) return;
       edgeOver.current = e.over;
       arm.current = edgeSeen(arm.current, "native", e.over);
       if (e.screenEdge === "crossed") dismissHoverIn(windowId);
-      if (e.over) latestReveal.current.reveal();
+      if (e.over) latestReveal.current.reveal(!!e.overlay);
       else latestPeek.current.hide(e.screenEdge === "crossed");
     });
     watchSidebarEdge(windowId, true, nativeHold, right, holding || draggingTab);
@@ -298,7 +298,7 @@ function SidebarDock({
     () => peek.slide.interpolate({ inputRange: [0, 1], outputRange: [-12 * outward, width * outward] }),
     [peek.slide, width, outward],
   );
-  useSidebarLights(windowId, dock, peek.slide, { width, moving, peeking, fullscreen, lights, right, peekAt }, peek.sampleSlide);
+  useSidebarLights(windowId, dock, peek.slide, { width, moving, peeking, fullscreen, lights: lights.lights, right, peekAt: lights.peekAt }, peek.sampleSlide);
   const edgeSide = right ? "right" : "left";
   const sidebar = useMemo(
     () => (

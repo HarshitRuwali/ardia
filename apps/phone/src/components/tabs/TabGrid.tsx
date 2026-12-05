@@ -1,20 +1,22 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { haptics } from "../../state/app/haptics";
 import { Pressable, ScrollView, type ScrollViewInstance, StyleSheet, Text, View, type ViewInstance } from "react-native";
-import Animated, { FadeOut, LinearTransition, useAnimatedStyle } from "react-native-reanimated";
+import Animated, { FadeOut, LinearTransition, runOnUI, useAnimatedStyle } from "react-native-reanimated";
 import type { DeckGeometry } from "../../lib/deckGeometry";
 import { shownTone } from "../../lib/pageTone";
-import { useHeldPageTone } from "../../state/browse/deckHold";
+import { useHeldDeckPicture, useHeldPageTone } from "../../state/browse/deckHold";
 import { menuOpenedHaptic } from "../../state/browse/tabMenus";
 import { display } from "../../state/search/omnibox";
 import type { BrowserTab } from "../../state/tabs/tabModels";
 import { isUnseenReceived } from "../../lib/tabFace";
-import { capsule, ChromeSurface, controlSize, deckChromeLayout, FadeView, font, shadowCss, smoothCorners, stroke, Symbol, TabFace, Tappable, tabsLayout, tabsMotion, usePressStyle, useTheme } from "../ui";
+import { capsule, ChromeSurface, controlSize, deckChromeLayout, FadeView, font, shadowCss, smoothCorners, stroke, PlateSymbol, TabFace, Tappable, tabsLayout, tabsMotion, usePressStyle, useBackdropDark, useTheme } from "../ui";
 import { CardIcon, CardMenu, deckHeaderTitle, ReceivedBadge, type Reads } from "./DeckCard";
 import { CLOSE_TAB, tabCardAccess, tabCardTitle, tabCardTitleText } from "./tabCard";
 import { nativeMenus } from "../ui/MenuTrigger";
 import { deckHeaderBottom } from "./DeckHeader";
 import { centredGridOffset, tabGridCloseSlot, tabGridColumns, tabGridInsets, tabGridLayout, tabGridMotion, tabGridRowHeight, tabGridStartOffset } from "./tabGridLayout";
+import { releaseLiveDeckPreview } from "../../state/browse/deckPull";
+import { deckTurn } from "../../state/browse/deckTurn";
 
 export type GridFrame = { centerX: number; centerY: number; width: number; height: number };
 
@@ -68,7 +70,7 @@ export function TabGrid({ tabs, selectedId, geometry: g, reduceMotion, shown = t
   const leave = FadeOut.duration(tabsMotion.fade);
   return (
     <FadeView testID="tabGrid" top={{ length: tabGridLayout.topFade }} style={[styles.viewport, { top: viewportTop }]}>
-      <ScrollView bounces={false} overScrollMode="never"
+      <ScrollView bounces alwaysBounceVertical={false} overScrollMode="auto"
         testID="tabGridScroll"
         ref={scroll}
         contentOffset={{ x: 0, y: startOffset }}
@@ -76,6 +78,7 @@ export function TabGrid({ tabs, selectedId, geometry: g, reduceMotion, shown = t
           measured.current.viewport = event.nativeEvent.layout.height;
           centre();
         }}
+        onScrollBeginDrag={() => runOnUI(releaseLiveDeckPreview)(deckTurn.live.value)}
         onContentSizeChange={(_width, height) => {
           measured.current.content = height;
           centre();
@@ -110,6 +113,7 @@ type CellProps = { tab: BrowserTab; selected: boolean; width: number; aspect: nu
 const TabGridCell = memo(function TabGridCell({ tab, selected, width, aspect, covering, onOpen, onClose }: CellProps) {
   const theme = useTheme();
   const tone = shownTone(useHeldPageTone(tab.id), tab.themeColorHex);
+  const picture = useHeldDeckPicture(tab, selected);
   const host = display(tab.url).host;
   const title = tabCardTitle(tab, host);
   const open = () => onOpen(tab.id);
@@ -119,6 +123,7 @@ const TabGridCell = memo(function TabGridCell({ tab, selected, width, aspect, co
   const coverStyle = useAnimatedStyle(() => ({ opacity: covering && covering.value === id ? 0 : 1 }), [covering, id]);
   const cardPress = usePressStyle("icon");
   const fill = tone.top ?? theme.canvas;
+  const deckDark = useBackdropDark("deck", false);
   return (
     <View testID="tabGridCellStack" style={styles.cell}>
       <View testID="tabGridHeader" style={styles.header}>
@@ -127,8 +132,8 @@ const TabGridCell = memo(function TabGridCell({ tab, selected, width, aspect, co
           {deckHeaderTitle(tab, title)}
         </Text>
         <Tappable testID="tabGridClose" kind="icon" label={CLOSE_TAB} onPress={close} style={styles.closeSlot}>
-          <ChromeSurface testID="tabGridClosePlate" shape="circle" cornerRadius={CLOSE_CORNER} dark={theme.dark} style={styles.closePlate}>
-            <Symbol name="xmark" size={tabGridLayout.closeGlyph} color={theme.secondaryLabel} />
+          <ChromeSurface testID="tabGridClosePlate" shape="circle" cornerRadius={CLOSE_CORNER} dark={deckDark} style={styles.closePlate}>
+            <PlateSymbol name="xmark" size={tabGridLayout.closeGlyph} role="secondaryLabel" />
           </ChromeSurface>
         </Tappable>
       </View>
@@ -144,8 +149,8 @@ const TabGridCell = memo(function TabGridCell({ tab, selected, width, aspect, co
             style={cardPress}
           >
             <Animated.View testID="tabGridFace" style={[styles.card, { width, height: width / aspect, backgroundColor: fill, boxShadow: shadowCss("card", theme.dark) }, coverStyle]}>
-              <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} />
-              {isUnseenReceived(tab) ? <ReceivedBadge /> : null}
+              <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} picture={picture} />
+              {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={tabsLayout.cardRadius} /> : null}
               <View
                 testID="tabGridEdge"
                 pointerEvents="none"

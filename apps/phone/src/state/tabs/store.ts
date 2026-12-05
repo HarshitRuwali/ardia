@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { newUuid } from "../../lib/ids";
 import { deletePageSnapshots, endPages, endPrivateSession, savePageState, snapshotsCommitted } from "../pages/store";
+import { forgetPrivateFailures } from "../downloads/outcomes";
 import { currentPreferences, setPreference } from "../settings/store";
 import {
   archivedBefore,
@@ -72,7 +73,7 @@ export const setTabProfile = (profileSyncId: string | null) => {
 type PendingWrites = { clearArchived: boolean; put: Map<string, BrowserTab>; remove: Set<string>; releasedPictures: Set<string>; states: Map<string, string | null> };
 
 const pendingWrites = new Map<SqlDatabase, PendingWrites>();
-let flushQueued = false;
+let flushQueued: symbol | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let failedFlushes = 0;
 let writesStalled = false;
@@ -200,7 +201,7 @@ function committed(batch: PendingWrites, put: readonly BrowserTab[], cleared: re
 }
 
 export function flushTabWrites(): boolean {
-  flushQueued = false;
+  flushQueued = null;
   let flushed = true;
   let transient = true;
   for (const [db, batch] of [...pendingWrites]) {
@@ -229,10 +230,11 @@ const nextFrame = (run: () => void) => (typeof requestAnimationFrame === "functi
 
 function flushAfterFrame() {
   if (flushQueued || !pendingWrites.size) return;
-  flushQueued = true;
+  const queued = Symbol();
+  flushQueued = queued;
   nextFrame(() =>
     setTimeout(() => {
-      if (flushQueued) flushTabWrites();
+      if (flushQueued === queued) flushTabWrites();
     }, 0),
   );
 }
@@ -260,6 +262,7 @@ function apply(change: TabsChange, timing: WriteTiming = "now") {
   for (const id of change.endedPages) privateStates.delete(id);
   if (hadPrivate && change.data.privates.length === 0) {
     endPrivateSession();
+    forgetPrivateFailures();
     useTabs.setState({ incognito: false });
   }
 }
@@ -451,7 +454,8 @@ export function setAutoArchiveInterval(interval: AutoArchiveInterval) {
 }
 
 export function setIncognito(incognito: boolean): boolean {
-  if (incognito && !useTabs.getState().incognito && privatePagesRefused()) {
+  if (incognito === useTabs.getState().incognito) return true;
+  if (incognito && privatePagesRefused()) {
     refuseIncognito();
     return false;
   }

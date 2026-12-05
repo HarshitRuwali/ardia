@@ -1,7 +1,6 @@
 package com.ardia.browser
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.view.View
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,13 +59,17 @@ interface Page : AutoCloseable {
 
     fun setDesktopSite(enabled: Boolean)
 
-    fun download(url: String)
+    fun download(url: String, fileName: String? = null)
 
     suspend fun readableContent(): ReadableContent
 
-    suspend fun snapshot(maxWidth: Int = SNAPSHOT_WIDTH, windowCopy: Boolean = true): Bitmap?
+    suspend fun snapshot(maxWidth: Int = SNAPSHOT_WIDTH, windowCopy: Boolean = true): Capture?
 
     suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone?
+
+    suspend fun awaitToneSettled(): Boolean = true
+
+    suspend fun awaitToneRetryAfterTouch(startedAt: Long): Boolean = false
 
     fun saveState(): ByteArray?
 

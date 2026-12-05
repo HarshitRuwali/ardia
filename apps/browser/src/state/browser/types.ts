@@ -63,8 +63,10 @@ export type Tab = {
   customIcon: string | null;
   tileLetters?: string;
   pinnedUrl: string | null;
+  reopenAtPinnedUrl?: boolean;
   page: TabPage;
   openerId: string | null;
+  closeReturnTo?: string;
   linkOpenerId?: string;
   liveItem?: { folderId: string; itemId: string; completed?: true };
   pinKey?: string;
@@ -154,7 +156,7 @@ export type TabSnapshot = Pick<
   Tab,
   "url" | "title" | "favicon" | "pin" | "muted" | "zoom" | "customTitle" | "customIcon" | "profileId"
 > &
-  Partial<Pick<Tab, "pinnedUrl" | "engine" | "lastActiveAt" | "tileLetters">>;
+  Partial<Pick<Tab, "pinnedUrl" | "reopenAtPinnedUrl" | "engine" | "lastActiveAt" | "tileLetters">>;
 
 export type ClosedTab = {
   kind: "tab";

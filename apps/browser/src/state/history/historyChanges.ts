@@ -5,7 +5,7 @@ import { MAX_HISTORY, MAX_VISIT_TIMES } from "./historyLimits";
 
 export type ListChange = Exclude<HistoryChange, { kind: "deleted"; all: true }>;
 export type HistoryGap = `${HistoryChange["kind"]}-${"unloaded" | "moving"}` | "modified-unknown" | "visit-untitled";
-export type NoteGap = (gap: HistoryGap, count?: number) => void;
+export type NoteGap = (gap: HistoryGap, count?: number, url?: string) => void;
 
 type Entry = Readonly<HistoryEntry>;
 type UrlIndex = Map<string, Entry>;
@@ -25,6 +25,8 @@ const urlIndexes = new WeakMap<readonly Entry[], UrlIndex | null>();
 export const historyApplyStats = { indexed: 0, scanned: 0, indexBuilds: 0 };
 
 export const historyListIndexed = (list: readonly Entry[]) => !!urlIndexes.get(list);
+
+export const historyBatchUsesIndex = (changes: readonly ListChange[]) => new Set(changes.flatMap(urlsOf)).size <= MAX_INDEXED_TOUCHES;
 
 export function indexHistoryList(list: readonly Entry[]): boolean {
   let index = urlIndexes.get(list);
@@ -82,17 +84,19 @@ function applyToTouched(changes: readonly ListChange[], touched: Map<string, Tou
           lastVisit: times[times.length - 1]!,
           visitTimes: times,
         };
-        if (!state.entry.title) note?.("visit-untitled");
+        if (!state.entry.title) note?.("visit-untitled", 1, change.url);
         state.moved = true;
         state.seq = ++seq;
         dirty = true;
         break;
       }
       case "modified": {
-        for (const row of new Map(change.rows.map((r) => [r.url, r])).values()) {
+        const rows = [...new Map(change.rows.map((r) => [r.url, r])).values()];
+        const chainHeld = rows.some((r) => touched.get(r.url)?.entry);
+        for (const row of rows) {
           const state = touched.get(row.url);
           const h = state?.entry;
-          if (!h && isWebPageUrl(row.url)) note?.("modified-unknown");
+          if (!h && !chainHeld && isWebPageUrl(row.url)) note?.("modified-unknown");
           if (!state || !h || ((row.title === h.title || !row.title) && row.visits === h.visits)) continue;
           state.entry = { ...h, title: row.title || h.title, visits: row.visits };
           dirty = true;

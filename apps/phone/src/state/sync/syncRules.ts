@@ -35,13 +35,13 @@ export function syncRowSubtitle(status: SyncStatus): StatusLine {
     case "stalled":
       return { text: status.statusText, isWarning: true };
     default:
-      return { text: isSyncOff(status) ? "Every tab, anywhere." : status.statusText, isWarning: false };
+      return { text: isSyncOff(status) ? "Every tab, anywhere." : status.statusText, isWarning: status.hasOversized === true };
   }
 }
 
 export function syncHeroSubtitle(status: SyncStatus): StatusLine {
   if (isSyncOff(status)) return { text: copy().syncHero, isWarning: false };
-  return { text: status.statusText, isWarning: status.attention !== "none" };
+  return { text: status.statusText, isWarning: status.attention !== "none" || status.hasOversized === true };
 }
 
 export const bannerNeedsAction = (phase: SyncPhase) => phase === "needsFolderAccess" || phase === "locked" || phase === "reset";
@@ -67,6 +67,7 @@ export function connectMessage(result: ConnectResult): string | null {
     case "cancelled":
       return null;
     case "invalidPhrase":
+    case "driveUnavailable":
       return result.problem;
     case "mismatch":
       return "This recovery phrase doesn’t match the synced data in this folder. Check the phrase, or choose the folder your other devices sync to.";
@@ -158,6 +159,19 @@ export function shownProfile(view: SyncedView, status: Pick<SyncStatus, "isEnabl
   return shown ?? profileOf(view, status.selectedProfileId ?? view.selectedProfileId);
 }
 
+export function launchSpace(view: SyncedView, status: Pick<SyncStatus, "isEnabled" | "selectedProfileId">, picked: string | null): SyncedProfile | null {
+  if (!status.isEnabled) return null;
+  return (picked !== null ? view.profiles.find((p) => p.syncId === picked) : undefined) ?? shownProfile(view, status);
+}
+
+export const pickAfterView = (picked: string | null, view: SyncedView) => (picked !== null && view.selectedProfileId === picked ? null : picked);
+
+export const syncViewLoaded = (view: SyncedView, received: boolean) => received && view.cacheRead !== false;
+
+export function startupPatch(status: SyncStatus | null, view: SyncedView | null, seen: { status: boolean; view: boolean }): { status?: SyncStatus; view?: SyncedView } {
+  return { ...(status && !seen.status ? { status } : {}), ...(view && !seen.view ? { view } : {}) };
+}
+
 export function sendReceivers(view: SyncedView, profileId: string | null): SyncedDevice[] {
   const profile = view.profiles.find((p) => p.syncId === profileId);
   if (!profile) return [];
@@ -174,6 +188,10 @@ export const receivedToast = (sender: string, count: number) => (count === 1 ? `
 export const sentToast = (device: string) => `Sent to ${device}`;
 
 export const couldNotSendToast = (device: string) => `Couldn’t Send to ${device}`;
+
+export const COULD_NOT_SEND_DETAIL = "Check your connection and try again.";
+
+export const sentDetail = (host: string | null, isPrivate: boolean) => (isPrivate || !host ? null : host);
 
 export const PINNED_TOAST = "Pinned to Your Mac";
 export const COULD_NOT_PIN_TOAST = "Couldn’t Pin to Your Mac";
@@ -227,8 +245,8 @@ export function pinAnnouncement(outcome: PinOutcome, inPageMenu: boolean, copy: 
   return { where: "toast", text: outcome === "pinned" ? PINNED_TOAST : copy.alreadyPinnedToast, icon: "star" };
 }
 
-export function syncNowFeedback(phase: SyncPhase): "success" | "error" | null {
-  if (phase === "updated") return "success";
+export function syncNowFeedback(phase: SyncPhase, hasOversized = false): "success" | "error" | null {
+  if (phase === "updated") return hasOversized ? "error" : "success";
   if (phase === "stalled" || phase === "offline" || phase === "needsFolderAccess" || phase === "locked" || phase === "reset") return "error";
   return null;
 }

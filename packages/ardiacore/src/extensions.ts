@@ -36,6 +36,8 @@ export type InstalledExtension = {
   actionTitle?: string | null;
   actionIcon?: string | null;
   sidePanel?: string | null;
+  newTabPage?: string | null;
+  newTabRank?: number;
 };
 
 export type ExtensionPackage = {
@@ -151,8 +153,11 @@ export type ExtensionsSyncState = {
 
 export type ExtensionsSyncApply = {
   id: string;
-  record: { on: boolean; inc: boolean; pin: boolean } | { removed: true };
-  approval?: { v: string; fps: string[] };
+  record: { on?: boolean; inc?: boolean; pin: boolean } | { removed: true };
+  installOnly?: boolean;
+  reconcileOnly?: boolean;
+  noEnableOn?: boolean;
+  noEnableInc?: boolean;
 };
 
 type ExtensionDisableReason = "user" | "permissions" | "corrupted" | "developer" | "unsupported" | "policy" | "external" | "reload" | "other";
@@ -160,7 +165,7 @@ type ExtensionDisableReason = "user" | "permissions" | "corrupted" | "developer"
 export type ExtensionsLoadHealth = { dropped: number; enabled: number; disabled: Partial<Record<ExtensionDisableReason, number>> };
 
 export type ExtensionsSyncApplied = {
-  state: "invalid" | "kept" | "absent" | "cancelled" | "blocked" | "pending" | "refused" | "updating" | "installed";
+  state: "invalid" | "kept" | "absent" | "cancelled" | "blocked" | "pending" | "queued" | "refused" | "updating" | "installed";
 };
 
 export type SidePanelRequest = { tabId: string | null; extensionId: string; open: boolean };

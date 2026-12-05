@@ -306,6 +306,20 @@ test("a typed or completed address opens, even when a tab has it open: the tab k
   }
 });
 
+test("typed Chromium settings target Chromium, and Ardia settings stay native", () => {
+  const settings = [
+    ["chrome://settings", "chrome://settings"],
+    ["chrome://settings/privacy", "chrome://settings/privacy"],
+    ["ardia://settings", "ardia://settings"],
+    ["ardia://settings/privacy", "ardia://settings/privacy"],
+  ] as const;
+  for (const [typed, expected] of settings) {
+    const first = buildSuggestions(typed, { tabs: [], history: [] }, { now }).items[0];
+    assert.equal(first?.kind, "page", typed);
+    assert.equal(first.url, expected, typed);
+  }
+});
+
 test("a typed address opens as typed: a saved #fragment of the same page never replaces it", () => {
   const portal = "https://example.awsapps.com/start/";
   const bare = "https://example.awsapps.com/start";
@@ -810,6 +824,18 @@ test("two renamed tabs on one page take one leading slot, so a third matching ta
   const listed = rows(buildSuggestions("sprint board", { tabs, history: visited }, { now, preference: "search", remote: SPRINT_REMOTE }).items);
   const firstRemote = listed.findIndex((x) => x.startsWith("suggest:"));
   assert.ok(listed.indexOf(`tab:${url("other")}`) >= 0 && listed.indexOf(`tab:${url("other")}`) < firstRemote, listed.join(", "));
+});
+
+test("in a bar that opens a new tab, a matching open tab on the completed site comes before opening it again", () => {
+  const tabs = [{ id: "dc", url: "https://discord.com/channels/@me", title: "Discord | Friends", favicon: null }];
+  const visited = [...history, { url: "https://discord.com/channels/@me", title: "Discord | Friends", favicon: null, visits: 30, lastVisit: now - 9000 }];
+  for (const typed of ["disc", "Discord"]) {
+    const r = buildSuggestions(typed, { tabs, history: visited }, { now, switchToOpenTab: true });
+    assert.equal(rows(r.items)[0], "tab:https://discord.com/channels/@me", typed);
+    assert.equal(r.via?.[suggestionKey(r.items[0]!)], "matching_tab", typed);
+    assert.equal(r.completion, typed === "disc" ? "ord.com" : ".com", `${typed}: the completion stays`);
+    assert.equal(rows(buildSuggestions(typed, { tabs, history: visited }, { now }).items)[0], "https://discord.com/", `${typed}: the address bar still opens what it completed`);
+  }
 });
 
 test("a typed address switched to keeps its open_tab tag and the address as typed, even with a renamed tab on it", () => {

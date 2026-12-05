@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { haptics } from "../../state/app/haptics";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { appVersion, clearBrowsingData, openFromSettings, websiteDataClearsByTime } from "../../state/settings/actions";
@@ -7,8 +7,11 @@ import { CLEAR_RANGES, clearChoice, clearFooter, clearIsEmpty, clearMessage, cle
 import { AppIcon, appIconLayout, ConfirmSheet, font, settingsLayout, space, Symbol, useTheme, type Confirmation, type SymbolName, Tappable } from "../ui";
 import { copy } from "../../lib/platformCopy";
 import { libraryCredits } from "../../state/settings/libraryCredits";
+import { talkToMeOffered } from "../../state/browseForMe/talkToMe";
 import { ButtonRow, Divider, Group, NavRow, PickerRow, SettingsPage, ToggleRow, ValueRow } from "./SettingsKit";
 import { destinationWords } from "../../lib/sharedWords";
+import { updateRow } from "../../lib/appUpdate";
+import { appUpdatesOffered, markUpdateSeen, openUpdate, pollDownloadProgress, refreshDownload, showingUpdateRow, useAppUpdate } from "../../state/appUpdate/store";
 
 export function ClearDataPage({ onBack = popSettings }: { onBack?: () => void }) {
   const [range, setRange] = useState<ClearRange>("today");
@@ -66,6 +69,34 @@ function LinkRow({ title, icon, url, divider }: { title: string; icon: SymbolNam
   );
 }
 
+const PROGRESS_POLL_MS = 1000;
+
+function UpdateGroup() {
+  const status = useAppUpdate((s) => s.status);
+  const offer = useAppUpdate((s) => s.offer);
+  const handoff = useAppUpdate((s) => s.handoff);
+  const progress = useAppUpdate((s) => s.progress);
+  const row = updateRow(status, offer, handoff, progress);
+  useEffect(() => {
+    void refreshDownload(false);
+    return showingUpdateRow();
+  }, []);
+  useEffect(() => {
+    if (offer) markUpdateSeen();
+  }, [offer, status]);
+  useEffect(() => {
+    if (handoff !== "downloading") return;
+    void pollDownloadProgress();
+    const timer = setInterval(() => void pollDownloadProgress(), PROGRESS_POLL_MS);
+    return () => clearInterval(timer);
+  }, [handoff]);
+  return (
+    <Group>
+      <NavRow title={row.title} icon="arrowDownCircle" detail={row.detail} value={row.actionLabel} valueActs chevron={false} onPress={() => void openUpdate()} />
+    </Group>
+  );
+}
+
 export function AboutPage() {
   const theme = useTheme();
   return (
@@ -79,6 +110,7 @@ export function AboutPage() {
           <Text style={[font.subheadline, { color: theme.secondaryLabel }]}>{appVersion()}</Text>
         </View>
       </View>
+      {appUpdatesOffered() ? <UpdateGroup /> : null}
       <Group footer={copy().privacy}>
         <LinkRow title="ardia.dev" icon="globe" url="https://ardia.dev" divider />
         <LinkRow title="Release Notes" icon="sparkles" url="https://ardia.dev/release-notes" divider />
@@ -91,8 +123,13 @@ export function AboutPage() {
   );
 }
 
+const ARDIA_SOURCE = "https://github.com/ardia-browser/ardia";
+
+const macBrowserCredits = (use: string | null) => (use ? [{ name: "Ardia for Mac", use, license: "GNU General Public License 3.0", url: ARDIA_SOURCE }] : []);
+
 export const dataCredits = () => [
-  { name: "Ardia", use: copy().ardiaCredit, license: "Apache License 2.0", url: "https://github.com/ardia-browser/ardia" },
+  { name: "Ardia", use: "This app.", license: "Apache License 2.0", url: ARDIA_SOURCE },
+  ...macBrowserCredits(copy().macBrowserCredit),
   { name: "EasyList", use: "The list behind Block Ads.", license: "CC BY-SA 3.0 or GPLv3", url: "https://easylist.to" },
   { name: "EasyPrivacy", use: "The list behind Block Trackers.", license: "CC BY-SA 3.0 or GPLv3", url: "https://easylist.to" },
   { name: "Fanboy’s Cookie Monster List", use: "The list behind Block Cookie Banners.", license: "CC BY-SA 3.0 or GPLv3", url: "https://secure.fanboy.co.nz" },
@@ -120,6 +157,11 @@ export function LicensesPage() {
           </Tappable>
         </Group>
       ))}
+      {talkToMeOffered() ? (
+        <Group>
+          <NavRow title="Talk to Me’s Engine" detail="The licenses of the Rust crates Phonon links" onPress={() => pushSettings({ page: "talkToMeNotices" })} />
+        </Group>
+      ) : null}
       <Group header="Code in This App">
         {LIBRARY_CREDITS.map((credit, index) => (
           <View key={`${credit.name}@${credit.detail}`}>

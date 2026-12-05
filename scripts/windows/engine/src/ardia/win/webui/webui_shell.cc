@@ -67,9 +67,7 @@ void RefuseMissingBundle() {
              << folder << "; quitting";
   NoteForTest("webui shell: the shell UI could not load from " + folder +
               "; quitting");
-  const DWORD background =
-      ::GetEnvironmentVariableW(L"ARDIA_BACKGROUND", nullptr, 0);
-  if (background == 0) {
+  if (!IsBackgroundLaunch()) {
     const std::wstring text = L"Ardia couldn't start: the browser UI is "
                               L"missing from " +
                               base::UTF8ToWide(folder) +
@@ -192,9 +190,7 @@ void RefuseIncompleteMigration(StartupMigrationResult migration) {
              << outcome << "); not opening the shell on a partial copy";
   NoteForTest("webui shell: startup migration incomplete (" + outcome +
               "); quitting");
-  const DWORD background =
-      ::GetEnvironmentVariableW(L"ARDIA_BACKGROUND", nullptr, 0);
-  if (background == 0) {
+  if (!IsBackgroundLaunch()) {
     ::MessageBoxW(nullptr,
                   L"Ardia couldn't finish moving your data from the previous "
                   L"version, so it didn't open, to keep that data safe.\n\n"
@@ -240,6 +236,11 @@ bool ShellPassesPoint(gfx::NativeView child, const gfx::Point& location) {
   return WindowRegistry::Get().ShellPassesPoint(child, location);
 }
 
+bool DispatchReservedShortcut(const views::FocusManager* focus,
+                              const ui::Accelerator& accelerator) {
+  return WindowRegistry::Get().DispatchReservedShortcut(focus, accelerator);
+}
+
 bool OffTheRecordNavigation(content::WebContents* source, const GURL& url) {
   return WindowRegistry::Get().OffTheRecordNavigation(source, url);
 }
@@ -254,6 +255,7 @@ void RegisterWebUIShell() {
 void InstallWebUIShellHooks() {
   g_ardia_win_hosts_normal_windows = true;
   g_ardia_win_shell_frame = true;
+  g_ardia_win_dispatch_reserved_shortcut = &DispatchReservedShortcut;
   g_ardia_win_frame_view = &webui::CreateShellFrameView;
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
   g_ardia_linux_companion_owner = &CompanionOwner;

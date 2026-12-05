@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { closeSettings, followSettingsPath, offerBrowseForMePage, offerSyncPages, openSettings, pushSettings, settingsDestinationKeys, settingsNav, settingsPath, settingsRouteFromKey, settingsRouteKey, type SettingsRoute } from "./nav.ts";
+import { closeSettings, closeSettingsFrom, followSettingsPath, offerAppIconPage, offerBrowseForMePage, offerSyncPages, openSettings, pushSettings, settingsDestinationKeys, settingsNav, settingsPath, settingsRouteFromKey, settingsRouteKey, type SettingsRoute } from "./nav.ts";
 
 test("every settings route turns into a path key and back, a filter list keeping its id", () => {
   const routes: SettingsRoute[] = [{ page: "appearance" }, { page: "siteSettings" }, { page: "filterList", id: "easylist:v2" }, { page: "syncConnect" }, { page: "whatsSent" }];
@@ -64,4 +64,36 @@ test("the pages a Settings screen links to are mounted before the tap, so a push
   offerSyncPages(() => false);
   assert.equal(settingsDestinationKeys([{ page: "root" }]).includes("sync"), false);
   offerSyncPages(() => true);
+});
+
+test("a late dismissal or path change from an earlier Settings sheet leaves a newer Settings as it is", () => {
+  openSettings({ page: "siteSettings" });
+  const earlier = settingsNav().generation;
+  openSettings({ page: "appearance" });
+  const newer = settingsNav().generation;
+  assert.notEqual(earlier, newer);
+  followSettingsPath(["filterLists"], earlier);
+  assert.deepEqual(settingsNav().stack, [{ page: "root" }, { page: "appearance" }]);
+  closeSettingsFrom(earlier);
+  assert.equal(settingsNav().open, true);
+  followSettingsPath([], newer);
+  assert.deepEqual(settingsNav().stack, [{ page: "root" }]);
+  closeSettingsFrom(newer);
+  assert.equal(settingsNav().open, false);
+});
+
+test("the App Icon page opens from Appearance only where the phone offers icons to choose, and is mounted with Appearance's other links", () => {
+  closeSettings();
+  assert.deepEqual(settingsRouteFromKey(settingsRouteKey({ page: "appIcon" })), { page: "appIcon" });
+  offerAppIconPage(() => false);
+  openSettings({ page: "appearance" });
+  pushSettings({ page: "appIcon" });
+  assert.deepEqual(settingsNav().stack.map((route) => route.page), ["root", "appearance"]);
+  assert.deepEqual(settingsDestinationKeys(settingsNav().stack), ["appearance", "theme"]);
+  offerAppIconPage(() => true);
+  assert.deepEqual(settingsDestinationKeys(settingsNav().stack), ["appearance", "theme", "appIcon"]);
+  pushSettings({ page: "appIcon" });
+  assert.deepEqual(settingsPath(settingsNav().stack), ["appearance", "appIcon"]);
+  closeSettings();
+  offerAppIconPage(() => false);
 });

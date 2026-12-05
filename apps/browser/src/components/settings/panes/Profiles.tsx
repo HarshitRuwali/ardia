@@ -37,7 +37,7 @@ import { homeRelative } from "../../../lib/homePath";
 
 export function ProfilesPane({ profileId: chosen, detail }: SettingsPlace) {
   const profileId = useSelectedProfile(chosen);
-  if (detail === SETTINGS_DETAIL.otherEngines) return <OtherEnginesPage profileId={profileId} />;
+  if (detail === SETTINGS_DETAIL.otherEngines) return <OtherEnginesPage />;
   if (detail === SETTINGS_DETAIL.passwords) return <PasswordsPage profileId={profileId} />;
   if (detail === SETTINGS_DETAIL.addresses) return <AddressesPage profileId={profileId} />;
   if (detail === SETTINGS_DETAIL.cards) return <CardsPage profileId={profileId} />;
@@ -89,6 +89,7 @@ function AllProfilesSection() {
           />
         </Row>
         <SettingToggle anchor="profiles.showProfileDots" />
+        <SettingToggle anchor="profiles.mouseButtonsSwitchProfiles" />
         <Row
           anchor="profiles.shareTopApps"
           description={shareable.length ? "For profiles that share data: the same Top Apps, one live page each." : "For profiles that share data with another. None do yet."}

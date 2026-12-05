@@ -18,7 +18,7 @@ final class GlassPageShot {
   private var takenAt: CFTimeInterval = 0
   private var pendingToken: Int?
   private var pending: Bool { pendingToken != nil }
-  private var busy: [(token: Int, start: TimeInterval, end: TimeInterval?)] = []
+  private var busy: [(token: Int, start: TimeInterval, end: TimeInterval?, privately: Bool, consentWindow: Int?)] = []
   private var movedWhilePending = false
   private var requestedOffset: CGPoint = .zero
   private var lastOffset: CGPoint?
@@ -31,16 +31,38 @@ final class GlassPageShot {
   private(set) var rejected = 0
   private(set) var uncovered = 0
   private(set) var moving = 0
-  var onMainWork: ((Double) -> Void)?
+  var onMainWork: ((Double, Bool, Int?) -> Void)?
   var heldUntil: CFTimeInterval = 0
   private(set) var arrived = false
   private(set) var held = 0
+  private var contentHash: Int?
+  private(set) var unchanged = 0
+  private(set) var kept = 0
+  private var lastContentSize: CGSize?
+  private var lastVisuals: Int?
+  private var resets = 0
+
+  var isAsking: Bool { pending }
+
+  var watched: WKWebView? { web }
 
   private func isHeld(at now: CFTimeInterval) -> Bool { now < heldUntil }
 
   static func key(of web: WKWebView) -> (key: GlassPageKey, committed: Bool) {
+    let found = look(of: web)
+    return (found.key, found.committed)
+  }
+
+  private static func look(of web: WKWebView) -> (key: GlassPageKey, committed: Bool, visuals: Int) {
     let document = PhonePages.shared.document(of: web)
-    return (GlassPageKey(page: ObjectIdentifier(web).hashValue, committed: document?.committed ?? 0, route: document?.route ?? 0), document?.settled ?? true)
+    return (GlassPageKey(page: ObjectIdentifier(web).hashValue, committed: document?.committed ?? 0, route: document?.route ?? 0), document?.settled ?? true, document?.visuals ?? 0)
+  }
+
+  func nudge(now: CFTimeInterval) {
+    unchanged = 0
+    resets += 1
+    guard image != nil else { return }
+    takenAt = max(takenAt, now - GlassFlowRules.documentRefresh + GlassFlowRules.documentRefreshAfterTouch)
   }
 
   @discardableResult
@@ -60,7 +82,15 @@ final class GlassPageShot {
       if offset != requestedOffset { movedWhilePending = true }
       fastestWhilePending = max(fastestWhilePending, hypot(instant.x, instant.y))
     }
-    let key = Self.key(of: web).key
+    let found = Self.look(of: web)
+    let key = found.key
+    let size = web.scrollView.contentSize
+    if size != lastContentSize || found.visuals != lastVisuals {
+      lastContentSize = size
+      lastVisuals = found.visuals
+      unchanged = 0
+      resets += 1
+    }
     let zoomed = zoomWatch.observe(Double(web.scrollView.zoomScale))
     arrived = self.web !== web
     let changed = gate.observe(key) || arrived || zoomed
@@ -71,41 +101,42 @@ final class GlassPageShot {
     return true
   }
 
-  func request(_ web: WKWebView, around needed: CGRect, pixelsPerPoint: CGFloat, now: CFTimeInterval) {
+  func request(_ web: WKWebView, around needed: CGRect, pixelsPerPoint: CGFloat, now: CFTimeInterval, privately: Bool, consentWindow: Int?) {
     guard !isHeld(at: now) else { return }
     switch GlassLaunch.pageShot {
-    case .pdf: requestDocument(web, around: needed, pixelsPerPoint: pixelsPerPoint, now: now)
-    case .snapshot: requestSnapshot(web, pixelsPerPoint: pixelsPerPoint, now: now)
+    case .pdf: requestDocument(web, around: needed, pixelsPerPoint: pixelsPerPoint, now: now, privately: privately, consentWindow: consentWindow)
+    case .snapshot: requestSnapshot(web, pixelsPerPoint: pixelsPerPoint, now: now, privately: privately, consentWindow: consentWindow)
     }
   }
 
   private var speed: CGFloat { hypot(velocity.x, velocity.y) }
 
-  private func requestDocument(_ web: WKWebView, around needed: CGRect, pixelsPerPoint: CGFloat, now: CFTimeInterval) {
+  private func requestDocument(_ web: WKWebView, around needed: CGRect, pixelsPerPoint: CGFloat, now: CFTimeInterval, privately: Bool, consentWindow: Int?) {
     let (key, committed) = Self.key(of: web)
     guard !pending, committed, key == gate.key, now >= gate.nextRequest, now - gate.lastRequest >= GlassFlowRules.documentGap else { return }
     let still = stillFrames >= GlassFlowRules.stillFramesForSnapshot
     let zoom = web.scrollView.zoomScale
     let offset = web.scrollView.contentOffset
     let document = GlassFlowRules.place(area: CGRect(x: 0, y: 0, width: web.scrollView.contentSize.width / zoom, height: web.scrollView.contentSize.height / zoom).insetBy(dx: 0, dy: -GlassFlowRules.documentOverscroll), zoom: zoom, offset: offset).union(web.bounds)
-    guard GlassFlowRules.documentWanted(hasImage: image != nil, still: still, age: now - takenAt, needed: needed, placed: placed(web)?.rect ?? .null, document: document, velocity: velocity.y) else { return }
+    guard GlassFlowRules.documentWanted(hasImage: image != nil, still: still, age: now - takenAt, needed: needed, placed: placed(web)?.rect ?? .null, document: document, velocity: velocity.y, refresh: GlassFlowRules.documentRefresh(unchanged: unchanged)) else { return }
     let visible = CGRect(x: offset.x / zoom, y: offset.y / zoom, width: web.bounds.width / zoom, height: web.bounds.height / zoom)
     let area = GlassFlowRules.documentArea(visible: visible, documentHeight: web.scrollView.contentSize.height / zoom, direction: direction, speed: speed, zoom: zoom)
     let token = gate.begin(now: now)
     pendingToken = token
     movedWhilePending = false
     requestedOffset = offset
+    let resetsAtAsk = resets
     let configuration = WKPDFConfiguration()
     configuration.rect = area
     let started = CACurrentMediaTime()
-    busy = busy.filter { started - ($0.end ?? started) <= LiquidGlassRules.budgetWindow } + [(token: token, start: started, end: nil)]
+    busy = busy.filter { started - ($0.end ?? started) <= LiquidGlassRules.budgetWindow } + [(token: token, start: started, end: nil, privately: privately, consentWindow: consentWindow)]
     let width = max(Int((area.width * GlassFlowRules.rasterScale(area: area, zoom: zoom, pixelsPerPoint: pixelsPerPoint)).rounded()), 1)
     if PhoneTestBuild.isOn { NSLog("PAGELAB time glass pdf ask %.0f", Date().timeIntervalSince1970 * 1000) }
     web.createPDF(configuration: configuration) { [weak self, weak web] result in
       MainActor.assumeIsolated {
         let working = CACurrentMediaTime()
         guard let self else { return }
-        defer { self.onMainWork?((CACurrentMediaTime() - working) * 1000) }
+        defer { self.onMainWork?((CACurrentMediaTime() - working) * 1000, privately, consentWindow) }
         guard let web, self.web === web, self.gate.accepts(token: token, key: key), web.scrollView.zoomScale == zoom, case .success(let data) = result else {
           self.settle(token, at: working)
           self.rejected += 1
@@ -120,12 +151,12 @@ final class GlassPageShot {
         }
         let moved = self.movedWhilePending
         Self.rasterQueue.async {
-          let (picture, rows) = Self.raster(data, width: width)
+          let (picture, rows, hash) = Self.raster(data, width: width)
           let rasterMs = (CACurrentMediaTime() - started) * 1000
           DispatchQueue.main.async {
             MainActor.assumeIsolated {
               let landed = CACurrentMediaTime()
-              defer { self.onMainWork?((CACurrentMediaTime() - landed) * 1000) }
+              defer { self.onMainWork?((CACurrentMediaTime() - landed) * 1000, privately, consentWindow) }
               self.settle(token, at: landed)
               guard self.web === web, self.gate.accepts(token: token, key: key), web.scrollView.zoomScale == zoom else {
                 self.rejected += 1
@@ -139,7 +170,20 @@ final class GlassPageShot {
                 self.gate.failed(now: landed)
                 return
               }
+              if let hash, self.image != nil, hash == self.contentHash, area == self.area, zoom == self.zoom {
+                self.gate.succeeded()
+                self.kept += 1
+                if self.resets == resetsAtAsk, web.scrollView.contentSize == self.lastContentSize, Self.look(of: web).visuals == self.lastVisuals {
+                  self.takenAt = landed
+                  self.unchanged += 1
+                }
+                if PhoneTestBuild.isOn { NSLog("PAGELAB glass pdf %.0f ms for %.0f points, unchanged %d, next in %.0f s", rasterMs, area.height, self.unchanged, GlassFlowRules.documentRefresh(unchanged: self.unchanged)) }
+                return
+              }
               self.keep(picture, rows: rows, area: area, zoom: zoom, at: landed, moved: moved)
+              self.contentHash = hash
+              self.unchanged = 0
+              GlassFrames.shared.schedule()
               if PhoneTestBuild.isOn {
                 self.latencies.append(rasterMs)
                 NSLog("PAGELAB glass pdf %.0f ms for %.0f points (busy %.0f%%)", rasterMs, area.height, GlassFlowRules.documentBusy(self.busy.map { (start: $0.start, end: $0.end) }, now: landed) * 100)
@@ -152,7 +196,7 @@ final class GlassPageShot {
     }
   }
 
-  private func requestSnapshot(_ web: WKWebView, pixelsPerPoint: CGFloat, now: CFTimeInterval) {
+  private func requestSnapshot(_ web: WKWebView, pixelsPerPoint: CGFloat, now: CFTimeInterval, privately: Bool, consentWindow: Int?) {
     let (key, committed) = Self.key(of: web)
     let distance = image == nil ? .infinity : max(abs(web.scrollView.contentOffset.y - requestedOffset.y), abs(web.scrollView.contentOffset.x - requestedOffset.x))
     let ask = GlassSnapshotAsk(hasImage: image != nil, pending: pending, stillFrames: stillFrames, distance: distance, age: now - takenAt, committed: committed, speed: speed, allowsMoving: GlassLaunch.movingSnapshots)
@@ -173,7 +217,7 @@ final class GlassPageShot {
       MainActor.assumeIsolated {
         let working = CACurrentMediaTime()
         guard let self else { return }
-        defer { self.onMainWork?((CACurrentMediaTime() - working) * 1000) }
+        defer { self.onMainWork?((CACurrentMediaTime() - working) * 1000, privately, consentWindow) }
         self.settle(token, at: working)
         guard let web, self.web === web, self.gate.accepts(token: token, key: key), Self.key(of: web).key == key else {
           self.rejected += 1
@@ -195,6 +239,8 @@ final class GlassPageShot {
         }
         let area = CGRect(x: offset.x / zoom, y: offset.y / zoom, width: web.bounds.width / zoom, height: web.bounds.height / zoom)
         self.keep(picture, rows: [], area: area, zoom: zoom, at: working, moved: moved)
+        self.contentHash = nil
+        GlassFrames.shared.schedule()
         if PhoneTestBuild.isOn { self.latencies.append((working - started) * 1000) }
       }
     }
@@ -206,6 +252,8 @@ final class GlassPageShot {
   }
 
   func isOverBudget(now: CFTimeInterval) -> Bool { GlassFlowRules.documentOverBudget(busy.map { (start: $0.start, end: $0.end) }, now: now) }
+
+  func isOverBudgetPublicly(now: CFTimeInterval, consentWindow: Int?) -> Bool { GlassFlowRules.documentOverBudgetPublicly(busy.map { (start: $0.start, end: $0.end, privately: $0.privately, consentWindow: $0.consentWindow) }, now: now, consentWindow: consentWindow) }
 
   private func keep(_ picture: CGImage, rows: [Float], area: CGRect, zoom: CGFloat, at time: CFTimeInterval, moved: Bool) {
     gate.succeeded()
@@ -246,13 +294,14 @@ final class GlassPageShot {
     return latencies
   }
 
-  func takeCounts() -> (rejected: Int, uncovered: Int, moving: Int) {
+  func takeCounts() -> (rejected: Int, uncovered: Int, moving: Int, kept: Int) {
     defer {
       rejected = 0
       uncovered = 0
       moving = 0
+      kept = 0
     }
-    return (rejected, uncovered, moving)
+    return (rejected, uncovered, moving, kept)
   }
 
   func release() {
@@ -266,9 +315,14 @@ final class GlassPageShot {
     velocity = .zero
     stillFrames = 0
     gate = GlassSnapshotGate()
+    unchanged = 0
+    lastContentSize = nil
+    lastVisuals = nil
   }
 
   private func forgetImage() {
+    contentHash = nil
+    unchanged = 0
     guard image != nil else { return }
     image = nil
     rows = []
@@ -276,18 +330,25 @@ final class GlassPageShot {
     generation += 1
   }
 
-  nonisolated private static func raster(_ data: Data, width: Int) -> (CGImage?, [Float]) {
-    guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider), let page = document.page(at: 1) else { return (nil, []) }
+  nonisolated private static func raster(_ data: Data, width: Int) -> (CGImage?, [Float], Int?) {
+    guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider), let page = document.page(at: 1) else { return (nil, [], nil) }
     let box = page.getBoxRect(.mediaBox)
-    guard box.width > 0, box.height > 0 else { return (nil, []) }
+    guard box.width > 0, box.height > 0 else { return (nil, [], nil) }
     let height = max(Int((box.height * CGFloat(width) / box.width).rounded()), 1)
-    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return (nil, []) }
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return (nil, [], nil) }
     context.interpolationQuality = .low
     context.scaleBy(x: CGFloat(width) / box.width, y: CGFloat(height) / box.height)
     context.translateBy(x: -box.minX, y: -box.minY)
     context.drawPDFPage(page)
     let rows = context.data.map { GlassToneRows.rows(UnsafeRawPointer($0), width: width, height: height, bytesPerRow: context.bytesPerRow) } ?? []
-    return (context.makeImage(), rows)
+    let hash = context.data.map { base -> Int in
+      var hasher = Hasher()
+      hasher.combine(width)
+      hasher.combine(height)
+      for row in 0..<height { hasher.combine(bytes: UnsafeRawBufferPointer(start: base.advanced(by: row * context.bytesPerRow), count: width * 4)) }
+      return hasher.finalize()
+    }
+    return (context.makeImage(), rows, hash)
   }
 
   private static func usable(_ image: CGImage, under web: WKWebView) -> Bool {
@@ -322,8 +383,11 @@ final class GlassPageShot {
 }
 
 extension PhonePages {
-  func document(of webView: WKWebView) -> (committed: Int, route: Int, settled: Bool)? {
-    guard let tab = pageIDList.lazy.compactMap({ self.page($0) }).first(where: { $0.webView === webView }) else { return nil }
-    return (tab.committedDocuments, tab.sameDocumentNavigations, tab.hasCommittedLoad)
+  func document(of webView: WKWebView) -> (committed: Int, route: Int, settled: Bool, visuals: Int)? {
+    for pageID in pageIDList {
+      guard let tab = page(pageID), tab.webView === webView else { continue }
+      return (tab.committedDocuments, tab.sameDocumentNavigations, tab.hasCommittedLoad, PageVisuals.shared.generation(pageID))
+    }
+    return nil
   }
 }

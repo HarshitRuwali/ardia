@@ -1,6 +1,6 @@
 import { useRef, type ComponentProps, type ReactNode } from "react";
 import { StyleSheet, Text, TextInput, View, type ViewInstance } from "react-native";
-import { Pressable } from "react-native-gesture-handler";
+import { GesturePressable as Pressable } from "./GesturePressable";
 import Animated from "react-native-reanimated";
 import { withAlpha } from "../../lib/color";
 import type { MaterialScheme } from "../../lib/material/schemes";
@@ -10,12 +10,15 @@ import { menuOpenedHaptic } from "../../state/browse/tabMenus";
 import type { BrowserTab } from "../../state/tabs/tabModels";
 import { barAddress, spokenAddress } from "../browsing/FloatingBar";
 import { NotSecureLock } from "../browsing/NotSecureLock";
+import { DownloadIndicator } from "../browsing/DownloadIndicator";
 import { openPageMenuFrom } from "../browsing/pageMenuOpener";
 import { TabsMenuTrigger } from "../browsing/tabsMenu";
+import { AddressMenuTrigger, BrowsingPlusMenuTrigger } from "../browsing/addressMenu";
 import { plusMenuItems } from "../tabs/ChromeButtons";
 import type { SearchTabs } from "../tabs/DeckBottomBar";
 import { MATERIAL_DECK } from "../tabs/MaterialDeckLayout";
 import { Favicon, screenReaderActions, Symbol, type SymbolName } from "./index";
+import { LoadWash, materialWashTint, type LoadWashValues } from "./LoadWash";
 import { IncognitoEyes } from "./IncognitoEyes";
 import { MaterialIconButton } from "./MaterialIconButton";
 import { MenuTrigger } from "./MenuTrigger";
@@ -28,6 +31,7 @@ export type MaterialPageBarProps = {
   order: BrowserTab[];
   showsPlus: boolean;
   addressDocked?: boolean;
+  wash?: LoadWashValues | null;
   onTabs: () => void;
   onTabsMenu: () => void;
   onStep: (delta: -1 | 1) => void;
@@ -42,6 +46,7 @@ type OverviewProps = {
   incognito: boolean;
   privateCount?: number;
   onCloseIncognito?: () => void;
+  onCloseAll?: () => void;
   canReopen: boolean;
   menusShown: boolean;
   onMenu: (open: boolean) => void;
@@ -81,7 +86,7 @@ export function MaterialBottomBarSurface({ scheme, container, children }: { sche
   );
 }
 
-function PageControls({ scheme, tab, order, showsPlus, addressDocked, onTabs, onTabsMenu, onStep, onAddress, onPlus, onMore, onSiteSettings }: MaterialPageBarProps & { scheme: MaterialScheme }) {
+function PageControls({ scheme, tab, order, showsPlus, addressDocked, wash, onTabs, onTabsMenu, onStep, onAddress, onPlus, onMore, onSiteSettings }: MaterialPageBarProps & { scheme: MaterialScheme }) {
   const field = useMaterialRipple();
   const address = barAddress(tab);
   const count = order.length;
@@ -114,35 +119,53 @@ function PageControls({ scheme, tab, order, showsPlus, addressDocked, onTabs, on
         )}
       </TabsMenuTrigger>
       <View style={styles.fieldContainer}>
-        <Pressable
-          testID="materialAddressField"
-          accessibilityRole="button"
-          accessibilityLabel="Address"
-          accessibilityValue={{ text: spokenAddress(address) }}
-          accessibilityHint="Opens search with this page’s address. Touch and hold for the page menu."
-          ref={addressField}
-          {...screenReaderActions([{ name: "activate", run: onAddress }, { name: "pageMenu", label: "Page Menu", run: openMenuFromField }])}
-          android_ripple={field}
-          onPress={onAddress}
-          onLongPress={openMenuFromField}
-          style={[styles.fieldContainer, styles.fieldPressable, { backgroundColor: scheme.surfaceContainerHigh }, addressDocked ? styles.docked : null]}
-        >
-          <MaterialAddressContent address={address} scheme={scheme} testID="materialBarHost" />
-          <MaterialIconButton
-            testID="materialBarSiteSettings"
-            icon="ellipsis"
-            iconSize={FIELD_ICON}
-            buttonRef={menuButton}
-            label="Page Menu"
-            scheme={scheme}
-            size="compact"
-            turned
-            onPress={() => openPageMenuFrom(() => menuButton.current, onSiteSettings)}
-          />
-        </Pressable>
+        <AddressMenuTrigger tab={tab} onMore={openMenuFromField} style={styles.fieldContainer}>
+          {({ onLongPress, screenReaderActions: addressActions }) => (
+            <Pressable
+              testID="materialAddressField"
+              accessibilityRole="button"
+              accessibilityLabel="Address"
+              accessibilityValue={{ text: spokenAddress(address) }}
+              accessibilityHint="Opens search with this page’s address. Touch and hold for link options."
+              ref={addressField}
+              {...screenReaderActions([{ name: "activate", run: onAddress }, ...addressActions])}
+              android_ripple={field}
+              onPress={onAddress}
+              onLongPress={onLongPress ? () => onLongPress() : openMenuFromField}
+              style={[styles.fieldContainer, styles.fieldPressable, { backgroundColor: scheme.surfaceContainerHigh }, addressDocked ? styles.docked : null]}
+            >
+              {wash ? <LoadWash testID="materialBarLoadWash" values={wash} tint={materialWashTint(scheme, tab.isPrivate)} cornerRadius={materialShape.full} /> : null}
+              <MaterialAddressContent address={address} scheme={scheme} testID="materialBarHost" />
+              <DownloadIndicator testID="materialBarDownloads" ink={scheme.onSurfaceVariant} scheme={scheme} gesture />
+              <MaterialIconButton
+                testID="materialBarSiteSettings"
+                icon="ellipsis"
+                iconSize={FIELD_ICON}
+                buttonRef={menuButton}
+                label="Page Menu"
+                scheme={scheme}
+                size="compact"
+                turned
+                onPress={() => openPageMenuFrom(() => menuButton.current, onSiteSettings)}
+              />
+            </Pressable>
+          )}
+        </AddressMenuTrigger>
       </View>
       {showsPlus ? (
-        <MaterialIconButton testID="materialBarPlus" icon="plus" label={tab.isPrivate ? actionWords.newIncognitoTab : actionWords.newTab} scheme={scheme} onPress={onPlus} />
+        <BrowsingPlusMenuTrigger incognito={tab.isPrivate} style={styles.iconSlot}>
+          {({ onLongPress }) => (
+            <MaterialIconButton
+              testID="materialBarPlus"
+              icon="plus"
+              label={tab.isPrivate ? actionWords.newIncognitoTab : actionWords.newTab}
+              hint="Touch and hold for more options."
+              scheme={scheme}
+              onPress={onPlus}
+              onLongPress={onLongPress ? () => onLongPress() : undefined}
+            />
+          )}
+        </BrowsingPlusMenuTrigger>
       ) : null}
     </>
   );
@@ -167,7 +190,7 @@ export function MaterialAddressContent({ address, scheme, testID }: { address: R
   );
 }
 
-function OverviewControls({ scheme, search, incognito, privateCount = 0, onCloseIncognito, canReopen, menusShown, onMenu }: OverviewProps & { scheme: MaterialScheme }) {
+function OverviewControls({ scheme, search, incognito, privateCount = 0, onCloseIncognito, onCloseAll, canReopen, menusShown, onMenu }: OverviewProps & { scheme: MaterialScheme }) {
   const { input, text, change, focus, blur } = search;
   const fabLabel = incognito ? actionWords.newIncognitoTab : actionWords.newTab;
   const closesIncognito = menusShown && privateCount > 0 && onCloseIncognito !== undefined;
@@ -225,7 +248,7 @@ function OverviewControls({ scheme, search, incognito, privateCount = 0, onClose
         {text ? <MaterialBarIconButton testID="materialDeckSearchClear" icon="xmark" label={actionWords.clearText} scheme={scheme} onPress={() => change("")} /> : null}
       </Pressable>
       <MenuTrigger
-        items={plusMenuItems(incognito, canReopen)}
+        items={plusMenuItems(incognito, canReopen, onCloseAll)}
         trigger="longPress"
         frost={null}
         privately={incognito}

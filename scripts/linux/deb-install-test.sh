@@ -42,7 +42,12 @@ apt-get satisfy -y -qq "$(dpkg-deb -f /pkg/ardia.deb Depends), $(dpkg-deb -f /pk
 echo "ok   dependencies resolve"
 snapshot >/tmp/before
 apt-get install -y -qq /pkg/ardia.deb >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
-missing=$(ldd /usr/lib/ardia/chrome /usr/lib/ardia/chrome_crashpad_handler | grep "not found" || true)
+test -f /usr/lib/ardia/libardia_app.so || fail "no libardia_app.so"
+test ! -e /usr/lib/ardia/ardia-ui || fail "retired ardia-ui folder is present"
+check_bins=(/usr/lib/ardia/chrome /usr/lib/ardia/chrome_crashpad_handler /usr/lib/ardia/libardia_app.so)
+if [ -x /usr/lib/ardia/ardia-plugin-host ]; then check_bins+=(/usr/lib/ardia/ardia-plugin-host); fi
+linked=$(LD_LIBRARY_PATH=/usr/lib/ardia ldd "${check_bins[@]}" 2>&1) || fail "ldd could not inspect ${check_bins[*]}: $linked"
+missing=$(grep "not found" <<<"$linked" || true)
 [ -z "$missing" ] || fail "unresolved libraries: $missing"
 echo "ok   libraries resolve"
 [ "$(stat -c "%a %U" /usr/lib/ardia/chrome-sandbox)" = "4755 root" ] || fail "chrome-sandbox is not setuid root"
@@ -58,18 +63,18 @@ done
 test -f /usr/share/icons/hicolor/256x256/apps/ardia.png || fail "no icon"
 test -f /usr/share/polkit-1/actions/dev.ardia.linux.policy || fail "no polkit policy"
 echo "ok   desktop entries, icon and polkit policy"
-update-alternatives --query x-www-browser | grep -qx "Alternative: /usr/bin/ardia" || fail "ardia is not an x-www-browser alternative"
-update-alternatives --query gnome-www-browser | grep -qx "Alternative: /usr/bin/ardia" || fail "ardia is not a gnome-www-browser alternative"
+update-alternatives --query x-www-browser | grep -x "Alternative: /usr/bin/ardia" >/dev/null || fail "ardia is not an x-www-browser alternative"
+update-alternatives --query gnome-www-browser | grep -x "Alternative: /usr/bin/ardia" >/dev/null || fail "ardia is not a gnome-www-browser alternative"
 command -v curl >/dev/null || fail "no curl, which the bundled CLI installer needs"
 echo "ok   x-www-browser and gnome-www-browser alternatives, curl"
 update-alternatives --set x-www-browser /usr/bin/ardia >/dev/null
 /var/lib/dpkg/info/ardia.prerm deconfigure in-favour other 1.0
 /var/lib/dpkg/info/ardia.postinst abort-deconfigure in-favour other 1.0
-update-alternatives --query x-www-browser | grep -qx "Status: manual" || fail "a rolled-back deconfigure lost the manual x-www-browser choice"
-update-alternatives --query x-www-browser | grep -qx "Value: /usr/bin/ardia" || fail "a rolled-back deconfigure moved x-www-browser off ardia"
+update-alternatives --query x-www-browser | grep -x "Status: manual" >/dev/null || fail "a rolled-back deconfigure lost the manual x-www-browser choice"
+update-alternatives --query x-www-browser | grep -x "Value: /usr/bin/ardia" >/dev/null || fail "a rolled-back deconfigure moved x-www-browser off ardia"
 /var/lib/dpkg/info/ardia.prerm remove
 /var/lib/dpkg/info/ardia.postinst abort-remove
-update-alternatives --query gnome-www-browser | grep -qx "Alternative: /usr/bin/ardia" || fail "a rolled-back remove left ardia without its alternatives"
+update-alternatives --query gnome-www-browser | grep -x "Alternative: /usr/bin/ardia" >/dev/null || fail "a rolled-back remove left ardia without its alternatives"
 echo "ok   alternatives survive a rolled-back deconfigure and remove"
 if [ -e /etc/apparmor.d/abi/4.0 ]; then
   grep -q "profile ardia /usr/lib/ardia/chrome " /etc/apparmor.d/ardia || fail "no AppArmor profile for /usr/lib/ardia/chrome"
@@ -84,25 +89,37 @@ diff -u /tmp/before /tmp/after || fail "apt purge changed the files above"
 echo "ok   apt purge leaves nothing behind"
 '
 
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+pids=()
+for i in "${!images[@]}"; do
+  image=${images[$i]}
+  (
+    with_apparmor=0
+    [[ "$image" == ubuntu:* ]] && with_apparmor=1
+    echo "== $image (AppArmor package: $([ $with_apparmor = 1 ] && echo yes || echo no))"
+    pulled=0
+    for attempt in 1 2 3; do
+      if "$engine" pull -q "$image" >/dev/null; then pulled=1; break; fi
+      echo "pull $image failed (attempt $attempt of 3)"
+      [ "$attempt" = 3 ] || sleep $((attempt * 10))
+    done
+    if [ "$pulled" = 0 ]; then
+      echo "FAIL $image: could not pull it"
+      exit 1
+    fi
+    if ! "$engine" run --rm -e WITH_APPARMOR=$with_apparmor -v "$deb:/pkg/ardia.deb:ro" "$image" bash -c "$check"; then
+      echo "FAIL $image"
+      exit 1
+    fi
+  ) >"$logs/$i.log" 2>&1 &
+  pids+=($!)
+done
 status=0
-for image in "${images[@]}"; do
-  with_apparmor=0
-  [[ "$image" == ubuntu:* ]] && with_apparmor=1
-  echo "== $image (AppArmor package: $([ $with_apparmor = 1 ] && echo yes || echo no))"
-  pulled=0
-  for attempt in 1 2 3; do
-    if "$engine" pull -q "$image" >/dev/null; then pulled=1; break; fi
-    echo "pull $image failed (attempt $attempt of 3)"
-    [ "$attempt" = 3 ] || sleep $((attempt * 10))
-  done
-  if [ "$pulled" = 0 ]; then
-    echo "FAIL $image: could not pull it"
-    status=1
-    continue
-  fi
-  if ! "$engine" run --rm -e WITH_APPARMOR=$with_apparmor -v "$deb:/pkg/ardia.deb:ro" "$image" bash -c "$check"; then
-    echo "FAIL $image"
-    status=1
-  fi
+for i in "${!pids[@]}"; do
+  rc=0
+  wait "${pids[$i]}" || rc=$?
+  cat "$logs/$i.log"
+  [ "$rc" = 0 ] || status=1
 done
 exit $status

@@ -4,10 +4,12 @@ export type SettingsRoute =
   | { page: "root" }
   | { page: "general" }
   | { page: "tabs" }
+  | { page: "pictureInPicture" }
   | { page: "search" }
   | { page: "experimental" }
   | { page: "appearance" }
   | { page: "theme" }
+  | { page: "appIcon" }
   | { page: "searchEngine" }
   | { page: "browseForMe" }
   | { page: "pageSummary" }
@@ -19,11 +21,13 @@ export type SettingsRoute =
   | { page: "clearData" }
   | { page: "sync" }
   | { page: "defaultBrowser" }
+  | { page: "passwords" }
   | { page: "syncConnect" }
   | { page: "syncWords" }
   | { page: "syncScan" }
   | { page: "about" }
   | { page: "licenses" }
+  | { page: "talkToMeNotices" }
   | { page: "whatsSent" };
 
 type SettingsNav = { generation: number; open: boolean; stack: SettingsRoute[]; popping: boolean };
@@ -57,14 +61,38 @@ export const offerBrowseForMePage = (offered: () => boolean) => {
   browseForMePageOffered = offered;
 };
 
+let pictureInPicturePageOffered: () => boolean = () => false;
+
+export const offerPictureInPicturePage = (offered: () => boolean) => {
+  pictureInPicturePageOffered = offered;
+};
+
 let pageSummaryPageOffered: () => boolean = () => false;
 
 export const offerPageSummaryPage = (offered: () => boolean) => {
   pageSummaryPageOffered = offered;
 };
 
+let passwordsPageOffered: () => boolean = () => false;
+
+export const offerPasswordsPage = (offered: () => boolean) => {
+  passwordsPageOffered = offered;
+};
+
+let talkToMeNoticesOffered: () => boolean = () => false;
+
+export const offerTalkToMeNotices = (offered: () => boolean) => {
+  talkToMeNoticesOffered = offered;
+};
+
+let appIconPageOffered: () => boolean = () => false;
+
+export const offerAppIconPage = (offered: () => boolean) => {
+  appIconPageOffered = offered;
+};
+
 export const settingsRouteOffered = (route: SettingsRoute) =>
-  route.page === "browseForMe" ? browseForMePageOffered() : route.page === "pageSummary" ? pageSummaryPageOffered() : !SYNC_PAGES.has(route.page) || syncPagesOffered();
+  route.page === "passwords" ? syncPagesOffered() && passwordsPageOffered() : route.page === "appIcon" ? appIconPageOffered() : route.page === "talkToMeNotices" ? talkToMeNoticesOffered() : route.page === "browseForMe" ? browseForMePageOffered() : route.page === "pageSummary" ? pageSummaryPageOffered() : route.page === "pictureInPicture" ? pictureInPicturePageOffered() : !SYNC_PAGES.has(route.page) || syncPagesOffered();
 
 export function openSettings(route: SettingsRoute = { page: "root" }, { direct = false } = {}) {
   if (!settingsRouteOffered(route)) return;
@@ -98,7 +126,11 @@ export function closeSettings() {
 
 export const settingsNav = () => useSettingsNav.getState();
 
-const SIMPLE_PAGES = new Set<SettingsRoute["page"]>(["root", "general", "tabs", "search", "experimental", "appearance", "theme", "searchEngine", "browseForMe", "pageSummary", "siteSettings", "filterLists", "myFilters", "trustedSites", "clearData", "sync", "defaultBrowser", "syncConnect", "syncWords", "syncScan", "about", "licenses", "whatsSent"]);
+export function closeSettingsFrom(generation: number) {
+  if (useSettingsNav.getState().generation === generation) closeSettings();
+}
+
+const SIMPLE_PAGES = new Set<SettingsRoute["page"]>(["root", "general", "tabs", "pictureInPicture", "search", "experimental", "appearance", "theme", "appIcon", "searchEngine", "browseForMe", "pageSummary", "siteSettings", "filterLists", "myFilters", "trustedSites", "clearData", "sync", "defaultBrowser", "passwords", "syncConnect", "syncWords", "syncScan", "about", "licenses", "talkToMeNotices", "whatsSent"]);
 
 export const settingsRouteKey = (route: SettingsRoute): string => (route.page === "filterList" ? `filterList:${route.id}` : route.page);
 
@@ -110,15 +142,16 @@ export function settingsRouteFromKey(key: string): SettingsRoute | null {
 export const settingsPath = (stack: readonly SettingsRoute[]): string[] => stack.slice(1).map(settingsRouteKey);
 
 const LINKED_PAGES: Partial<Record<SettingsRoute["page"], readonly SettingsRoute["page"][]>> = {
-  root: ["sync", "general", "tabs", "appearance", "search", "siteSettings", "experimental"],
+  root: ["sync", "passwords", "general", "tabs", "pictureInPicture", "appearance", "search", "siteSettings", "experimental"],
   general: ["defaultBrowser", "clearData", "whatsSent", "about"],
-  appearance: ["theme"],
+  appearance: ["theme", "appIcon"],
   search: ["searchEngine"],
   experimental: ["browseForMe"],
   siteSettings: ["filterLists", "trustedSites"],
   filterLists: ["myFilters"],
   sync: ["syncConnect"],
   about: ["licenses"],
+  licenses: ["talkToMeNotices"],
 };
 
 export function settingsDestinationKeys(stack: readonly SettingsRoute[]): string[] {
@@ -127,9 +160,9 @@ export function settingsDestinationKeys(stack: readonly SettingsRoute[]): string
   return [...new Set([...settingsPath(stack), ...linked.map(settingsRouteKey)])];
 }
 
-export function followSettingsPath(path: readonly string[]) {
-  const { open, stack } = useSettingsNav.getState();
-  if (!open) return;
+export function followSettingsPath(path: readonly string[], generation?: number) {
+  const { open, stack, generation: current } = useSettingsNav.getState();
+  if (!open || (generation !== undefined && generation !== current)) return;
   const routes = path.map(settingsRouteFromKey).filter((route): route is SettingsRoute => route !== null);
   const next: SettingsRoute[] = [stack[0] ?? { page: "root" }, ...routes];
   if (next.length === stack.length && next.every((route, index) => settingsRouteKey(route) === settingsRouteKey(stack[index]!))) return;

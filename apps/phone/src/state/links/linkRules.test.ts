@@ -1,14 +1,45 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ALL_COVERS, coversToClose, heldAfterOnboarding, keptLinks, linkAction, opensLaunchTray, restoredLinks, type LinkState } from "./linkRules.ts";
+import { ALL_COVERS, coversToClose, heldAfterOnboarding, keptLinks, linkAction, opensLaunchTray, replayed, restoredLinks, type IncomingLink, type LinkState } from "./linkRules.ts";
 
 const kinds: Record<string, "open" | "private" | "archived"> = { t1: "open", p1: "private", a1: "archived" };
 const browsing: LinkState = { onboarding: false, syncEnabled: true, canSearchByVoice: false, sharesAsShare: false, tabKind: (id) => kinds[id] ?? null };
 
 test("a web link from another app opens in a new tab in front; anything else is ignored", () => {
-  assert.deepEqual(linkAction({ kind: "open", url: " https://example.com/a " }, browsing), { kind: "openUrl", url: "https://example.com/a", origin: "link" });
+  assert.deepEqual(linkAction({ kind: "open", url: " https://example.com/a " }, browsing), { kind: "openUrl", url: "https://example.com/a", origin: "link", fromAnotherApp: false });
   assert.deepEqual(linkAction({ kind: "open", url: "javascript:alert(1)" }, browsing), { kind: "none" });
   assert.deepEqual(linkAction({ kind: "open", url: "file:///etc/hosts" }, browsing), { kind: "none" });
+});
+
+test("a link another app sent is marked so Back can return to that app; Ardia's own links are not", () => {
+  for (const source of ["web", "share", "intent"]) {
+    assert.deepEqual(linkAction({ kind: "open", url: "https://x.com/jack/status/20", source }, browsing), { kind: "openUrl", url: "https://x.com/jack/status/20", origin: "link", fromAnotherApp: true });
+  }
+  for (const source of ["system", "shortcut", undefined]) {
+    assert.equal((linkAction({ kind: "open", url: "https://example.com/", source }, browsing) as { fromAnotherApp: boolean }).fromAnotherApp, false);
+  }
+});
+
+test("a link held through onboarding or kept across a failed start is no longer a handoff, so Back won't leave for its app", () => {
+  const held = replayed({ kind: "open", url: "https://x.com/jack/status/20", source: "web" });
+  assert.deepEqual(linkAction(held, browsing), { kind: "openUrl", url: "https://x.com/jack/status/20", origin: "link", fromAnotherApp: false });
+  assert.deepEqual(JSON.parse(keptLinks([held])), [{ kind: "open", url: "https://x.com/jack/status/20", source: "web", replayed: true }]);
+  assert.deepEqual(restoredLinks(keptLinks([held])), [{ kind: "open", url: "https://x.com/jack/status/20", source: "web" }]);
+});
+
+test("every kind of link survives being kept across a failed start", () => {
+  const everyKind: { [Kind in IncomingLink["kind"]]: Extract<IncomingLink, { kind: Kind }> } = {
+    open: { kind: "open", url: "https://example.com/", source: "web" },
+    search: { kind: "search", query: "otters" },
+    voiceSearch: { kind: "voiceSearch" },
+    incognito: { kind: "incognito" },
+    tab: { kind: "tab", id: "t1" },
+    macTabs: { kind: "macTabs" },
+    inbox: { kind: "inbox" },
+    downloadFile: { kind: "downloadFile", id: "d1" },
+  };
+  const links = Object.values(everyKind);
+  assert.deepEqual(restoredLinks(keptLinks(links)), links);
 });
 
 test("search, voice search and incognito open the tray, with the query filled when given", () => {
@@ -32,6 +63,7 @@ test("Mac tabs opens Spaces while syncing and Sync With Mac otherwise; the inbox
   assert.deepEqual(linkAction({ kind: "macTabs" }, browsing), { kind: "spaces" });
   assert.deepEqual(linkAction({ kind: "macTabs" }, { ...browsing, syncEnabled: false }), { kind: "syncSettings" });
   assert.deepEqual(linkAction({ kind: "inbox" }, browsing), { kind: "inbox" });
+  assert.deepEqual(linkAction({ kind: "downloadFile", id: "d1" }, browsing), { kind: "previewFile", id: "d1" });
 });
 
 test("while onboarding is up a link waits, except the inbox, and only the last one runs after it ends", () => {
@@ -65,6 +97,18 @@ test("a link leaves one surface: Spaces, Sync With Mac, a page or a tab close th
   assert.ok(coversToClose(linkAction({ kind: "macTabs" }, browsing)).includes("tray"));
 });
 
+test("a link never lands behind History, Bookmarks or Downloads: a page, a tab, a search and voice search all close the library", () => {
+  const closing = [
+    linkAction({ kind: "open", url: "https://example.com" }, browsing),
+    linkAction({ kind: "tab", id: "t1" }, browsing),
+    linkAction({ kind: "search", query: null }, browsing),
+    linkAction({ kind: "search", query: "otters" }, browsing),
+    linkAction({ kind: "voiceSearch" }, { ...browsing, canSearchByVoice: true }),
+  ];
+  for (const action of closing) assert.ok(coversToClose(action).includes("library"), action.kind);
+  assert.ok(!coversToClose(linkAction({ kind: "open", url: "https://example.com" }, { ...browsing, onboarding: true })).includes("library"));
+});
+
 test("an empty search link keeps the tray it reopens, voice keeps its screen, and links that do nothing close nothing", () => {
   assert.ok(!coversToClose(linkAction({ kind: "search", query: null }, browsing)).includes("tray"));
   assert.ok(coversToClose(linkAction({ kind: "search", query: null }, browsing)).includes("voice"));
@@ -77,8 +121,8 @@ test("an empty search link keeps the tray it reopens, voice keeps its screen, an
 
 test("words from a link search at once, a page shared on iPhone keeps the share origin, and a tab link restores an archived tab but never opens a private one", () => {
   assert.deepEqual(linkAction({ kind: "search", query: "   " }, browsing), { kind: "tray", query: "", incognito: false });
-  assert.deepEqual(linkAction({ kind: "open", url: "https://example.com/", source: "share" }, { ...browsing, sharesAsShare: true }), { kind: "openUrl", url: "https://example.com/", origin: "share" });
-  assert.deepEqual(linkAction({ kind: "open", url: "https://example.com/", source: "share" }, browsing), { kind: "openUrl", url: "https://example.com/", origin: "link" });
+  assert.deepEqual(linkAction({ kind: "open", url: "https://example.com/", source: "share" }, { ...browsing, sharesAsShare: true }), { kind: "openUrl", url: "https://example.com/", origin: "share", fromAnotherApp: true });
+  assert.deepEqual(linkAction({ kind: "open", url: "https://example.com/", source: "share" }, browsing), { kind: "openUrl", url: "https://example.com/", origin: "link", fromAnotherApp: true });
   assert.deepEqual(linkAction({ kind: "tab", id: "a1" }, browsing), { kind: "restoreTab", id: "a1" });
   assert.deepEqual(linkAction({ kind: "tab", id: "p1" }, browsing), { kind: "none" });
 });

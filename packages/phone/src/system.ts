@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
 import type { Subscription } from "./pageTypes";
 
-export type SystemLinkSource = "web" | "system" | "shortcut" | "share" | "handoff" | "intent";
+export type SystemLinkSource = "web" | "system" | "shortcut" | "share" | "handoff" | "intent" | "held" | "notification";
 
 export type SystemLink = (
   | { kind: "open"; url: string }
@@ -11,9 +11,12 @@ export type SystemLink = (
   | { kind: "tab"; id: string }
   | { kind: "macTabs" }
   | { kind: "inbox" }
+  | { kind: "downloadFile"; id: string }
 ) & { source: SystemLinkSource };
 
 type NativeLink = Omit<SystemLink, "query"> & { query?: string };
+
+export type KeyboardWarmUp = { outcome: string; ms?: number; holder?: string };
 
 type SystemNative = {
   labLog?: (line: string) => void;
@@ -21,11 +24,15 @@ type SystemNative = {
   labSlice?: (label: string) => void;
   hardwareKeyboardShown?: () => boolean;
   addListener(eventName: "onSystemLink", listener: (link: NativeLink) => void): Subscription;
+  addListener(eventName: "onHardwareKeyboardChange", listener: () => void): Subscription;
   initialLink(): Promise<NativeLink | null>;
   setHidesFromRecents?(hidden: boolean): Promise<boolean>;
   processStartedAt?(): number;
   launchBackdropShownAt?(): number | null;
   launchInterfaceDrawn?(): void;
+  prepareKeyboardWarmUp?(): Promise<void>;
+  warmKeyboard?(): Promise<KeyboardWarmUp>;
+  endKeyboardWarmUp?(): Promise<void>;
   restoredValue?(key: string): string | null;
   setRestorableValue?(key: string, value: string | null): void;
   labMemory?(): string | null;
@@ -33,6 +40,7 @@ type SystemNative = {
   displayCornerRadius?(): number | null;
   setWidgetColorChoice?(choice: string | null): void;
   takePendingCounts?(): Record<string, number>;
+  passkeyEntitled?(): boolean | null;
   peekPendingCounts?(): Record<string, number>;
   takeExits?(): unknown[];
   syncOffered?(): boolean;
@@ -53,9 +61,27 @@ export const system = {
   processStartedAt: (): number | null => (native?.processStartedAt ? native.processStartedAt() : null),
   launchBackdropShownAt: (): number | null => native?.launchBackdropShownAt?.() ?? null,
   launchInterfaceDrawn: (): void => native?.launchInterfaceDrawn?.(),
+  prepareKeyboardWarmUp: (): void => void native?.prepareKeyboardWarmUp?.()?.catch(() => undefined),
+  endKeyboardWarmUp: (): void => void native?.endKeyboardWarmUp?.()?.catch(() => undefined),
+  warmKeyboard: async (): Promise<KeyboardWarmUp> => {
+    if (!native?.warmKeyboard) return { outcome: "unsupported" };
+    try {
+      return await native.warmKeyboard();
+    } catch {
+      return { outcome: "failed" };
+    }
+  },
   displayCornerRadius: (): number | null => native?.displayCornerRadius?.() ?? null,
   setWidgetColorChoice: (choice: string | null): void => native?.setWidgetColorChoice?.(choice),
   takePendingCounts: (): Record<string, number> => native?.takePendingCounts?.() ?? {},
+  passkeyEntitled: (): boolean | null => {
+    try {
+      const entitled = native?.passkeyEntitled?.();
+      return typeof entitled === "boolean" ? entitled : null;
+    } catch {
+      return null;
+    }
+  },
   peekPendingCounts: (): Record<string, number> => native?.peekPendingCounts?.() ?? {},
   takeExits: (): unknown[] => {
     try {
@@ -90,6 +116,12 @@ export function labSlice(label: string) {
 }
 
 export const hardwareKeyboardShown = () => native?.hardwareKeyboardShown?.() ?? false;
+
+export function subscribeHardwareKeyboard(onChange: () => void): () => void {
+  if (!native?.hardwareKeyboardShown) return () => undefined;
+  const subscription = native.addListener("onHardwareKeyboardChange", onChange);
+  return () => subscription.remove();
+}
 
 export function labFrameMark(label: string) {
   native?.labFrameMark?.(label);

@@ -7,15 +7,17 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 data class SyncState(
     val phase: SyncPhase = SyncPhase.Off,
@@ -28,35 +30,10 @@ data class SyncState(
     val deviceName: String = SyncMeta.DEFAULT_DEVICE_NAME,
     val selectedProfileId: String? = null,
     val isSyncing: Boolean = false,
+    val usesGoogleDrive: Boolean = false,
+    val skippedOversized: Map<String, Int> = emptyMap(),
 ) {
-    val words: SyncStatusWords get() = SyncStatusWords(phase, statusText, isEnabled)
-}
-
-fun interface SyncCancellable {
-    fun cancel()
-}
-
-interface SyncTimers {
-    fun now(): Long
-
-    fun after(delayMs: Long, action: () -> Unit): SyncCancellable
-}
-
-class SystemSyncTimers : SyncTimers {
-    private val scheduler = ScheduledThreadPoolExecutor(1) { work -> Thread(work, "ardia-sync-timers").apply { isDaemon = true } }.apply {
-        removeOnCancelPolicy = true
-    }
-
-    override fun now(): Long = System.currentTimeMillis()
-
-    override fun after(delayMs: Long, action: () -> Unit): SyncCancellable {
-        val scheduled = scheduler.schedule({ runCatching(action) }, delayMs, TimeUnit.MILLISECONDS)
-        return SyncCancellable { scheduled.cancel(false) }
-    }
-
-    fun shutdown() {
-        scheduler.shutdownNow()
-    }
+    val words: SyncStatusWords get() = SyncStatusWords(phase, statusText, isEnabled, skippedOversized.isNotEmpty())
 }
 
 interface SyncControllerOwner {
@@ -71,6 +48,8 @@ class SyncController(
     private val background: SyncBackgroundScheduler = SyncBackgroundScheduler.none,
     executor: Executor? = null,
     private val idleThreadMs: Long = IDLE_THREAD_MS,
+    private val logins: LoginSink = LoginSink.none,
+    private val loginsMoved: () -> Unit = {},
 ) {
     constructor(
         device: SyncDevice,
@@ -97,6 +76,7 @@ class SyncController(
     private val lock = Any()
     private val cycleQueued = AtomicBoolean(false)
     private val cycleToken = AtomicLong(0)
+    private val cycleCount = CycleCount()
 
     @Volatile
     private var closed = false
@@ -110,6 +90,7 @@ class SyncController(
 
     @Volatile
     private var ready: SyncDevice? = null
+    @Volatile
     private var made: SyncDevice? = null
     private val announced = HashSet<String>()
     private var backgroundWanted: Boolean? = null
@@ -203,28 +184,40 @@ class SyncController(
 
     suspend fun syncNow() = onSyncThread { cycle() }
 
-    suspend fun connect(phrase: String, pick: SyncFolderPick): ConnectResult = onSyncThread { current ->
+    suspend fun connect(phrase: String, pick: SyncFolderPick): ConnectResult {
+        return onSyncThread { current -> connected(current, phrase, pick) }
+    }
+
+    private fun connected(current: SyncDevice, phrase: String, pick: SyncFolderPick): ConnectResult {
         val result = current.connect(phrase, pick)
+        current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
         updateBackground()
         if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
             startLoop()
             requestCycle()
         }
-        result
+        return result
     }
 
-    suspend fun changeFolder(pick: SyncFolderPick): ConnectResult = onSyncThread { current ->
+    suspend fun changeFolder(pick: SyncFolderPick): ConnectResult {
+        return onSyncThread { current -> folderChanged(current, pick) }
+    }
+
+    private fun folderChanged(current: SyncDevice, pick: SyncFolderPick): ConnectResult {
         val result = current.changeFolder(pick)
+        current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
-        if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
-            if (inForeground) startLoop()
+        if (!current.isDemo && current.isEnabled && current.isRunning) {
+            if (result == ConnectResult.Connected && inForeground) startLoop()
             requestCycle()
         }
-        result
+        return result
     }
 
-    suspend fun stopSyncing() {
+    suspend fun stopSyncing(): Unit = withContext(NonCancellable) {
+        made?.requestStop()
+        withContext(Dispatchers.IO) { runCatching { logins.endConnection() } }
         stopLoop()
         cancelDebounce()
         onSyncThread { current ->
@@ -234,9 +227,14 @@ class SyncController(
             publish()
             updateBackground()
         }
+        Unit
     }
 
-    suspend fun acknowledgeReset() = onSyncThread { current ->
+    suspend fun acknowledgeReset() {
+        onSyncThread { current -> resetAcknowledged(current) }
+    }
+
+    private fun resetAcknowledged(current: SyncDevice) {
         current.acknowledgeReset()
         publish()
         updateBackground()
@@ -275,6 +273,30 @@ class SyncController(
         current.deviceName = name
         publish()
         if (current.deviceName != before && current.isEnabled && !current.isDemo) scheduleDebounce()
+    }
+
+    fun refreshLogins(countEvents: Boolean = true) = submit { device.refreshLogins(countEvents) }
+
+    val savesLogins: Boolean get() = made?.let { !it.isDemo && it.isEnabled && it.isRunning } == true
+
+    fun isCurrent(prepared: PreparedLogin): Boolean = !closed && made?.let { runCatching { it.isCurrent(prepared) }.getOrDefault(false) } == true
+
+    fun prepareLogin(origin: String, username: String, password: CharArray, tab: () -> TabProfile?, done: (PreparedLogin?) -> Unit) =
+        SyncLoginWork.prepare(made?.takeIf { !closed && !it.isDemo && it.isEnabled }, origin, username, password, tab, done)
+
+    fun saveLogin(origin: String, username: String, prepared: PreparedLogin, done: (Boolean?) -> Unit) {
+        val task = Runnable {
+            val queued = if (closed) null else runCatching { device.saveLogin(origin, username, prepared) }.getOrDefault(false)
+            if (queued != true) return@Runnable done(queued)
+            val before = cycleCount.now()
+            requestCycle()
+            SyncLoginWork.confirm(cycleCount, before, { closed }, { snapshot.value.holdsLogin(prepared, origin, username) }, done)
+        }
+        try {
+            executor.execute(task)
+        } catch (shutDown: RejectedExecutionException) {
+            done(null)
+        }
     }
 
     fun selectProfile(profileSyncId: String?) = submit {
@@ -326,7 +348,13 @@ class SyncController(
         done
     }
 
-    private fun cycle() {
+    private fun cycle() = try {
+        cycleOnce()
+    } finally {
+        cycleCount.ended()
+    }
+
+    private fun cycleOnce() {
         cancelDebounce()
         val current = device
         if (current.isDemo || !current.isEnabled || !current.isRunning) {
@@ -386,15 +414,18 @@ class SyncController(
         val current = device
         val fresh = current.snapshot
         val selected = current.selectedProfileId
+        val skippedOversized = current.skippedOversized
         synchronized(lock) {
             base = SyncState(
                 phase = current.phase,
-                statusText = SyncStatusText.of(current.phase, current.lastSynced, current.pendingDownloads, timers.now()),
+                statusText = SyncStatusText.of(current.phase, current.lastSynced, current.pendingDownloads, timers.now(), skippedOversized, current.usesGoogleDrive),
+                skippedOversized = skippedOversized,
                 isEnabled = current.isEnabled,
                 isDemo = current.isDemo,
                 pendingDownloads = current.pendingDownloads,
                 lastSynced = current.lastSynced,
                 folderName = current.folderName,
+                usesGoogleDrive = current.usesGoogleDrive,
                 deviceName = current.deviceName,
                 selectedProfileId = selected,
             )
@@ -403,11 +434,12 @@ class SyncController(
         mutableSnapshot.value = fresh
         mutableSelectedProfile.value = if (fresh.profiles.isEmpty()) null else fresh.profile(selected)
         mutableReceivers.value = fresh.devicesThatReceiveTabs(selected)
+        runCatching(loginsMoved)
     }
 
     private fun emit() {
         val shown = if (updatingShown && base.phase == SyncPhase.Updated) {
-            base.copy(phase = SyncPhase.Updating, statusText = SyncStatusText.of(SyncPhase.Updating, base.lastSynced, base.pendingDownloads, timers.now()))
+            base.copy(phase = SyncPhase.Updating, statusText = SyncStatusText.of(SyncPhase.Updating, base.lastSynced, base.pendingDownloads, timers.now(), base.skippedOversized))
         } else {
             base
         }
@@ -520,11 +552,28 @@ class SyncController(
         fun forApp(context: Context, source: LocalBrowsingSource? = null): SyncController {
             val app = context.applicationContext
             val directory = File(app.noBackupFilesDir, "Sync")
+            val logins = com.ardia.logins.LoginStore.shared(app)
             val controller = SyncController(
                 makeDevice = {
-                    SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver))
+                    SyncService(
+                        directory,
+                        KeystoreKeyStore(File(directory, "Keys")),
+                        app.assets,
+                        AndroidSyncFolderAccess(app.contentResolver, app = app),
+                        logins = logins,
+                        countDriveOversized = { count ->
+                            com.ardia.phone.PendingCounts.add(
+                                app,
+                                com.ardia.phone.PendingCounts.SYNC_DRIVE_OVERSIZED_RECORDS,
+                                com.ardia.phone.UsageConsent.window(app),
+                                count,
+                            )
+                        },
+                    )
                 },
                 background = WorkManagerSyncScheduler(app),
+                logins = logins,
+                loginsMoved = { com.ardia.logins.PageLogins.eligibilityChangedSoon() },
             )
             if (source != null) controller.source = source
             return controller

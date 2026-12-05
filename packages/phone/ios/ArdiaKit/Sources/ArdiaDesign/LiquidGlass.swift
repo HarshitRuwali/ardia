@@ -23,9 +23,9 @@ public struct LiquidGlassParams: Equatable, Sendable {
     lightAngle: -Double.pi / 4,
     specularWidth: 1.25,
     specularStrength: 1,
-    oppositeStrength: 0.7,
+    oppositeStrength: 0.5,
     specularFalloff: 0.6,
-    specularSharpness: 2,
+    specularSharpness: 6,
     specularOpacity: 0.5
   )
 }
@@ -87,6 +87,15 @@ public struct GlassFrostStyle: Equatable, Sendable {
 
   public static func == (lhs: GlassFrostStyle, rhs: GlassFrostStyle) -> Bool {
     lhs.blur == rhs.blur && lhs.saturation == rhs.saturation && lhs.tint == rhs.tint && lhs.fallback == rhs.fallback && lhs.clear == rhs.clear && lhs.edge == rhs.edge && lhs.edgeWidth == rhs.edgeWidth
+  }
+}
+
+extension GlassInk {
+  public func composited(over under: GlassInk) -> GlassInk {
+    let alpha = self.alpha + under.alpha * (1 - self.alpha)
+    guard alpha > 0 else { return .clear }
+    func mix(_ top: Double, _ bottom: Double) -> Double { (top * self.alpha + bottom * under.alpha * (1 - self.alpha)) / alpha }
+    return GlassInk(red: mix(red, under.red), green: mix(green, under.green), blue: mix(blue, under.blue), alpha: alpha)
   }
 }
 
@@ -165,7 +174,7 @@ public enum LiquidGlassRules {
     if classic { return pick(.classic, "classic or reduce transparency") }
     if !metal { return pick(.fallback, "no Metal") }
     if !onScreen { return pick(.fallback, "off screen: nothing to refract until it is seen") }
-    if overBudget { return pick(.clear, "capture over budget: clear glass until it cools down") }
+    if overBudget { return pick(.live, "capture over budget: the lens keeps its last capture and captures less often until it cools down") }
     if clearAsked { return pick(.clear, "clear glass asked in the lab") }
     if holdsPage, solidPageAsked { return pick(.solid, "page under the glass, solid page asked in the lab") }
     if holdsPage { return pick(.live, "page under the glass, captured as it changes") }
@@ -188,12 +197,38 @@ public enum LiquidGlassRules {
     public var at: TimeInterval
     public var ms: Double
     public var cold: Bool
+    public var uncountedMs: Double
+    public var consentWindow: Int?
+    public var duringPageLoad: Bool
 
-    public init(at: TimeInterval, ms: Double, cold: Bool = false) {
+    public init(at: TimeInterval, ms: Double, cold: Bool = false, privately: Bool = false, uncountedMs: Double = 0, consentWindow: Int? = 0, duringPageLoad: Bool = false) {
       self.at = at
       self.ms = ms
       self.cold = cold
+      self.duringPageLoad = duringPageLoad
+      self.uncountedMs = privately ? ms : min(max(uncountedMs, 0), ms)
+      self.consentWindow = consentWindow
     }
+
+    public var publicMs: Double { ms - uncountedMs }
+  }
+
+  public static func overBudgetPublicly(_ samples: [CaptureSample], now: TimeInterval, frameMs: Double, strikes: Int = 1, consentWindow: Int? = 0) -> Bool {
+    guard consentWindow != nil else { return false }
+    let counted = samples.compactMap { sample in sample.consentWindow == consentWindow && sample.publicMs > 0 ? CaptureSample(at: sample.at, ms: sample.publicMs, cold: sample.cold, duringPageLoad: sample.duringPageLoad) : nil }
+    return overBudget(counted, now: now, frameMs: frameMs, strikes: strikes)
+  }
+
+  public struct ShownPrivacy: Equatable, Sendable {
+    public private(set) var privately = false
+
+    public init() {}
+
+    public mutating func shown(privately: Bool) { self.privately = privately }
+
+    public mutating func seen(privately: Bool) { if privately { self.privately = true } }
+
+    public func countsWhenHidden(privatelyNow: Bool) -> Bool { !privately && !privatelyNow }
   }
 
   public static func recentSamples(_ samples: [CaptureSample], now: TimeInterval) -> [CaptureSample] {
@@ -208,15 +243,19 @@ public enum LiquidGlassRules {
   }
 
   public static func overBudget(_ samples: [CaptureSample], now: TimeInterval, frameMs: Double, strikes: Int = 1) -> Bool {
-    let slow = recentSamples(samples, now: now).filter { ($0.cold ? $0.ms > coldCapMs : true) && GlassFlowRules.overFrame(captureMs: $0.ms, frameMs: frameMs) }
+    let slow = recentSamples(samples, now: now).filter { !$0.duringPageLoad && ($0.cold ? $0.ms > coldCapMs : true) && GlassFlowRules.overFrame(captureMs: $0.ms, frameMs: max(frameMs, slowPassFloorMs)) }
     return overBudget(samples, now: now) || slow.count >= max(strikes, 1)
   }
 
   public static let backdropStrikes = 2
+  public static let captureStrikes = 2
+  public static let slowPassFloorMs = 1000.0 / 60
   public static let lightInk = GlassInk(red: 1, green: 1, blue: 1, alpha: 0.8)
   public static let darkInk = GlassInk(hex: 0x0E0F10, alpha: 0.9)
   public static let readableContrast = 5.0
+  public static let relaxedContrast = 4.6
   public static let readableCeiling = readableBound(ink: lightInk, dark: true)
+  public static let relaxedCeiling = readableBound(ink: lightInk, dark: true, contrast: relaxedContrast)
   public static let readableFloor = readableBound(ink: darkInk, dark: false)
 
   public static let toneEase: TimeInterval = 0.18
@@ -233,8 +272,8 @@ public enum LiquidGlassRules {
     luminance(red: ink.red * ink.alpha + glass.red * (1 - ink.alpha), green: ink.green * ink.alpha + glass.green * (1 - ink.alpha), blue: ink.blue * ink.alpha + glass.blue * (1 - ink.alpha))
   }
 
-  public static func readableBound(ink: GlassInk, dark: Bool) -> Double {
-    func reads(_ gray: Double) -> Bool { contrast(text(ink, over: (gray, gray, gray)), luminance(red: gray, green: gray, blue: gray)) >= readableContrast }
+  public static func readableBound(ink: GlassInk, dark: Bool, contrast wanted: Double = readableContrast) -> Double {
+    func reads(_ gray: Double) -> Bool { contrast(text(ink, over: (gray, gray, gray)), luminance(red: gray, green: gray, blue: gray)) >= wanted }
     var low = 0.0
     var high = 1.0
     for _ in 0..<30 {
@@ -282,9 +321,26 @@ public enum LiquidGlassRules {
     made.alpha = high
     return made
   }
+
+  public static func materialVeil(tint: GlassInk, dark: Bool) -> GlassInk {
+    readableVeil(tint, dark: dark)
+  }
+
+  public static func materialVeil(dark: Bool) -> GlassInk {
+    let shade = dark ? 0.0 : 1.0
+    return readableVeil(GlassInk(red: shade, green: shade, blue: shade, alpha: 0), dark: dark)
+  }
   public static let budgetCooldownBase: TimeInterval = 3
   public static let budgetCooldownLongest: TimeInterval = 30
   public static let budgetTripMemory: TimeInterval = 60
+
+  public static let coolingPassFirst: TimeInterval = 0.25
+  public static let coolingPassLongest: TimeInterval = 2
+
+  public static func coolingPassInterval(trips: Int) -> TimeInterval {
+    guard trips > 0 else { return 0 }
+    return min(coolingPassFirst * pow(2, Double(min(trips - 1, 16))), coolingPassLongest)
+  }
 
   public static func budgetCooldown(trips: Int) -> TimeInterval {
     guard trips > 0 else { return 0 }
@@ -292,6 +348,68 @@ public enum LiquidGlassRules {
   }
 
   public static func acceptsCapture(_ path: Path) -> Bool { path == .live }
+
+  public static let lensWithheldAfter: TimeInterval = 3
+  public static let lensWithheldGap: TimeInterval = 0.25
+
+  public static func countsGlass(privately: Bool, consentWindow: Int?) -> Bool { !privately && consentWindow != nil }
+
+  public static func countsIn(sampledWindow: Int?, currentWindow: Int?) -> Bool { sampledWindow != nil && sampledWindow == currentWindow }
+
+  public struct PagePresence: Equatable, Sendable {
+    public private(set) var present = false
+
+    public init() {}
+
+    public mutating func note(present: Bool) -> Bool {
+      defer { self.present = present }
+      return self.present && !present
+    }
+  }
+
+  public struct LensWithheld: Equatable, Sendable {
+    public private(set) var since: TimeInterval?
+    public private(set) var counted = false
+    private var notedAt = -Double.infinity
+    private var privately = false
+    private var consentWindow: Int?
+
+    public init() {}
+
+    public mutating func lensShown() {
+      since = nil
+      counted = false
+    }
+
+    public mutating func note(path: Path, showsLens: Bool, now: TimeInterval, privately: Bool = false, consentWindow: Int? = 0) -> Bool {
+      defer { notedAt = now }
+      if privately != self.privately || consentWindow != self.consentWindow {
+        self.privately = privately
+        self.consentWindow = consentWindow
+        lensShown()
+      }
+      guard path == .live, !showsLens, LiquidGlassRules.countsGlass(privately: privately, consentWindow: consentWindow) else {
+        lensShown()
+        return false
+      }
+      if since == nil || now - notedAt > lensWithheldGap {
+        since = now
+        counted = false
+      }
+      guard !counted, let since, now - since >= lensWithheldAfter else { return false }
+      counted = true
+      return true
+    }
+  }
+
+  public enum ShadowFade: Equatable, Sendable {
+    case settle
+    case fade(from: Double, to: Double)
+  }
+
+  public static func shadowFade(from: Double, to: Double, animated: Bool) -> ShadowFade {
+    animated && from != to ? .fade(from: from, to: to) : .settle
+  }
 
   public static let captureRetryBase: TimeInterval = 0.05
   public static let captureRetryLongest: TimeInterval = 1
@@ -350,6 +468,16 @@ public enum LiquidGlassRules {
 
   public static func frostScale(blurPixels: Double) -> Double {
     min(max((blurPixels / minLowResBlur).rounded(.towardZero), 1), maxFrostScale)
+  }
+
+  public static let blurStep = 0.5
+
+  public static func steppedBlur(_ blur: Double) -> Double {
+    (max(blur, 0) / blurStep).rounded() * blurStep
+  }
+
+  public static func captureScale(blurPixels: Double, standardPixels: Double) -> Double {
+    max(frostScale(blurPixels: blurPixels), frostScale(blurPixels: standardPixels))
   }
 
   public static func blurSigma(radius: Double) -> Double {

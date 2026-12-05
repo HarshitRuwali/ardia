@@ -4,7 +4,7 @@ import { Platform, type NativeSyntheticEvent, type ViewProps } from "react-nativ
 import { nativeFieldColor, type NativeColor } from "./completingField";
 import { normalizeState } from "./normalize";
 import { pages } from "./pages";
-import type { PageEventPayload, PageViewHandle, PageViewProps } from "./pageTypes";
+import type { PageEventPayload, PageSummaryLook, PageViewHandle, PageViewProps } from "./pageTypes";
 
 type NativeHandle = PageViewHandle;
 
@@ -15,14 +15,19 @@ type NativeProps = ViewProps & {
   title?: string;
   isPrivate?: boolean;
   savedState?: string;
+  waitForSavedState?: boolean;
   toneInsets?: [number, number];
+  toneSamplingPaused?: boolean;
   bottomInsetTransitionMs?: number;
   summaryBottomInset?: number;
+  floatingBottomRoom?: number;
+  summaryLook?: PageSummaryLook;
   obscuredInsets?: [number, number];
   obscuredColors?: [NativeColor | null, NativeColor | null];
   topClearance?: number;
   obscuresSafeTop?: boolean;
   pinsSafeArea?: boolean;
+  parked?: boolean;
   surfaceColor?: NativeColor;
   coverNativeId?: string;
   onPageEvent?: (event: NativeSyntheticEvent<PageEventPayload>) => void;
@@ -32,18 +37,22 @@ const NativePageView = requireNativeViewManager<NativeProps>("ArdiaPhonePageView
 
 export const closePage = (pageId: string) => pages.close(pageId);
 
-const pageModule = requireOptionalNativeModule<{ obscuresInsets?: boolean; reportsDrawn?: boolean }>("ArdiaPhonePageView");
+const pageModule = requireOptionalNativeModule<{ obscuresInsets?: boolean; reportsDrawn?: boolean; reportsHosted?: boolean }>("ArdiaPhonePageView");
 
 const obscuresInsets = pageModule?.obscuresInsets === true;
 
 const reportsDrawn = pageModule?.reportsDrawn === true;
 
+const reportsHosted = pageModule?.reportsHosted === true;
+
 export const pageObscuresInsets = () => obscuresInsets;
 
 export const pageReportsDrawn = () => reportsDrawn;
 
+export const pageReportsHosted = () => reportsHosted;
+
 export const PageView = forwardRef<PageViewHandle, PageViewProps>(function PageView(props, ref) {
-  const { onPageState, onPageTone, onPageError, onPageDrawn, onPageCoverHidden, onSwipedPastHistory, coverNativeId, toneInsets, bottomInsetTransitionMs, summaryBottomInset, obscuredInsets, obscuredColors, surfaceColor, ...rest } = props;
+  const { onPageState, onPageTone, onPageError, onPageDrawn, onPageHosted, onSavedStateNeeded, waitForSavedState, onPageCoverHidden, onSwipedPastHistory, coverNativeId, toneInsets, toneSamplingPaused, bottomInsetTransitionMs, summaryBottomInset, floatingBottomRoom, summaryLook, obscuredInsets, obscuredColors, surfaceColor, ...rest } = props;
   const native = useRef<NativeHandle>(null);
   useImperativeHandle(
     ref,
@@ -64,6 +73,10 @@ export const PageView = forwardRef<PageViewHandle, PageViewProps>(function PageV
       onPageTone?.({ top: nativeEvent.top ?? null, bottom: nativeEvent.bottom ?? null, ...(typeof nativeEvent.barDark === "boolean" ? { barDark: nativeEvent.barDark } : {}) });
     } else if (nativeEvent.name === "drawn") {
       onPageDrawn?.(typeof nativeEvent.document === "number" ? nativeEvent.document : undefined);
+    } else if (nativeEvent.name === "hosted") {
+      onPageHosted?.();
+    } else if (nativeEvent.name === "savedStateNeeded") {
+      onSavedStateNeeded?.(nativeEvent.pageId);
     } else if (nativeEvent.name === "coverHidden") {
       onPageCoverHidden?.(nativeEvent.reason, nativeEvent.found, typeof nativeEvent.cover === "string" ? nativeEvent.cover : undefined, typeof nativeEvent.document === "number" ? nativeEvent.document : undefined);
     } else if (nativeEvent.name === "swipedPastHistory") {
@@ -75,7 +88,7 @@ export const PageView = forwardRef<PageViewHandle, PageViewProps>(function PageV
   return (
     <NativePageView
       {...rest}
-      {...(Platform.OS === "android" ? { bottomInsetTransitionMs, summaryBottomInset } : {})}
+      {...(Platform.OS === "android" ? { toneSamplingPaused, bottomInsetTransitionMs, summaryBottomInset, floatingBottomRoom, waitForSavedState } : { summaryLook })}
       ref={native}
       toneInsets={toneInsets ? [toneInsets.top, toneInsets.bottom] : undefined}
       obscuredInsets={obscuresInsets && obscuredInsets ? [obscuredInsets.top, obscuredInsets.bottom] : undefined}
