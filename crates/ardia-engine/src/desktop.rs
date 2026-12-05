@@ -3387,6 +3387,43 @@ mod tests {
     }
 
     #[test]
+    fn tabs_hidden_by_an_extension_follow_the_host_and_are_shown_through_it() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let events = engine.subscribe();
+        for hidden in [true, false] {
+            send(
+                &host,
+                "tab",
+                json!({ "key": key, "name": "hiddenByExtension", "data": { "hidden": hidden } }),
+            );
+        }
+        send(
+            &host,
+            "tab",
+            json!({ "key": "unknown", "name": "hiddenByExtension", "data": { "hidden": true } }),
+        );
+        assert_eq!(
+            events.drain(),
+            vec![
+                EngineEvent::HiddenByExtensionChanged { tab, hidden: true },
+                EngineEvent::HiddenByExtensionChanged { tab, hidden: false },
+            ]
+        );
+        let calls = host.calls.lock().len();
+        assert!(matches!(
+            engine.tab_command(tab, TabCommand::ShowHiddenByExtension),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(
+            host.calls.lock().len(),
+            calls,
+            "a v1 host is never asked to show a hidden tab"
+        );
+    }
+
+    #[test]
     fn documents_follow_the_host_counter_or_the_origin() {
         let (engine, host, window, profile) = desktop();
         let tab = open(&engine, window, profile, true);

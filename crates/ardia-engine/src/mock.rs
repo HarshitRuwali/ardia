@@ -1946,6 +1946,9 @@ impl BrowserEngine for MockBrowserEngine {
                     }
                 }
                 TabCommand::NoteShown { shown } => state.tab(tab)?.shown = *shown,
+                TabCommand::ShowHiddenByExtension => {
+                    events.push(EngineEvent::HiddenByExtensionChanged { tab, hidden: false })
+                }
                 TabCommand::SetTemporary { temporary } => {
                     state.tab(tab)?.info.temporary = *temporary
                 }
@@ -2489,6 +2492,26 @@ mod tests {
             engine.sleep_if_unused(tab, -1.0),
             Err(EngineError::BadArgument(_))
         ));
+    }
+
+    #[test]
+    fn showing_a_tab_hidden_by_an_extension_reports_it_shown() {
+        let (engine, window, _) = engine_with_window();
+        let tab = background_tab(&engine, window);
+        let events = engine.subscribe();
+        engine
+            .tab_command(tab, TabCommand::ShowHiddenByExtension)
+            .unwrap();
+        assert!(
+            events
+                .drain()
+                .contains(&EngineEvent::HiddenByExtensionChanged { tab, hidden: false })
+        );
+        assert!(
+            engine
+                .calls()
+                .contains(&MockCall::Tab(tab, TabCommand::ShowHiddenByExtension))
+        );
     }
 
     #[test]
