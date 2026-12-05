@@ -12,11 +12,13 @@ changeInfo.hidden. Unknown ids fail the whole call before anything changes, with
 ExtensionTabUtil holds the state (a WebContentsUserData naming the extension that hid the tab) and a callback list,
 RegisterTabHiddenChangedCallback, that ArdiaCore subscribes to so the sidebar leaves hidden tabs out. The state is
 not saved: after a restart every tab is shown, and the extension hides them again from its own storage, as Simple
-Tab Groups does. The permission and histogram ids are in Ardia's own range (2000, 20000-20001), past Helium's.
+Tab Groups does. The permission id is 999, below Helium's 1000, because the permission enum feeds an enumeration
+histogram whose largest value must stay under 1001; the histogram ids are in Ardia's own range
+(20000-20001), past Helium's.
 
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -5677,6 +5677,9 @@ are declared in tools/grit/grit_args.gni.
+@@ -5326,6 +5326,9 @@
          <message name="IDS_EXTENSION_PROMPT_WARNING_TAB_GROUPS" desc="Permission string for access to tab groups.">
            View and manage your tab groups
          </message>
@@ -328,7 +330,7 @@ Tab Groups does. The permission and histogram ids are in Ardia's own range (2000
  
    tab_object.group_id = -1;
    if (tab_interface) {
-@@ -1338,4 +1428,70 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
+@@ -1338,4 +1428,75 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
    return base::AutoReset<bool>(&g_disable_tab_list_editing_for_testing, true);
  }
  
@@ -379,14 +381,19 @@ Tab Groups does. The permission and histogram ids are in Ardia's own range (2000
 +                                        const ExtensionId& extension_id) {
 +  Profile* profile = Profile::FromBrowserContext(context);
 +  std::vector<content::WebContents*> hidden;
-+  for (content::WebContents* contents : AllTabContentses()) {
-+    const TabHiddenState* state = TabHiddenState::FromWebContents(contents);
-+    if (state && state->hidden_by() == extension_id &&
-+        profile->IsSameOrParent(
-+            Profile::FromBrowserContext(contents->GetBrowserContext()))) {
-+      hidden.push_back(contents);
-+    }
-+  }
++  ForEachTab(base::BindRepeating(
++      [](Profile* profile, const ExtensionId& extension_id,
++         std::vector<content::WebContents*>* hidden,
++         content::WebContents* contents) {
++        const TabHiddenState* state =
++            TabHiddenState::FromWebContents(contents);
++        if (state && state->hidden_by() == extension_id &&
++            profile->IsSameOrParent(
++                Profile::FromBrowserContext(contents->GetBrowserContext()))) {
++          hidden->push_back(contents);
++        }
++      },
++      base::Unretained(profile), extension_id, base::Unretained(&hidden)));
 +  for (content::WebContents* contents : hidden) {
 +    ShowTab(contents);
 +  }
@@ -588,7 +595,7 @@ Tab Groups does. The permission and histogram ids are in Ardia's own range (2000
    // tools/metrics/histograms/metadata/extensions/enums.xml (by running
    // update_extension_permission.py).
    kSyncVaultProvider = 1000,
-+  kTabHide = 2000,
++  kTabHide = 999,
  };
 --- a/tools/metrics/histograms/metadata/extensions/enums.xml
 +++ b/tools/metrics/histograms/metadata/extensions/enums.xml
@@ -601,11 +608,11 @@ Tab Groups does. The permission and histogram ids are in Ardia's own range (2000
  </enum>
  
  <!-- LINT.ThenChange(//extensions/browser/extension_function_histogram_value.h:HistogramValue) -->
-@@ -3355,6 +3357,7 @@ Called by update_extension_permission.py.-->
+@@ -3354,6 +3356,7 @@ Called by update_extension_permission.py.-->
+   <int value="273" label="kPublicSuffix"/>
    <int value="274" label="kEnterpriseWebrtc"/>
    <int value="275" label="kMimeTypesHandlerPdf"/>
++  <int value="999" label="kTabHide"/>
    <int value="1000" label="kSyncVaultProvider"/>
-+  <int value="2000" label="kTabHide"/>
  </enum>
  
- <enum name="ExtensionPinReason">
