@@ -74,6 +74,7 @@ pub enum HostCall {
         url: String,
     },
     BarLoad(TabId),
+    ShowHiddenTabs(Vec<TabId>),
     Back(TabId),
     Forward(TabId),
     Reload {
@@ -1386,6 +1387,10 @@ impl UiHost for MockUiHost {
 
     fn stop_loading(&self, tab: TabId) {
         self.record(HostCall::Stop(tab));
+    }
+
+    fn show_hidden_tabs(&self, tabs: Vec<TabId>) {
+        self.record(HostCall::ShowHiddenTabs(tabs));
     }
 
     fn set_muted(&self, tab: TabId, muted: bool) {

@@ -283,6 +283,20 @@ fn window_actions(state: &BrowserState, window: Option<&str>) -> Vec<CommandActi
             icon: spec_symbol(Command::CloseDuplicateTabs, None),
         });
     }
+    let hidden = state.hidden_tabs_in(window).len();
+    if hidden > 0 {
+        let id = Command::ShowHiddenTabs.id();
+        rows.push(CommandAction {
+            id: id.to_owned(),
+            title: format!(
+                "{} ({hidden})",
+                Command::ShowHiddenTabs.spec().command_bar_title(None)
+            ),
+            keywords: keyword_strings(id),
+            hint: keybindings::hint(state, id),
+            icon: spec_symbol(Command::ShowHiddenTabs, None),
+        });
+    }
     if ardia_state::tidy::can_tidy_pins(state, window) {
         let id = Command::TidyPins.id();
         rows.push(CommandAction {
@@ -351,7 +365,11 @@ fn spec_symbol(command: Command, arg: Option<&str>) -> Option<String> {
 fn needs_a_window(command: Command) -> bool {
     matches!(
         command,
-        Command::CloseDuplicateTabs | Command::SortTabs | Command::ToggleMute | Command::TidyPins
+        Command::CloseDuplicateTabs
+            | Command::ShowHiddenTabs
+            | Command::SortTabs
+            | Command::ToggleMute
+            | Command::TidyPins
     )
 }
 

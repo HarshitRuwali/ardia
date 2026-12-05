@@ -920,6 +920,13 @@ impl BrowserWindowView {
             },
             Command::CloseAllTabs => self.clear_unpinned(window, cx),
             Command::CloseDuplicateTabs => self.close_duplicate_tabs(window, cx),
+            Command::ShowHiddenTabs => {
+                let hidden = self.state.hidden_tabs_in(window_id.as_str());
+                if !hidden.is_empty() {
+                    ardia_telemetry::counts::count("show_hidden_tabs_used");
+                    self.host.show_hidden_tabs(hidden);
+                }
+            }
             Command::SortTabs => {
                 if let Some(key) = arg.and_then(crate::sidebar::sort_tabs::SortKey::from_arg) {
                     let target = crate::sidebar::sort_tabs::SortTarget::window(&window_id);

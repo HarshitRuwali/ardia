@@ -3564,6 +3564,14 @@ impl UiHost for AppCoordinator {
         self.dispatch(Action::SleepTabs { tabs });
     }
 
+    fn show_hidden_tabs(&self, tabs: Vec<TabId>) {
+        for tab in tabs {
+            self.with_engine_tab(&tab, "show a hidden tab", |engine, id| {
+                engine.tab_command(id, ardia_engine::TabCommand::ShowHiddenByExtension)
+            });
+        }
+    }
+
     fn navigate(&self, _window: WindowId, tab: TabId, input: String) {
         ardia_telemetry::journeys::begin_navigate(tab.as_str(), ardia_telemetry::ids::now_ms());
         self.bridge.lock().new_tab_shown.remove(&tab);
