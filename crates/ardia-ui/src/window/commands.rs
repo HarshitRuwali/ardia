@@ -317,7 +317,20 @@ impl BrowserWindowView {
         let Some(at) = order.iter().position(|id| *id == tab.id) else {
             return;
         };
-        let target = (at as i32 + delta).clamp(0, order.len().saturating_sub(1) as i32) as usize;
+        let stops: Vec<usize> = (0..order.len())
+            .filter(|i| {
+                *i == at
+                    || self
+                        .state
+                        .tab(order[*i].as_str())
+                        .is_none_or(|t| t.listed())
+            })
+            .collect();
+        let Some(stop) = stops.iter().position(|i| *i == at) else {
+            return;
+        };
+        let target =
+            stops[(stop as i32 + delta).clamp(0, stops.len().saturating_sub(1) as i32) as usize];
         if target != at {
             self.dispatch(
                 Action::MoveTab {
