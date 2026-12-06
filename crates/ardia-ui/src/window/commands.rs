@@ -9,6 +9,7 @@ use ardia_state::{Action, NewTab, ProfileId, ProfilePatch, TabId};
 use gpui::{Context, Window};
 use std::sync::Arc;
 
+use crate::content::nav_buttons::back_msgs;
 use crate::host::{DevToolsPanel, PageCommand, UtilityWindowKind};
 use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
@@ -152,6 +153,7 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        self.note_fresh_tab(before.clone());
         let opened = self
             .host
             .store()
@@ -988,8 +990,11 @@ impl BrowserWindowView {
                 }
             }
             Command::Back => {
-                if let Some(tab) = tab {
-                    send(self, Msg::Back(tab), window, cx);
+                if let Some(page) = active.as_ref() {
+                    let back_to_new_tab = self.host.back_to_new_tab(&page.id);
+                    for msg in back_msgs(&self.state, page, back_to_new_tab) {
+                        send(self, msg, window, cx);
+                    }
                 }
             }
             Command::Forward => {
@@ -1661,10 +1666,7 @@ impl BrowserWindowView {
 
 impl BrowserWindowView {
     fn close_switcher_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = crate::sidebar::tab_switcher::row_to_close(
-            self.window_id.as_str(),
-            std::time::Instant::now(),
-        ) else {
+        let Some(tab) = crate::sidebar::tab_switcher::row_to_close(self.window_id.as_str()) else {
             return;
         };
         if self.state.split_of(tab.as_str()).is_some() {

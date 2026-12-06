@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use super::{
-    PendingUpdate, SwitchEvent, UPDATER, channel_name, current_channel, display_version,
-    note_later, pending_update, set_pending,
+    PendingUpdate, SwitchEvent, UPDATER, current_channel, display_version, note_later,
+    pending_update, set_pending,
 };
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::linux_update_kind::{
@@ -81,11 +81,16 @@ fn set_preference(key: &str, value: serde_json::Value) {
     }
 }
 
+pub fn short_version() -> Option<String> {
+    Some(crate::cli::current_app_version())
+}
+
+pub fn build_channel() -> super::UpdateChannel {
+    super::channel_of_version(&crate::cli::current_app_version())
+}
+
 pub fn info_string(key: &str) -> Option<String> {
-    let version = crate::cli::current_app_version();
     match key {
-        "CFBundleShortVersionString" => Some(version),
-        super::CHANNEL_DEFAULTS_KEY => Some(channel_name(kind::channel_of(&version)).to_owned()),
         "SUFeedURL" => option_env!("ARDIA_RELEASE_VERSION").map(|_| RELEASES_URL.to_owned()),
         _ => None,
     }

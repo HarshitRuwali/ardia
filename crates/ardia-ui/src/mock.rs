@@ -23,7 +23,23 @@ use crate::host_data::{
 use crate::pages::reader::ReaderStatus;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
-    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+    0.25,
+    1.0 / 3.0,
+    0.5,
+    2.0 / 3.0,
+    0.75,
+    0.8,
+    0.9,
+    1.0,
+    1.1,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+    2.5,
+    3.0,
+    4.0,
+    5.0,
 ];
 
 pub fn zoom_after(current: f64, direction: i32) -> f64 {
@@ -47,6 +63,7 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     RaiseWindow(WindowId),
+    Report(crate::report::state::ReportCommand),
     Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
@@ -276,6 +293,7 @@ pub struct Staged {
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
+    pub app_icon_note: Option<&'static str>,
     pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
     pub frozen_picture: Option<Arc<gpui::Image>>,
@@ -285,6 +303,7 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tracks_page_slots: bool,
+    window_corner: Option<crate::host::WindowCorner>,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
@@ -334,6 +353,7 @@ struct Recorded {
     inkers: HashMap<String, crate::primitives::favicon::FaviconInker>,
     backdrop: Option<Arc<gpui::RenderImage>>,
     retired_backdrops: Vec<Arc<gpui::RenderImage>>,
+    backdrop_warms: Vec<(crate::primitives::favicon::Favicon, bool)>,
     backdrop_asks: Vec<(
         crate::primitives::favicon::Favicon,
         crate::host::PinnedBackdrop,
@@ -771,6 +791,10 @@ impl MockUiHost {
             .insert(tab.clone(), editing);
     }
 
+    pub fn set_window_corner(&self, corner: Option<crate::host::WindowCorner>) {
+        self.recorded.lock().window_corner = corner;
+    }
+
     pub fn set_native_views(
         &self,
         tab: TabId,
@@ -971,6 +995,10 @@ impl MockUiHost {
         self.recorded.lock().report = report.map(Arc::new);
     }
 
+    pub fn pinned_backdrop_warms(&self) -> Vec<(crate::primitives::favicon::Favicon, bool)> {
+        self.recorded.lock().backdrop_warms.clone()
+    }
+
     pub fn pinned_backdrop_asks(
         &self,
     ) -> Vec<(
@@ -1028,6 +1056,10 @@ impl UiHost for MockUiHost {
         self.recorded.lock().report.clone()
     }
 
+    fn report_command(&self, command: crate::report::state::ReportCommand) {
+        self.record(HostCall::Report(command));
+    }
+
     fn updater(&self) -> Option<crate::host::UpdaterState> {
         self.recorded.lock().updater.clone()
     }
@@ -1069,6 +1101,10 @@ impl UiHost for MockUiHost {
 
     fn app_icons(&self) -> Vec<crate::host::AppIconChoice> {
         self.staged().app_icons
+    }
+
+    fn app_icon_note(&self) -> Option<&'static str> {
+        self.staged().app_icon_note
     }
 
     fn calendar(&self) -> Option<Arc<crate::live::CalendarView>> {
@@ -1393,6 +1429,10 @@ impl UiHost for MockUiHost {
         self.media.lock().shows_mini_player(&state, tab_id)
     }
 
+    fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {
+        self.recorded.lock().window_corner
+    }
+
     fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
         self.recorded
             .lock()
@@ -1503,13 +1543,18 @@ impl UiHost for MockUiHost {
             tab: tab.clone(),
             direction,
         });
-        let current = self
-            .store
-            .read(|state| state.tab(tab.as_str()).map_or(1.0, |t| t.zoom));
-        self.act(Action::SetZoom {
-            tab,
-            zoom: zoom_after(current, direction),
+        let (current, default) = self.store.read(|state| {
+            (
+                state.tab(tab.as_str()).map_or(1.0, |t| t.zoom),
+                state.settings.page_zoom(),
+            )
         });
+        let zoom = if direction == 0 {
+            default
+        } else {
+            zoom_after(current, direction)
+        };
+        self.act(Action::SetZoom { tab, zoom });
     }
 
     fn find_in_page(&self, tab: TabId, query: String, forward: bool) {
@@ -2063,6 +2108,13 @@ impl UiHost for MockUiHost {
         recorded.backdrop.clone()
     }
 
+    fn warm_pinned_backdrop(&self, icon: &crate::primitives::favicon::Favicon, dark: bool) {
+        self.recorded
+            .lock()
+            .backdrop_warms
+            .push((icon.clone(), dark));
+    }
+
     fn has_retired_backdrops(&self) -> bool {
         !self.recorded.lock().retired_backdrops.is_empty()
     }
@@ -2425,32 +2477,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zoom_steps_walk_chrome_levels() {
+    fn zoom_steps_and_mock_host_updates() {
         assert_eq!(zoom_after(1.0, 1), 1.1);
         assert_eq!(zoom_after(1.0, -1), 0.9);
         assert_eq!(zoom_after(5.0, 1), 5.0);
         assert_eq!(zoom_after(0.25, -1), 0.25);
         assert_eq!(zoom_after(1.3, 0), 1.0);
-    }
-
-    #[test]
-    fn the_mock_host_records_engine_calls_and_updates_the_store() {
+        assert_eq!(zoom_after(zoom_after(2.0 / 3.0, 1), -1), 2.0 / 3.0);
+        assert_eq!(zoom_after(0.75, -1), 2.0 / 3.0);
         let host = MockUiHost::fresh();
         let window = host
             .open_window(WindowKind::Main, Some("https://example.com"))
             .expect("a window");
         let tab = host
             .store()
-            .read(|state| state.active_tab(window.as_str()).map(|t| t.id.clone()))
+            .read(|s| s.active_tab(window.as_str()).map(|t| t.id.clone()))
             .expect("a tab");
         host.zoom_step(tab.clone(), 1);
         host.set_muted(tab.clone(), true);
         host.find_in_page(tab.clone(), "ardia".into(), true);
         let state = host.store().snapshot();
         let shown = state.tab(tab.as_str()).expect("the tab");
-        assert_eq!(shown.zoom, 1.1);
-        assert!(shown.muted);
-        assert_eq!(shown.live.find.count, Some(3));
+        assert_eq!(
+            (shown.zoom, shown.muted, shown.live.find.count),
+            (1.1, true, Some(3))
+        );
         assert_eq!(host.calls().len(), 3);
         host.request_window_close(window.clone());
         assert!(host.store().snapshot().window(window.as_str()).is_none());

@@ -747,7 +747,9 @@ impl crate::coordinator::Bridge {
     pub(crate) fn forget_extension_load(&mut self, profile: &ProfileId) {
         self.extension_watched.remove(profile);
         self.extension_loads.remove(profile);
-        self.extension_lists.remove(profile);
+        if self.extension_lists.remove(profile).is_some() {
+            self.extension_lists_revision = self.extension_lists_revision.wrapping_add(1);
+        }
         self.new_tab_pages.forget_extension_list(profile);
     }
 }
@@ -1030,6 +1032,7 @@ impl AppCoordinator {
                     return;
                 }
                 bridge.extension_lists.insert(profile.clone(), items);
+                bridge.extension_lists_revision = bridge.extension_lists_revision.wrapping_add(1);
                 bridge.action_states.clear();
             }
             me.read_new_tab_list(&profile, listed.ok(), profile_dir, request);
@@ -1053,7 +1056,10 @@ impl AppCoordinator {
                 .chain(bridge.extension_lists.keys())
                 .cloned()
                 .collect();
-            bridge.extension_lists.clear();
+            if !bridge.extension_lists.is_empty() {
+                bridge.extension_lists.clear();
+                bridge.extension_lists_revision = bridge.extension_lists_revision.wrapping_add(1);
+            }
             profiles
         };
         for profile in profiles {
@@ -1360,7 +1366,13 @@ impl AppCoordinator {
                     if pinned { "pinned" } else { "unpinned" }
                 );
             }
-            me.bridge.lock().extension_lists.remove(&profile);
+            {
+                let mut bridge = me.bridge.lock();
+                if bridge.extension_lists.remove(&profile).is_some() {
+                    bridge.extension_lists_revision =
+                        bridge.extension_lists_revision.wrapping_add(1);
+                }
+            }
             me.reload_extensions(&profile);
         });
     }
@@ -1386,6 +1398,9 @@ impl AppCoordinator {
         match engine.execute_extension_action(engine_tab, extension_id) {
             Ok(result) if result == "popup" => {
                 self.open_extension_popup(&window, tab, extension_id)
+            }
+            Ok(result) if result == "sidePanel" => {
+                self.flip_side_panel_on(&window, Some(tab.clone()), extension_id)
             }
             Ok(result) if result == "none" => {}
             Ok(result) => log::debug!("{extension_id} answered its click with {result}"),
@@ -1549,7 +1564,13 @@ impl AppCoordinator {
             if let Err(problem) = removed {
                 log::warn!("{id} couldn't be removed: {problem}");
             }
-            me.bridge.lock().extension_lists.remove(&profile);
+            {
+                let mut bridge = me.bridge.lock();
+                if bridge.extension_lists.remove(&profile).is_some() {
+                    bridge.extension_lists_revision =
+                        bridge.extension_lists_revision.wrapping_add(1);
+                }
+            }
             me.reload_extensions(&profile);
         });
     }
@@ -1605,23 +1626,52 @@ impl AppCoordinator {
             };
             if let Err(problem) = configured {
                 log::warn!("{id} couldn't move: {problem}");
-                me.bridge.lock().extension_lists.remove(&profile);
+                let mut bridge = me.bridge.lock();
+                if bridge.extension_lists.remove(&profile).is_some() {
+                    bridge.extension_lists_revision =
+                        bridge.extension_lists_revision.wrapping_add(1);
+                }
+                drop(bridge);
                 me.reload_extensions(&profile);
             }
         });
     }
 
     pub(crate) fn flip_side_panel(&self, window: &WindowId, extension_id: &str) {
+        self.flip_side_panel_on(window, self.panel_page(window), extension_id);
+    }
+
+    fn flip_side_panel_on(&self, window: &WindowId, page: Option<TabId>, extension_id: &str) {
+        let stale = self
+            .bridge
+            .lock()
+            .side_panels
+            .get(window)
+            .is_some_and(|panel| panel.extension_id == extension_id && panel.synced_for != page);
+        if stale {
+            self.sync_side_panel_on(window, page.clone());
+        }
         let showing = self
             .bridge
             .lock()
             .side_panels
             .get(window)
             .is_some_and(|panel| panel.extension_id == extension_id && !panel.hidden);
+        let shown_page = self
+            .panel_page(window)
+            .filter(|shown| page.as_ref() != Some(shown));
         if showing {
-            self.close_side_panel_on_tab(window);
+            self.close_side_panel_on(window, page);
+            if shown_page.is_some() {
+                self.close_side_panel_on(window, shown_page);
+            }
         } else {
-            self.open_side_panel(window, extension_id);
+            self.open_side_panel(window, page, extension_id);
+            if let Some(shown) = shown_page
+                && let Some(entry) = self.bridge.lock().side_panels.get_mut(window)
+            {
+                entry.closed_tabs.remove(&shown);
+            }
         }
     }
 
@@ -1637,7 +1687,7 @@ impl AppCoordinator {
             return;
         }
         if flag(panel, "open") {
-            self.open_side_panel(&window, &extension_id);
+            self.open_side_panel(&window, self.panel_page(&window), &extension_id);
         } else if self
             .bridge
             .lock()
@@ -1657,7 +1707,7 @@ impl AppCoordinator {
             .or_else(|| state.active_tab(window.as_str()).map(|tab| tab.id.clone()))
     }
 
-    fn open_side_panel(&self, window: &WindowId, extension_id: &str) {
+    fn open_side_panel(&self, window: &WindowId, page: Option<TabId>, extension_id: &str) {
         let reopening = self
             .bridge
             .lock()
@@ -1675,16 +1725,19 @@ impl AppCoordinator {
                 },
             );
         }
-        if let Some(tab) = self.panel_page(window)
+        if let Some(tab) = &page
             && let Some(entry) = self.bridge.lock().side_panels.get_mut(window)
         {
-            entry.closed_tabs.remove(&tab);
+            entry.closed_tabs.remove(tab);
         }
-        self.sync_side_panel(window);
+        self.sync_side_panel_on(window, page);
     }
 
     pub(crate) fn close_side_panel_on_tab(&self, window: &WindowId) {
-        let tab = self.panel_page(window);
+        self.close_side_panel_on(window, self.panel_page(window));
+    }
+
+    fn close_side_panel_on(&self, window: &WindowId, tab: Option<TabId>) {
         let others = {
             let state = self.store.snapshot();
             let mut bridge = self.bridge.lock();
@@ -1724,14 +1777,17 @@ impl AppCoordinator {
     }
 
     fn sync_side_panel(&self, window: &WindowId) {
+        self.sync_side_panel_on(window, self.panel_page(window));
+    }
+
+    fn sync_side_panel_on(&self, window: &WindowId, page: Option<TabId>) {
         let Some((extension_id, closed)) = ({
-            let tab = self.panel_page(window);
             let mut bridge = self.bridge.lock();
             bridge.side_panels.get_mut(window).map(|entry| {
-                entry.synced_for = tab.clone();
+                entry.synced_for = page.clone();
                 (
                     entry.extension_id.clone(),
-                    tab.as_ref().is_some_and(|t| entry.closed_tabs.contains(t)),
+                    page.as_ref().is_some_and(|t| entry.closed_tabs.contains(t)),
                 )
             })
         }) else {
@@ -1741,7 +1797,7 @@ impl AppCoordinator {
             self.hide_side_panel(window);
             return;
         }
-        let Some(tab) = self.panel_page(window) else {
+        let Some(tab) = page else {
             return;
         };
         let (Some(engine_tab), Some(engine), Some(engine_window), Some(profile)) = (

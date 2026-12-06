@@ -31,7 +31,7 @@ use x11rb::{
         AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent,
         ConnectionExt as _, EventMask, Visibility,
     },
-    protocol::{Event, dri3, randr, render, xinput, xkb, xproto},
+    protocol::{Event, dri3, randr, render, shape, xinput, xkb, xproto},
     resource_manager::Database,
     wrapper::ConnectionExt as _,
     xcb_ffi::XCBConnection,
@@ -385,6 +385,7 @@ impl X11Connection {
         xcb_connection.prefetch_extension_information(randr::X11_EXTENSION_NAME)?;
         xcb_connection.prefetch_extension_information(render::X11_EXTENSION_NAME)?;
         xcb_connection.prefetch_extension_information(xinput::X11_EXTENSION_NAME)?;
+        xcb_connection.prefetch_extension_information(shape::X11_EXTENSION_NAME)?;
 
         // Announce to X server that XInput up to 2.4 is supported.
         // Version 2.4 is needed for gesture events (GesturePinchBegin/Update/End).
@@ -902,6 +903,13 @@ impl X11Client {
             Event::DestroyNotify(event) => {
                 if let Some((window, _)) = self.native_view_owner(event.window) {
                     window.native_views.view_destroyed(event.window);
+                }
+            }
+            Event::ShapeNotify(event) if event.shape_kind == shape::SK::BOUNDING => {
+                if let Some((window, _)) = self.native_view_owner(event.affected_window) {
+                    window
+                        .native_views
+                        .view_reshaped(event.affected_window, event.shaped);
                 }
             }
             Event::UnmapNotify(event) => {
@@ -1445,6 +1453,20 @@ impl X11Client {
                 let mut state = self.0.borrow_mut();
                 state.mouse_focused_window = Some(event.event);
                 state.restore_cursor_after_hide();
+                let pressed_button = pressed_button_from_mask(event.buttons[0]);
+                let position = point(
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                );
+                let modifiers = modifiers_from_xinput_info(event.mods);
+                state.modifiers = modifiers;
+                drop(state);
+                window.note_origin_at_pointer_event(window_origin_at_enter(&event));
+                window.handle_input(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position,
+                    pressed_button,
+                    modifiers,
+                }));
             }
             Event::XinputLeave(event) if event.mode == xinput::NotifyMode::NORMAL => {
                 let mut state = self.0.borrow_mut();
@@ -2671,9 +2693,17 @@ fn get_axis_scroll_delta_and_update_state(
 }
 
 fn window_origin_at(event: &xinput::ButtonPressEvent) -> Point<i32> {
+    window_origin_from(event.root_x, event.root_y, event.event_x, event.event_y)
+}
+
+fn window_origin_at_enter(event: &xinput::EnterEvent) -> Point<i32> {
+    window_origin_from(event.root_x, event.root_y, event.event_x, event.event_y)
+}
+
+fn window_origin_from(root_x: i32, root_y: i32, event_x: i32, event_y: i32) -> Point<i32> {
     Point::new(
-        (event.root_x >> 16) - (event.event_x >> 16),
-        (event.root_y >> 16) - (event.event_y >> 16),
+        (root_x >> 16) - (event_x >> 16),
+        (root_y >> 16) - (event_y >> 16),
     )
 }
 

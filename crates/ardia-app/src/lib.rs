@@ -65,11 +65,11 @@ pub mod folder_watch;
 pub(crate) mod fs_modes;
 pub mod full_screen_menu_bar;
 pub mod global_hotkey;
+pub mod held_keys;
 pub mod hidden_frames;
 pub mod hidden_pages;
 pub mod hidden_windows;
 pub mod history_sync;
-mod host_idn;
 pub mod hosted_desktop;
 #[cfg(target_os = "macos")]
 pub mod hosted_input;
@@ -86,11 +86,13 @@ pub mod intro_music;
 pub mod ipc;
 pub mod last_window;
 pub mod launch_journey;
+pub mod launch_open;
 pub mod library_actions;
 pub mod link_activation;
 pub mod link_clicks;
 pub mod link_sources;
 pub mod links;
+pub mod linux_page_keys;
 #[cfg(any(target_os = "linux", test))]
 pub mod linux_update_kind;
 pub mod little_handoff;
@@ -123,11 +125,15 @@ pub mod page_actions;
 pub mod page_icons;
 #[cfg(windows)]
 pub mod page_inert;
+#[cfg(windows)]
+pub mod page_keys;
 pub mod page_notifications;
 pub mod page_overlays;
 pub mod page_script;
+pub mod page_scroll_direction;
 pub mod page_swipe;
 mod page_window_drag;
+pub mod page_zoom;
 pub mod password_app_pairing;
 pub mod peek_links;
 pub mod pin_handoff;
@@ -139,6 +145,7 @@ pub mod policy;
 #[cfg(unix)]
 pub(crate) mod posix;
 pub mod power_up;
+pub mod private_folder;
 pub mod private_pasteboard;
 pub mod profile_sync;
 pub mod profiling;
@@ -187,6 +194,7 @@ pub mod system_quit;
 pub mod system_setup;
 pub mod system_state;
 pub mod tab_lifecycle;
+mod tab_offers;
 pub mod tab_pictures;
 pub mod telemetry;
 pub mod telemetry_events;
@@ -207,10 +215,12 @@ pub use coordinator::{
 };
 pub mod synthetic_input;
 pub mod update_cadence;
+#[cfg(target_os = "macos")]
 pub mod update_prewarm;
 pub mod updater;
 pub mod user_scripts;
 pub mod webui_import;
+pub mod window_corner;
 pub mod window_frames;
 pub mod window_occlusion;
 pub mod window_roles;

@@ -7,7 +7,7 @@ use crate::scale::px;
 use ardia_state::commands::{COMMANDS, Command};
 use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::model::TabLayout;
-use ardia_state::settings::{Settings, SettingsPatch};
+use ardia_state::settings::{DEFAULT_PAGE_ZOOM_STOPS, Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, ProfileId};
 use gpui::{
@@ -226,8 +226,7 @@ fn top_tabs(state: &ardia_state::BrowserState) -> bool {
 
 pub fn sleeping_look(settings: &Settings) -> &'static str {
     match (settings.fade_unloaded_tabs, settings.strike_sleeping_tabs) {
-        (true, true) => "both",
-        (true, false) => "fade",
+        (true, _) => "fade",
         (false, true) => "strike",
         (false, false) => "normal",
     }
@@ -1699,22 +1698,29 @@ fn build_menu_paths() -> MenuLayout {
         }
     }
 
-    fn walk(menu: &Menu, path: &mut Vec<String>, out: &mut HashMap<String, Vec<String>>) {
+    fn walk(
+        menu: &Menu,
+        hidden: bool,
+        path: &mut Vec<String>,
+        out: &mut HashMap<String, Vec<String>>,
+    ) {
         path.push(menu.title.clone());
         for item in &menu.items {
             match item {
                 MenuItem::Command(command)
-                    if (!command.hidden && command.arg.is_none())
-                        || command.command == Command::TabSwitcher.id() =>
+                    if (command.hidden == hidden && command.arg.is_none())
+                        || (!hidden && command.command == Command::TabSwitcher.id()) =>
                 {
                     let id = shortcut_id(&command.command, command.arg.as_deref());
                     out.entry(id).or_insert_with(|| path.clone());
                 }
-                MenuItem::Standard(standard) if !standard.hidden && !standard.alternate => {
+                MenuItem::Standard(standard)
+                    if !hidden && !standard.hidden && !standard.alternate =>
+                {
                     out.entry(format!("std:{}", standard.action))
                         .or_insert_with(|| path.clone());
                 }
-                MenuItem::Submenu(menu) => walk(menu, path, out),
+                MenuItem::Submenu(menu) => walk(menu, hidden, path, out),
                 _ => {}
             }
         }
@@ -1725,8 +1731,10 @@ fn build_menu_paths() -> MenuLayout {
         ..MenuContext::default()
     });
     let mut out = HashMap::new();
-    for menu in &bar.menus {
-        walk(menu, &mut Vec::new(), &mut out);
+    for hidden in [false, true] {
+        for menu in &bar.menus {
+            walk(menu, hidden, &mut Vec::new(), &mut out);
+        }
     }
     let order = bar.menus.iter().map(|menu| menu.title.clone()).collect();
     let mut positions = HashMap::new();
@@ -1883,6 +1891,7 @@ pub(crate) struct ShortcutSections {
     indices: Vec<usize>,
     pieces: Vec<ShortcutPiece>,
     items: Vec<VirtualItem>,
+    revision: u64,
     found_by_keyword: bool,
 }
 
@@ -2003,6 +2012,7 @@ fn shortcut_sections(
         indices,
         pieces,
         items,
+        revision: crate::primitives::virtual_list::next_revision(),
         found_by_keyword,
     }
 }
@@ -2502,7 +2512,9 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
         })
         .child(
             virtual_list("settings:shortcuts", &view.scroll)
-                .items(shown.items.clone())
+                .items_with(shown.revision, shown.items.len(), |ix| {
+                    shown.items[ix].clone()
+                })
                 .render(|ix, _| match &shown.pieces[ix] {
                     ShortcutPiece::Menu(menu) => wrapped(section_header(&p, menu.clone(), None)),
                     ShortcutPiece::Entry { index, first, last } => group_piece(
@@ -2651,9 +2663,23 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 .child(choice.name.clone()),
                         ),
                 )
+        }));
+    let picker = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(grid)
+        .children(view.host.app_icon_note().map(|note| {
+            div()
+                .id("app-icon-note")
+                .a11y(crate::primitives::a11y::Role::Label, note)
+                .debug_selector(|| "app-icon-note".to_owned())
+                .text_size(px(crate::primitives::tokens::type_size::small()))
+                .text_color(p.text_secondary)
+                .child(note)
         }))
         .into_any_element();
-    form_field(view, row, grid)
+    form_field(view, row, picker)
 }
 
 fn open_page(view: &SettingsWindowView, url: &'static str) -> Msg {
@@ -2856,8 +2882,8 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
             150.,
             false,
             |value| {
-                let fade = value == "fade" || value == "both";
-                let strike = value == "strike" || value == "both";
+                let fade = value == "fade";
+                let strike = value == "strike";
                 vec![patch(
                     SettingsPatch::new()
                         .set("fadeUnloadedTabs", fade)
@@ -3024,6 +3050,20 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
             })
         }
         Custom::InterfaceSize => interface_size(view),
+        Custom::DefaultPageZoom => {
+            let current = settings.page_zoom_percent().to_string();
+            let options = DEFAULT_PAGE_ZOOM_STOPS
+                .iter()
+                .map(|(percent, _)| (percent.to_string(), format!("{percent}%")))
+                .collect();
+            choice_popup(view, id, &current, options, 90., false, |value| {
+                value
+                    .parse::<u16>()
+                    .map(|percent| set("defaultPageZoom", f64::from(percent) / 100.0))
+                    .into_iter()
+                    .collect()
+            })
+        }
         Custom::SyncSection
         | Custom::SyncSectionPart
         | Custom::ProfileBar

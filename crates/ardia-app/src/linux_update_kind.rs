@@ -151,13 +151,6 @@ pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
     }))
 }
 
-pub fn channel_of(version: &str) -> UpdateChannel {
-    match parse_version(version).and_then(|version| version.nightly) {
-        Some(_) => UpdateChannel::Nightly,
-        None => UpdateChannel::Stable,
-    }
-}
-
 fn release_page(url: &str) -> bool {
     url.strip_prefix(RELEASES_PAGE)
         .and_then(|rest| rest.strip_prefix("/tag/"))
@@ -196,7 +189,7 @@ pub fn parse_releases(body: &[u8]) -> Option<Vec<Release>> {
                     url: url.to_owned(),
                     prerelease: entry.get("prerelease").and_then(serde_json::Value::as_bool)
                         == Some(true)
-                        || channel_of(version) == UpdateChannel::Nightly,
+                        || crate::updater::channel_of_version(version) == UpdateChannel::Nightly,
                 })
             })
             .collect(),
@@ -498,8 +491,14 @@ mod tests {
         assert_eq!(order("0.2", "0.2.1"), None);
         assert_eq!(order("0.2.1.4", "0.2.1"), None);
         assert_eq!(order("0.2.1-beta.1", "0.2.1"), None);
-        assert_eq!(channel_of("0.2.51-nightly.1"), UpdateChannel::Nightly);
-        assert_eq!(channel_of("0.2.51"), UpdateChannel::Stable);
+        assert_eq!(
+            crate::updater::channel_of_version("0.2.51-nightly.1"),
+            UpdateChannel::Nightly
+        );
+        assert_eq!(
+            crate::updater::channel_of_version("0.2.51"),
+            UpdateChannel::Stable
+        );
     }
 
     #[test]

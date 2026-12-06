@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use ardia_state::group_panel::{PanelTab, by_recent_use, group_tab_ids, matching_rows};
 use ardia_state::{BrowserState, TabId};
 use ardia_theme::layout::panel;
@@ -15,7 +17,6 @@ use crate::primitives::glass_states::{
     GLASS_CONTROL_GROUP, GlassBacking, GlassStates, stateful_glass,
 };
 use crate::primitives::icons::{Icon, icon};
-use crate::primitives::scroll_bar::{ScrollBarState, scroll_bar};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::scale::{points, px};
 
@@ -98,12 +99,11 @@ pub fn panel_rows(state: &BrowserState, group: &str) -> Vec<PanelTab> {
 
 pub struct GroupPanel {
     all: Vec<PanelTab>,
-    favicons: Vec<(TabId, Favicon)>,
+    favicons: HashMap<TabId, Favicon>,
     input: Entity<TextInput>,
     query: String,
     selected: usize,
     scroll: ScrollHandle,
-    bar: Entity<ScrollBarState>,
     emit: Emit,
     p: Palette,
     glass: Option<Look>,
@@ -113,14 +113,13 @@ pub struct GroupPanel {
     presenting: bool,
     searched: bool,
     _input_events: Subscription,
-    _bar_events: Subscription,
     _focus_lost: Subscription,
 }
 
 impl GroupPanel {
     pub fn build(
         rows: Vec<PanelTab>,
-        favicons: Vec<(TabId, Favicon)>,
+        favicons: HashMap<TabId, Favicon>,
         emit: Emit,
         look: (Palette, Option<Look>),
         card: (String, TabId),
@@ -142,8 +141,6 @@ impl GroupPanel {
                     panel.on_input(input.read(cx).text().to_owned(), event, window, cx);
                 },
             );
-            let bar = cx.new(|_| ScrollBarState::default());
-            let bar_events = cx.observe(&bar, |_, _, cx| cx.notify());
             let focus_lost = cx.on_focus_lost(window, |panel: &mut GroupPanel, window, cx| {
                 panel.hand_focus_back(window, cx);
             });
@@ -154,7 +151,6 @@ impl GroupPanel {
                 query: String::new(),
                 selected: 0,
                 scroll: ScrollHandle::new(),
-                bar,
                 emit,
                 p,
                 glass,
@@ -164,7 +160,6 @@ impl GroupPanel {
                 presenting: false,
                 searched: false,
                 _input_events: events,
-                _bar_events: bar_events,
                 _focus_lost: focus_lost,
             }
         })
@@ -183,7 +178,7 @@ impl GroupPanel {
     pub fn refresh(
         &mut self,
         rows: Vec<PanelTab>,
-        favicons: Vec<(TabId, Favicon)>,
+        favicons: HashMap<TabId, Favicon>,
         look: (Palette, Option<Look>),
         cx: &mut Context<Self>,
     ) {
@@ -264,6 +259,11 @@ impl GroupPanel {
     #[cfg(test)]
     pub(crate) fn field_input(&self) -> Entity<TextInput> {
         self.input.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn favicon_of(&self, tab: &TabId) -> Option<&Favicon> {
+        self.favicon(tab)
     }
 
     fn shown(&self) -> Vec<PanelTab> {
@@ -367,10 +367,7 @@ impl GroupPanel {
     }
 
     fn favicon(&self, tab: &TabId) -> Option<&Favicon> {
-        self.favicons
-            .iter()
-            .find(|(id, _)| id == tab)
-            .map(|(_, f)| f)
+        self.favicons.get(tab)
     }
 }
 
@@ -420,7 +417,6 @@ impl Render for GroupPanel {
                 panel_height(self.all.len()) + 2.0 * BORDER,
             )
         };
-        let bar_active = self.bar.read(cx).over_strip(window);
         div()
             .id("group-panel")
             .debug_selector(|| "group-panel".into())
@@ -481,114 +477,99 @@ impl Render for GroupPanel {
             )
             .child(
                 div()
+                    .id("group-panel-list")
+                    .debug_selector(|| "group-panel-list".into())
                     .flex_none()
                     .h(px(list))
-                    .relative()
-                    .child(
+                    .py(px(LIST_PAD))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .when(rows.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .px(px(panel::INSET))
+                                .h(px(ROW))
+                                .flex()
+                                .items_center()
+                                .text_size(px(crate::primitives::tokens::type_size::body()))
+                                .text_color(p.text_tertiary)
+                                .truncate()
+                                .child(empty_line(&self.query)),
+                        )
+                    })
+                    .children(rows.into_iter().enumerate().map(|(i, row)| {
+                        let selected = i == current;
+                        let id = row.id.clone();
+                        let debug_id = row.id.clone();
+                        let favicon = self.favicon(&row.id).cloned();
                         div()
-                            .id("group-panel-list")
-                            .debug_selector(|| "group-panel-list".into())
-                            .size_full()
-                            .py(px(LIST_PAD))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .when(rows.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .px(px(panel::INSET))
-                                        .h(px(ROW))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(crate::primitives::tokens::type_size::body()))
-                                        .text_color(p.text_tertiary)
-                                        .truncate()
-                                        .child(empty_line(&self.query)),
-                                )
+                            .id(SharedString::from(format!("group-panel-row:{}", row.id)))
+                            .debug_selector(move || format!("group-panel-row:{debug_id}"))
+                            .flex_none()
+                            .min_h(px(ROW))
+                            .mx(px(panel::ROW_INSET))
+                            .px(px(panel::ROW_PADDING))
+                            .rounded(px(panel::ROW_RADIUS))
+                            .flex()
+                            .items_center()
+                            .gap(px(panel::ICON_GAP))
+                            .when(selected, |this| this.bg(p.row_selected))
+                            .map(|this| match &self.glass {
+                                Some(look) => this
+                                    .relative()
+                                    .group(GLASS_CONTROL_GROUP)
+                                    .hover(|style| style.bg(gpui::transparent_black()))
+                                    .child(stateful_glass(
+                                        look,
+                                        panel::ROW_RADIUS,
+                                        GlassStates::ROW,
+                                        GlassBacking::Surface,
+                                    )),
+                                None => this.hover(move |style| style.bg(p.menu_hover)),
                             })
-                            .children(rows.into_iter().enumerate().map(|(i, row)| {
-                                let selected = i == current;
-                                let id = row.id.clone();
-                                let debug_id = row.id.clone();
-                                let favicon = self.favicon(&row.id).cloned();
+                            .on_hover(cx.listener(move |panel, hovered: &bool, _, cx| {
+                                if *hovered && panel.selected != i {
+                                    panel.selected = i;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |panel, _, window, cx| {
+                                panel.choose(id.clone(), window, cx);
+                            }))
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("group-panel-row:{}", row.id)))
-                                    .debug_selector(move || format!("group-panel-row:{debug_id}"))
                                     .flex_none()
-                                    .min_h(px(ROW))
-                                    .mx(px(panel::ROW_INSET))
-                                    .px(px(panel::ROW_PADDING))
-                                    .rounded(px(panel::ROW_RADIUS))
+                                    .size(px(panel::ICON_SLOT))
                                     .flex()
                                     .items_center()
-                                    .gap(px(panel::ICON_GAP))
-                                    .when(selected, |this| this.bg(p.row_selected))
-                                    .when(!bar_active, |this| match &self.glass {
-                                        Some(look) => this
-                                            .relative()
-                                            .group(GLASS_CONTROL_GROUP)
-                                            .hover(|style| style.bg(gpui::transparent_black()))
-                                            .child(stateful_glass(
-                                                look,
-                                                panel::ROW_RADIUS,
-                                                GlassStates::ROW,
-                                                GlassBacking::Surface,
-                                            )),
-                                        None => this.hover(move |style| style.bg(p.menu_hover)),
-                                    })
-                                    .on_hover(cx.listener(
-                                        move |panel, hovered: &bool, window, cx| {
-                                            if *hovered
-                                                && !panel.bar.read(cx).over_strip(window)
-                                                && panel.selected != i
-                                            {
-                                                panel.selected = i;
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                    .on_click(cx.listener(move |panel, _, window, cx| {
-                                        panel.choose(id.clone(), window, cx);
-                                    }))
+                                    .justify_center()
+                                    .children(favicon.map(|f| render_favicon(&f, 16., &p))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .py(px(TEXT_PAD))
+                                    .flex()
+                                    .flex_col()
                                     .child(
                                         div()
-                                            .flex_none()
-                                            .size(px(panel::ICON_SLOT))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .children(favicon.map(|f| render_favicon(&f, 16., &p))),
+                                            .text_size(px(title_size()))
+                                            .line_height(px(title_line()))
+                                            .text_color(p.text)
+                                            .truncate()
+                                            .child(row.title.clone()),
                                     )
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .py(px(TEXT_PAD))
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .text_size(px(title_size()))
-                                                    .line_height(px(title_line()))
-                                                    .text_color(p.text)
-                                                    .truncate()
-                                                    .child(row.title.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(detail_size()))
-                                                    .line_height(px(detail_line()))
-                                                    .text_color(p.text_secondary)
-                                                    .truncate()
-                                                    .child(ago(self.now, row.used_at)),
-                                            ),
-                                    )
-                            })),
-                    )
-                    .child(
-                        scroll_bar("group-panel-scroller", &self.scroll, &p)
-                            .state(self.bar.clone())
-                            .counts("sidebar_scroller_drags"),
-                    ),
+                                            .text_size(px(detail_size()))
+                                            .line_height(px(detail_line()))
+                                            .text_color(p.text_secondary)
+                                            .truncate()
+                                            .child(ago(self.now, row.used_at)),
+                                    ),
+                            )
+                    })),
             )
     }
 }

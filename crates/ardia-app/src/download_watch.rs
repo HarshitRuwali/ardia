@@ -153,6 +153,7 @@ impl AppCoordinator {
             self.store().snapshot().downloads.get(&item.id),
         );
         self.note_download_for_hooks(&download);
+        self.note_downloads_without_windows();
     }
 
     pub(crate) fn open_downloads_panel_for(&self, before: Option<&Download>, incoming: &Download) {
@@ -172,6 +173,21 @@ impl AppCoordinator {
 
     pub(crate) fn watch_engine_downloads(&self) {
         let state = self.store.snapshot();
+        let needs_check = {
+            let bridge = self.bridge.lock();
+            !bridge.downloads_relist_pending.is_empty()
+                || state.profile_order.iter().any(|profile| {
+                    !profile.is_incognito()
+                        && bridge.profiles.engine_of(profile).is_some()
+                        && bridge
+                            .profile_paths
+                            .get(profile)
+                            .is_none_or(|dir| !bridge.downloads_watched.contains(dir))
+                })
+        };
+        if !needs_check {
+            return;
+        }
         for profile in state.profile_order.iter() {
             if profile.is_incognito() || self.engine_profile(profile).is_none() {
                 continue;

@@ -22,6 +22,21 @@ pub struct HostTabView {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowCorner {
+    pub current: f32,
+    pub windowed: f32,
+}
+
+impl WindowCorner {
+    pub const fn same(radius: f32) -> Self {
+        WindowCorner {
+            current: radius,
+            windowed: radius,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RetiringPage {
     pub view: NativeViewHandle,
     pub above: bool,
@@ -231,6 +246,10 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
+    fn window_corner(&self, _window: &gpui::Window) -> Option<WindowCorner> {
+        None
+    }
+
     fn page_editing_text(&self, _tab_id: &TabId) -> Option<bool> {
         None
     }
@@ -382,6 +401,10 @@ pub trait UiHost: Send + Sync + 'static {
     ) -> Option<Arc<gpui::RenderImage>> {
         let _ = (icon, look);
         None
+    }
+
+    fn warm_pinned_backdrop(&self, icon: &crate::primitives::favicon::Favicon, dark: bool) {
+        let _ = (icon, dark);
     }
 
     fn has_retired_backdrops(&self) -> bool {
@@ -1071,6 +1094,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn set_app_icon(&self, id: String) {
         let _ = id;
+    }
+
+    fn app_icon_note(&self) -> Option<&'static str> {
+        None
     }
 
     fn about(&self) -> Option<AboutInfo> {

@@ -150,6 +150,7 @@ pub struct BrowserWindowView {
     switch_hold: Option<crate::window::switch_hold::SwitchHold>,
     warmed_pages: HashMap<TabId, u64>,
     last_bar: Option<CommandBarState>,
+    fresh_tab: Option<crate::window::fresh_tab::FreshTab>,
     find_tab: Option<TabId>,
     replace_drafts: crate::content::find_bar::ReplaceDrafts,
     synced: Option<(
@@ -439,6 +440,7 @@ impl BrowserWindowView {
             switch_hold: None,
             warmed_pages: HashMap::new(),
             last_bar: None,
+            fresh_tab: None,
             find_tab: None,
             replace_drafts: Default::default(),
             page_full_screen: Default::default(),
@@ -575,6 +577,7 @@ impl BrowserWindowView {
             .note_system_dark(crate::look::system_dark(window.appearance()));
         self.look
             .refresh(&self.state, self.window_id.as_str(), window.appearance());
+        self.sync_input_styles(cx);
         self.sync_key_appearance(window, cx);
         self.backdrop.aim(
             self.backdrop_spec(window, cx),
@@ -582,6 +585,47 @@ impl BrowserWindowView {
             crate::sidebar::motion_clock::now(),
         );
         cx.notify();
+    }
+
+    fn sync_input_styles(&mut self, cx: &mut Context<Self>) {
+        if self.panel.is_open() {
+            let style = crate::omnibox::view::field_style(&self.look, self.panel.variant);
+            self.panel
+                .input
+                .update(cx, |input, cx| input.set_style(style, cx));
+        }
+        let find_style = self.find_style();
+        self.find_input
+            .update(cx, |input, cx| input.set_style(find_style, cx));
+        self.replace_input
+            .update(cx, |input, cx| input.set_style(find_style, cx));
+        if let Some(target) = &self.ui.rename {
+            let style = self.rename_style(target);
+            self.rename_input
+                .update(cx, |input, cx| input.set_style(style, cx));
+        }
+    }
+
+    fn find_style(&self) -> InputStyle {
+        input_style(
+            &self.look,
+            FieldSurface::PopoverField,
+            crate::content::find_bar::find_font(),
+        )
+    }
+
+    fn rename_style(&self, target: &RenameTarget) -> InputStyle {
+        let on_window_surface = matches!(target, RenameTarget::Tab(tab)
+            if self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::TopStrip
+                && self.state.active_tab(self.window_id.as_str()).is_some_and(|active| &active.id == tab));
+        let look = if on_window_surface {
+            &self.look
+        } else {
+            self.look.ink()
+        };
+        let mut style = input_style(look, FieldSurface::Field, look.points(13.));
+        style.text = look.p.text;
+        style
     }
 
     pub(crate) fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -783,9 +827,18 @@ impl BrowserWindowView {
             return;
         }
         let changed = !Arc::ptr_eq(&next, &self.state);
+        let library_only = changed && self.state.same_apart_from_library(&next);
+        let tab_details_only =
+            changed && !library_only && crate::window::panes::page_details_only(&self.state, &next);
         let shown_before = changed.then(|| self.shown_page_ids());
         self.state = next;
         self.applied_revision = self.applied_revision.max(revision);
+        if changed {
+            self.fresh_tab = self
+                .fresh_tab
+                .take()
+                .filter(|fresh| fresh.untouched(&self.state, &self.window_id));
+        }
         if let Some(before) = shown_before {
             let shown_now = self.shown_page_ids();
             if before != shown_now {
@@ -832,6 +885,7 @@ impl BrowserWindowView {
             .look
             .refresh(&self.state, self.window_id.as_str(), window.appearance())
         {
+            self.sync_input_styles(cx);
             self.sync_key_appearance(window, cx);
             self.backdrop.aim(
                 self.backdrop_spec(window, cx),
@@ -965,6 +1019,16 @@ impl BrowserWindowView {
         self.restore_page_focus(window, cx);
         self.restore_focus_after_peek(window, cx);
         if quiet {
+            self.card_pane.invalidate(cx);
+        } else if library_only {
+            ardia_telemetry::counts::count("window_library_updates_kept_parts");
+            self.sidebar_state = None;
+            self.sidebar_pane.redraw_keeping_parts(cx);
+            self.card_pane.redraw_keeping_parts(cx);
+        } else if tab_details_only {
+            ardia_telemetry::counts::count("window_tab_updates_kept_rows");
+            self.sidebar_state = None;
+            self.sidebar_pane.redraw_keeping_parts(cx);
             self.card_pane.invalidate(cx);
         } else {
             self.sidebar_state = None;
@@ -1379,6 +1443,23 @@ impl BrowserWindowView {
                     self.remove_closed_pin(tab, window, cx);
                 } else {
                     self.handle(Msg::CloseTab(tab), window, cx);
+                }
+            }
+            Msg::MiddlePressTab(tab) => {
+                self.ui.middle_tab = Some(tab);
+            }
+            Msg::MiddleReleaseTab { tab, direct_close } => {
+                if self.ui.middle_tab.take().as_ref() == Some(&tab) {
+                    if direct_close {
+                        self.handle(Msg::CloseTab(tab), window, cx);
+                    } else {
+                        self.handle(Msg::PressTabClose(tab), window, cx);
+                    }
+                }
+            }
+            Msg::MiddleCancelTab(tab) => {
+                if self.ui.middle_tab.as_ref() == Some(&tab) {
+                    self.ui.middle_tab = None;
                 }
             }
             Msg::ClearUnpinned => self.clear_unpinned(window, cx),
@@ -2256,18 +2337,9 @@ impl BrowserWindowView {
                     self.find_tab = Some(tab.clone());
                     self.host.find_in_page(tab, query.clone(), true);
                 }
-                let replace_style = input_style(
-                    &self.look,
-                    FieldSurface::PopoverField,
-                    crate::content::find_bar::find_font(),
-                );
+                let style = self.find_style();
                 self.replace_input
-                    .update(cx, |input, cx| input.set_style(replace_style, cx));
-                let style = input_style(
-                    &self.look,
-                    FieldSurface::PopoverField,
-                    crate::content::find_bar::find_font(),
-                );
+                    .update(cx, |input, cx| input.set_style(style, cx));
                 self.find_input.update(cx, |input, cx| {
                     input.set_style(style, cx);
                     input.set_text(query, true, cx);
@@ -2396,16 +2468,7 @@ impl BrowserWindowView {
         let Some(current) = current else {
             return;
         };
-        let on_window_surface = matches!(&target, RenameTarget::Tab(tab)
-            if self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::TopStrip
-                && self.state.active_tab(self.window_id.as_str()).is_some_and(|active| &active.id == tab));
-        let look = if on_window_surface {
-            &self.look
-        } else {
-            self.look.ink()
-        };
-        let mut style = input_style(look, FieldSurface::Field, look.points(13.));
-        style.text = look.p.text;
+        let style = self.rename_style(&target);
         self.rename_input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_text(current, true, cx);
@@ -2644,6 +2707,37 @@ impl BrowserWindowView {
             return;
         }
         if crate::sidebar::drag::cancel(self.window_id.as_str(), window, cx) {
+            crate::sidebar::strip_drag::cancel_cross(&self.window_id);
+            cx.refresh_windows();
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::dock_drag::active(self.window_id.as_str()) {
+            crate::sidebar::dock_drag::cancel(self.window_id.as_str());
+            crate::sidebar::strip_drag::cancel_cross(&self.window_id);
+            cx.stop_active_drag(window);
+            cx.refresh_windows();
+            cx.notify();
+            return;
+        }
+        let had_strip_local = crate::sidebar::strip_drag::local_dragged(&self.window_id).is_some();
+        let had_strip_cross = crate::sidebar::strip_drag::cancel_cross(&self.window_id);
+        if had_strip_local || had_strip_cross {
+            crate::sidebar::strip_drag::cancel_local(&self.window_id);
+            cx.stop_active_drag(window);
+            cx.refresh_windows();
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::resize::cancel(self.window_id.as_str(), window, cx) {
+            self.ui.sidebar_drag = None;
+            cx.notify();
+            return;
+        }
+        if let Some(restore) = crate::content::split_view::cancel_divider_drag(window, cx) {
+            if let Some(action) = restore {
+                self.dispatch(action, window, cx);
+            }
             cx.notify();
             return;
         }
@@ -2778,8 +2872,52 @@ impl BrowserWindowView {
             return;
         }
         if DISMISSING_BY_KEY.with(std::cell::Cell::get) {
+            if (!self.panel.is_hero() || self.panel.is_clean(cx))
+                && self.cancel_fresh_tab(window, cx)
+            {
+                return;
+            }
             self.return_focus_to_page(window, cx);
         }
+    }
+
+    pub(crate) fn note_fresh_tab(&mut self, previous: Option<TabId>) {
+        self.fresh_tab = crate::window::fresh_tab::FreshTab::opened(
+            &self.host.store().snapshot(),
+            &self.window_id,
+            previous,
+        );
+    }
+
+    pub(crate) fn fresh_tab_returns_to(&self) -> Option<TabId> {
+        self.fresh_tab
+            .as_ref()
+            .and_then(|fresh| fresh.returns_to(&self.state, &self.window_id))
+    }
+
+    pub(crate) fn cancel_fresh_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(previous) = self.fresh_tab_returns_to() else {
+            return false;
+        };
+        let Some(fresh) = self.fresh_tab.take() else {
+            return false;
+        };
+        self.dispatch(
+            Action::CancelFreshTab {
+                tab: fresh.tab.clone(),
+                previous,
+            },
+            window,
+            cx,
+        );
+        let cancelled = fresh.cancel_landed(&self.state, &self.window_id);
+        if !cancelled {
+            ardia_telemetry::counts::count("fresh_new_tab_escape_cancels_refused");
+            return false;
+        }
+        ardia_telemetry::counts::count("fresh_new_tab_escape_cancels");
+        self.refocus_page(window, cx);
+        true
     }
 
     pub(crate) fn has_sidebar(&self) -> bool {
@@ -3258,6 +3396,20 @@ impl BrowserWindowView {
         self.run_command(&action.id, window, cx);
     }
 
+    fn close_prompt_takes_escape_first<A>(
+        &mut self,
+        _: &A,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.confirm_close {
+            return;
+        }
+        self.confirm_close = false;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
             crate::sidebar::tab_switcher::cancel(self.window_id.as_str());
@@ -3274,6 +3426,10 @@ impl BrowserWindowView {
             window.refresh();
             return;
         }
+        self.dismiss_by_key(window, cx);
+    }
+
+    pub(crate) fn dismiss_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         DISMISSING_BY_KEY.with(|key| key.set(true));
         self.dismiss(window, cx);
         DISMISSING_BY_KEY.with(|key| key.set(false));
@@ -3632,6 +3788,7 @@ impl BrowserWindowView {
             .ui
             .sidebar_drag
             .unwrap_or_else(|| self.state.sidebar_width(Some(width)));
+        let corner = crate::window::layout::window_corner_in(self.host.window_corner(window));
         let computed = chrome_layout(LayoutInput {
             width,
             height,
@@ -3652,6 +3809,8 @@ impl BrowserWindowView {
             field_hidden: self.state.minimalism_in(id)
                 || ardia_theme::theme_look::hides("addressField")
                 || ardia_theme::theme_look::address_field_bottom(),
+            window_radius: corner.windowed,
+            window_edge_radius: corner.current,
         });
         self.layout = Some(computed);
         computed
@@ -4445,6 +4604,9 @@ impl BrowserWindowView {
             self.layout = Some(layout);
         }
         let toolbar_row = layout.toolbar;
+        layout.toolbar_row = toolbar_row;
+        layout.custom_bar = (developer_bar || plugin_page_bar.is_some()) && !page_full;
+        self.layout = Some(layout);
         let peek_lift = if developer_bar || plugin_page_bar.is_some() {
             0.0
         } else {
@@ -4500,6 +4662,8 @@ impl BrowserWindowView {
             .active_tab(self.window_id.as_str())
             .map(|tab| tab.id.clone());
         self.overlays.close_history_of(active_id.as_ref());
+        self.overlays
+            .place_history(crate::window::page_overlays::HistoryPlacement::of(&layout));
         let pane_overlay = active_id
             .as_ref()
             .map(|tab| self.host.page_overlay(tab))
@@ -4893,7 +5057,7 @@ impl BrowserWindowView {
             },
             cx,
         );
-        let control_platform = ardia_state::shortcuts::Platform::current();
+        let control_platform = crate::window::caption_buttons::platform();
         let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
         let peek_controls = layout
             .peek
@@ -4922,8 +5086,14 @@ impl BrowserWindowView {
         } else {
             Vec::new()
         };
+        let corner_captions = crate::window::caption_buttons::corner_captions(
+            &chrome,
+            control_platform,
+            maximized,
+            full_screen,
+        );
         let strip_peek_controls = if strip_peek {
-            crate::window::caption_buttons::window_controls_at(
+            crate::window::caption_buttons::strip_peek_window_controls(
                 &chrome,
                 tab_strip::peek_controls_first(),
                 control_platform,
@@ -5001,6 +5171,10 @@ impl BrowserWindowView {
             }))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
+            .capture_action(cx.listener(Self::close_prompt_takes_escape_first::<Dismiss>))
+            .capture_action(cx.listener(
+                Self::close_prompt_takes_escape_first::<crate::primitives::text_input::Cancel>,
+            ))
             .on_action(cx.listener(Self::on_dismiss))
             .when(!browser.profile_id.is_incognito(), |this| {
                 let emit = self.emit.clone();
@@ -5041,6 +5215,9 @@ impl BrowserWindowView {
                 }),
             )
             .children(capture_scene.map(|scene| self.capture_layer(&chrome, scene, cx)))
+            .children(crate::content::toolbar::floating_incognito_overlay(
+                &chrome, card,
+            ))
             .when_some(collapsed_toolbar, |this, height| {
                 this.child(crate::content::toolbar::toolbar(
                     &chrome,
@@ -5170,6 +5347,7 @@ impl BrowserWindowView {
                     strip_peek_controls,
                 ))
             })
+            .children(corner_captions)
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))
