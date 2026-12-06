@@ -1097,6 +1097,8 @@ impl AppCoordinator {
                 if let Some(tab) = self.state_tab(tab) {
                     if hidden {
                         ardia_telemetry::counts::count("tabs_hidden_by_extension");
+                    } else if self.bridge.lock().unhides_sent.remove(&tab) {
+                        ardia_telemetry::counts::count("hidden_tabs_shown_by_app");
                     }
                     self.dispatch_quietly(Action::UpdatePage {
                         tab,
@@ -3109,6 +3111,20 @@ impl AppCoordinator {
             };
             if info.discarded {
                 self.mark_slept(&tab);
+            }
+            if self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .is_some_and(|listed| listed.live.hidden_by_extension != info.hidden_by_extension)
+            {
+                self.dispatch_quietly(Action::UpdatePage {
+                    tab: tab.clone(),
+                    update: PageUpdate {
+                        hidden_by_extension: Some(info.hidden_by_extension),
+                        ..PageUpdate::default()
+                    },
+                });
             }
             let engine_new_tab = ardia_state::tabs::is_new_tab_address(&info.url);
             let left_new_tab = !engine_new_tab && self.bridge.lock().engine_new_tabs.remove(&tab);
