@@ -32,7 +32,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -5326,6 +5326,9 @@
+@@ -5334,6 +5334,9 @@
          <message name="IDS_EXTENSION_PROMPT_WARNING_TAB_GROUPS" desc="Permission string for access to tab groups.">
            View and manage your tab groups
          </message>
