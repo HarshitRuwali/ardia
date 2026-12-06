@@ -8,7 +8,6 @@
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/ardia/ac_load_signals.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
-#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
 #include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
@@ -274,10 +273,6 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
 
 - (BOOL)discarded {
   return _contents && _contents->WasDiscarded();
-}
-
-- (BOOL)hiddenByExtension {
-  return _contents && extensions::ExtensionTabUtil::IsTabHidden(_contents);
 }
 
 - (BOOL)unloadKeepingHistory {

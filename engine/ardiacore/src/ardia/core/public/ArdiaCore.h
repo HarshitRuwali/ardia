@@ -336,7 +336,6 @@ ARDIACORE_EXPORT
 - (NSArray<NSNumber*>*)sleepIfHiddenFor:(NSTimeInterval)seconds;
 - (NSArray<NSNumber*>*)sleepIfUnusedFor:(NSTimeInterval)seconds;
 @property(readonly) BOOL discarded;
-@property(readonly) BOOL hiddenByExtension;
 - (BOOL)unloadKeepingHistory;
 @property(readonly, nullable) NSString* discardReason;
 @property(nonatomic) BOOL frozen;
@@ -417,6 +416,7 @@ ARDIACORE_EXPORT
 - (NSString*)executeExtensionAction:(NSString*)extensionId;
 - (NSDictionary<NSString*, NSDictionary*>*)actionStatesForExtensions:(NSArray<NSString*>*)extensionIds;
 - (nullable NSString*)sidePanelURLForExtension:(NSString*)extensionId;
+@property(readonly) BOOL hiddenByExtension;
 - (void)setShownByHostForExtensions:(BOOL)shown;
 - (void)showHiddenByExtension;
 @end

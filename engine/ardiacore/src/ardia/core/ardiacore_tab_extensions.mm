@@ -52,6 +52,10 @@ NSString* PngDataURL(const gfx::Image& image) {
 
 @implementation ArdiaCoreTab (Extensions)
 
+- (BOOL)hiddenByExtension {
+  return _contents && extensions::ExtensionTabUtil::IsTabHidden(_contents);
+}
+
 - (void)setShownByHostForExtensions:(BOOL)shown {
   if (_contents) {
     extensions::ExtensionTabUtil::SetTabShownByHost(_contents, shown);
