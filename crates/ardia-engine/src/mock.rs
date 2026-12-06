@@ -971,6 +971,19 @@ impl MockBrowserEngine {
         Ok(())
     }
 
+    pub fn simulate_hidden_by_extension(&self, tab: EngineTabId, hidden: bool) -> EngineResult<()> {
+        let changed = {
+            let mut state = self.state.lock();
+            let entry = state.tab(tab)?;
+            std::mem::replace(&mut entry.info.hidden_by_extension, hidden) != hidden
+        };
+        if changed {
+            self.bus
+                .publish(EngineEvent::HiddenByExtensionChanged { tab, hidden });
+        }
+        Ok(())
+    }
+
     pub fn simulate_capture(&self, tab: EngineTabId, capturing: bool) -> EngineResult<()> {
         self.state.lock().tab(tab)?.capture = capturing;
         self.bus.publish(EngineEvent::MediaAccessChanged {
@@ -2005,8 +2018,16 @@ impl BrowserEngine for MockBrowserEngine {
                     }
                 }
                 TabCommand::NoteShown { shown } => state.tab(tab)?.shown = *shown,
+                TabCommand::ShowHiddenByExtension if !self.supports_show_hidden_by_extension() => {
+                    return Err(EngineError::Unsupported(
+                        "show a tab hidden by an extension with this host",
+                    ));
+                }
                 TabCommand::ShowHiddenByExtension => {
-                    events.push(EngineEvent::HiddenByExtensionChanged { tab, hidden: false })
+                    let entry = state.tab(tab)?;
+                    if std::mem::replace(&mut entry.info.hidden_by_extension, false) {
+                        events.push(EngineEvent::HiddenByExtensionChanged { tab, hidden: false })
+                    }
                 }
                 TabCommand::SetTemporary { temporary } => {
                     state.tab(tab)?.info.temporary = *temporary
@@ -2557,6 +2578,8 @@ mod tests {
     fn showing_a_tab_hidden_by_an_extension_reports_it_shown() {
         let (engine, window, _) = engine_with_window();
         let tab = background_tab(&engine, window);
+        engine.simulate_hidden_by_extension(tab, true).unwrap();
+        assert!(engine.tab_info(tab).unwrap().hidden_by_extension);
         let events = engine.subscribe();
         engine
             .tab_command(tab, TabCommand::ShowHiddenByExtension)
@@ -2566,11 +2589,45 @@ mod tests {
                 .drain()
                 .contains(&EngineEvent::HiddenByExtensionChanged { tab, hidden: false })
         );
+        assert!(!engine.tab_info(tab).unwrap().hidden_by_extension);
         assert!(
             engine
                 .calls()
                 .contains(&MockCall::Tab(tab, TabCommand::ShowHiddenByExtension))
         );
+    }
+
+    #[test]
+    fn showing_a_tab_no_extension_hid_reports_nothing() {
+        let (engine, window, _) = engine_with_window();
+        let tab = background_tab(&engine, window);
+        let events = engine.subscribe();
+        engine
+            .tab_command(tab, TabCommand::ShowHiddenByExtension)
+            .unwrap();
+        assert!(
+            !events
+                .drain()
+                .iter()
+                .any(|event| matches!(event, EngineEvent::HiddenByExtensionChanged { .. }))
+        );
+    }
+
+    #[test]
+    fn a_windows_mock_refuses_to_show_a_hidden_tab() {
+        let engine = MockBrowserEngine::started().reporting(EngineBackend::Windows);
+        let window = engine
+            .create_window(Rect::new(0.0, 0.0, 1200.0, 800.0))
+            .unwrap();
+        let tab = background_tab(&engine, window);
+        engine.simulate_hidden_by_extension(tab, true).unwrap();
+        let events = engine.subscribe();
+        assert!(matches!(
+            engine.tab_command(tab, TabCommand::ShowHiddenByExtension),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(events.drain().is_empty());
+        assert!(engine.tab_info(tab).unwrap().hidden_by_extension);
     }
 
     #[test]

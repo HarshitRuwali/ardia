@@ -626,6 +626,7 @@ pub struct TabInfo {
     pub preferred_size: Size,
     pub media_capture_source_id: Option<String>,
     pub has_dev_tools: bool,
+    pub hidden_by_extension: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

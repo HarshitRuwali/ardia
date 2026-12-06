@@ -1464,10 +1464,13 @@ impl DesktopShared {
                         });
                     }
                 }
-                "hiddenByExtension" => events.push(EngineEvent::HiddenByExtensionChanged {
-                    tab,
-                    hidden: flag("hidden"),
-                }),
+                "hiddenByExtension" => {
+                    entry.info.hidden_by_extension = flag("hidden");
+                    events.push(EngineEvent::HiddenByExtensionChanged {
+                        tab,
+                        hidden: entry.info.hidden_by_extension,
+                    });
+                }
                 "downloadNavigation" => events.push(EngineEvent::NavigationBecameDownload {
                     tab,
                     url: text("url"),
@@ -1566,12 +1569,16 @@ impl DesktopShared {
                     }
                     w.native
                 });
+                let hidden = entry.info.hidden_by_extension;
                 events.push(EngineEvent::TabInserted {
                     window,
                     tab,
                     opener,
                     disposition,
                 });
+                if hidden {
+                    events.push(EngineEvent::HiddenByExtensionChanged { tab, hidden });
+                }
                 Settled::Inserted {
                     show: frame.filter(|_| show).map(|frame| DeferredShow {
                         key,
@@ -3566,6 +3573,51 @@ mod tests {
             calls,
             "a Windows host is never asked to show a hidden tab"
         );
+    }
+
+    #[test]
+    fn a_tab_hidden_while_it_opens_is_reported_hidden_once_live() {
+        let (engine, host, window, profile) = desktop();
+        *host.defer.lock() = true;
+        let events = engine.subscribe();
+        let hidden = open(&engine, window, profile, false);
+        let shown = open(&engine, window, profile, false);
+        let hide = |tab: EngineTabId, hidden: bool| {
+            send(
+                &host,
+                "tab",
+                json!({ "key": key_of(&engine, tab), "name": "hiddenByExtension", "data": { "hidden": hidden } }),
+            );
+        };
+        hide(hidden, true);
+        hide(shown, true);
+        hide(shown, false);
+        assert!(events.drain().is_empty(), "an opening tab reports nothing");
+        let deferred: Vec<_> = host.deferred.lock().drain(..).collect();
+        for (done, id) in deferred.into_iter().zip([6, 5]) {
+            done(Ok(json!({ "tab": id })));
+        }
+        let drained = events.drain();
+        let hides: Vec<&EngineEvent> = drained
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::HiddenByExtensionChanged { .. }))
+            .collect();
+        assert_eq!(
+            hides,
+            [&EngineEvent::HiddenByExtensionChanged {
+                tab: hidden,
+                hidden: true
+            }]
+        );
+        let inserted = drained
+            .iter()
+            .position(|e| matches!(e, EngineEvent::TabInserted { tab, .. } if *tab == hidden));
+        let reported = drained
+            .iter()
+            .position(|e| matches!(e, EngineEvent::HiddenByExtensionChanged { .. }));
+        assert!(inserted < reported, "{drained:?}");
+        assert!(engine.tab_info(hidden).unwrap().hidden_by_extension);
+        assert!(!engine.tab_info(shown).unwrap().hidden_by_extension);
     }
 
     #[test]

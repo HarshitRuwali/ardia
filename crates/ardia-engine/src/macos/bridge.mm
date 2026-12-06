@@ -2660,6 +2660,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"preferredSize" : @{@"width" : @(preferred.width), @"height" : @(preferred.height)},
     @"mediaCaptureSourceId" : tab.mediaCaptureSourceId ?: NSNull.null,
     @"hasDevTools" : @(tab.devToolsView != nil),
+    @"hiddenByExtension" : @(tab.hiddenByExtension),
   };
 }
 
