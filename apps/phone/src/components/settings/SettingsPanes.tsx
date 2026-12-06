@@ -1,10 +1,11 @@
 import { useEffect, type ReactNode } from "react";
+import { Platform } from "react-native";
 import { refreshDefaultBrowser, useDefaultBrowser } from "../../state/settings/defaultBrowser";
 import { offersDefaultBrowser } from "../../state/settings/settingsRules";
 import { useSyncEnabled, useSyncView } from "../../state/sync/hooks";
 import { syncedEngineName } from "../../state/sync/syncRules";
 import { showOnboardingFromSettings } from "../../state/onboarding/store";
-import { exportOpenTabs, setAppLinks, setArchiveInterval, setAutoOpenKeyboard, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
+import { exportOpenTabs, setAppLinks, setArchiveInterval, setAutoPictureInPicture, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
 import { MEDIA_SKIP_CHOICES, type MediaSkipSeconds } from "../../state/settings/preferences";
 import { PICTURE_IN_PICTURE_COPY } from "../../state/media/copy";
 import { isSplit } from "../../state/tabs/spaces";
@@ -127,17 +128,25 @@ export function TabsPane() {
   );
 }
 
+const AUTOMATIC_PICTURE_IN_PICTURE_OFFERED = Platform.OS === "android";
+
 export function PictureInPicturePane() {
   const keepsPlaying = usePreferences((p) => p.keepsPlaying);
   const miniPlayer = usePreferences((p) => p.miniPlayer);
   const everySpace = usePreferences((p) => p.miniPlayerEverySpace);
   const skip = usePreferences((p) => p.mediaSkipSeconds);
+  const automatic = usePreferences((p) => p.autoPictureInPicture);
   const spaces = useTabs((s) => isSplit(s.spaces));
   return (
     <Pane title={PICTURE_IN_PICTURE_COPY.title}>
       <Group footer={PICTURE_IN_PICTURE_COPY.keepsPlayingFooter}>
         <ToggleRow title={PICTURE_IN_PICTURE_COPY.keepsPlaying} value={keepsPlaying} onChange={setKeepsPlaying} />
       </Group>
+      {AUTOMATIC_PICTURE_IN_PICTURE_OFFERED ? (
+        <Group footer={PICTURE_IN_PICTURE_COPY.automaticFooter}>
+          <ToggleRow title={PICTURE_IN_PICTURE_COPY.automatic} value={automatic} onChange={setAutoPictureInPicture} />
+        </Group>
+      ) : null}
       <Group footer={PICTURE_IN_PICTURE_COPY.miniPlayerFooter}>
         <ToggleRow title={PICTURE_IN_PICTURE_COPY.miniPlayer} value={miniPlayer} onChange={setMiniPlayer} />
       </Group>
@@ -164,7 +173,6 @@ export function PictureInPicturePane() {
 export function SearchPane() {
   const engineId = usePreferences((p) => p.searchEngineId);
   const suggestions = usePreferences((p) => p.searchSuggestions);
-  const keyboard = usePreferences((p) => p.autoOpensKeyboard);
   const engines = useEngines((s) => s.engines);
   const syncEnabled = useSyncEnabled();
   const synced = useSyncView().search;
@@ -174,9 +182,6 @@ export function SearchPane() {
       <Group header="Search engine">
         <NavRow title="Search engine" value={engineName} divider onPress={() => pushSettings({ page: "searchEngine" })} />
         <ToggleRow title="Search suggestions" detail="Suggestions from your search engine as you type." value={suggestions} onChange={setSearchSuggestions} />
-      </Group>
-      <Group header="New tabs">
-        <ToggleRow title="Auto-open keyboard" detail="Start typing as soon as Ardia opens." value={keyboard} onChange={setAutoOpenKeyboard} />
       </Group>
     </Pane>
   );

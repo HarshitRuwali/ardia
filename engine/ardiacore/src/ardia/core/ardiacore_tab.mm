@@ -6,6 +6,7 @@
 
 #include "base/functional/bind.h"
 #include "base/strings/sys_string_conversions.h"
+#include "chrome/browser/ardia/ac_load_signals.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
@@ -410,11 +411,13 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
 }
 
 - (BOOL)loading {
-  return _contents && _contents->IsLoading();
+  return _contents && _contents->ShouldShowLoadingUI();
 }
 
 - (double)progress {
-  return _contents ? _contents->GetLoadProgress() : 0;
+  return _contents ? ardia::LoadSignals::Sanitized(_contents->GetLoadProgress())
+                         .value_or(0)
+                   : 0;
 }
 
 - (NSImage*)favicon {

@@ -63,7 +63,6 @@ class AppHostHiddenByExtensionTests(unittest.TestCase):
         self.assertIn('NoteTabShownByHost(shown, false);', hide)
         self.assertEqual(self.host.count('NoteTabShownByHost(contents, true);'), 1)
 
-    @unittest.skipUnless((LINUX / 'ac_linux_host_shown.cc').exists(), 'the Linux NoteTabShownByHost definition comes with main (#6592)')
     def test_the_host_shown_note_reaches_the_extension_rule(self):
         shown = (LINUX / 'ac_linux_host_shown.cc').read_text()
         note = body(shown, 'void NoteTabShownByHost(', 'std::optional<bool> ShownByHost(')

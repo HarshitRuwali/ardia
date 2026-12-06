@@ -103,7 +103,7 @@ pub trait BrowserEngine {
         &self,
         profile: EngineProfileId,
         path: &str,
-    ) -> EngineResult<Option<String>>;
+    ) -> Reply<Option<String>>;
     fn sleep_idle_profile(
         &self,
         profile: EngineProfileId,
@@ -143,6 +143,17 @@ pub trait BrowserEngine {
     }
     fn detach_app_window(&self, window: EngineWindowId) {
         let _ = window;
+    }
+    fn set_tab_slot(
+        &self,
+        _window: EngineWindowId,
+        _tab: EngineTabId,
+        _frame: Option<Rect>,
+        _holes: &[PageHole],
+    ) -> EngineResult<()> {
+        Err(EngineError::Unsupported(
+            "placing tabs in app-owned windows",
+        ))
     }
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo>;
     fn native_window_handle(&self, window: EngineWindowId) -> EngineResult<NativeWindow>;
@@ -788,6 +799,23 @@ assert.equal(listeners.size, 0);
         assert!(
             output.status.success(),
             "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn page_script_resists_url_href_and_regexp_exec_overrides() {
+        let test_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/page_script.test.mjs");
+        let output = std::process::Command::new("node")
+            .args(["--test"])
+            .arg(&test_path)
+            .output()
+            .expect("node runs page_script override regression tests");
+        assert!(
+            output.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
     }

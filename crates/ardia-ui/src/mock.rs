@@ -23,7 +23,23 @@ use crate::host_data::{
 use crate::pages::reader::ReaderStatus;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
-    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+    0.25,
+    1.0 / 3.0,
+    0.5,
+    2.0 / 3.0,
+    0.75,
+    0.8,
+    0.9,
+    1.0,
+    1.1,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+    2.5,
+    3.0,
+    4.0,
+    5.0,
 ];
 
 pub fn zoom_after(current: f64, direction: i32) -> f64 {
@@ -47,6 +63,7 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     RaiseWindow(WindowId),
+    Report(crate::report::state::ReportCommand),
     Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
@@ -90,6 +107,10 @@ pub enum HostCall {
         tab: TabId,
         factor: f64,
     },
+    ZoomStep {
+        tab: TabId,
+        direction: i32,
+    },
     Find {
         tab: TabId,
         query: String,
@@ -106,6 +127,7 @@ pub enum HostCall {
     Pip(TabId),
     Cast(TabId),
     Share(TabId),
+    CopyScreenshot(TabId),
     Download {
         id: String,
         command: DownloadCommand,
@@ -246,6 +268,8 @@ pub enum HostCall {
         frame: u64,
         block: crate::window::capture::CaptureRect,
     },
+    StopProgramControl,
+    DismissControlPill,
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), bool);
@@ -266,11 +290,11 @@ pub struct SuggestionAsk {
 pub struct Staged {
     pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
-    pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
     pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
+    pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
     pub frozen_picture: Option<Arc<gpui::Image>>,
     pub live: Option<Arc<ardia_state::live::LiveState>>,
@@ -278,9 +302,19 @@ pub struct Staged {
 
 #[derive(Default)]
 struct Recorded {
+    tracks_page_slots: bool,
+    window_corner: Option<crate::host::WindowCorner>,
+    editing_pages: HashMap<TabId, Option<bool>>,
+    page_slots: Vec<(TabId, ardia_engine::Rect)>,
+    page_holes: Vec<(TabId, ardia_engine::PageHole)>,
+    page_presses: std::collections::HashSet<WindowId>,
+    inert_pages: std::collections::HashSet<WindowId>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
+    retired_tab_pictures: Vec<Arc<gpui::RenderImage>>,
+    wanted_pictures: Vec<TabId>,
     media_access: HashMap<TabId, crate::host_data::MediaCapture>,
     remembered_pictures: Vec<TabId>,
+    finished_tab_switches: Vec<(WindowId, TabId)>,
     switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
@@ -319,6 +353,7 @@ struct Recorded {
     inkers: HashMap<String, crate::primitives::favicon::FaviconInker>,
     backdrop: Option<Arc<gpui::RenderImage>>,
     retired_backdrops: Vec<Arc<gpui::RenderImage>>,
+    backdrop_warms: Vec<(crate::primitives::favicon::Favicon, bool)>,
     backdrop_asks: Vec<(
         crate::primitives::favicon::Favicon,
         crate::host::PinnedBackdrop,
@@ -374,12 +409,74 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
-    pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
+    #[cfg(test)]
+    pub(crate) fn enable_page_slots(&self) {
+        self.recorded.lock().tracks_page_slots = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
+        self.recorded.lock().page_slots.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measured_page_holes(&self) -> Vec<ardia_engine::PageHole> {
         self.recorded
             .lock()
-            .tab_pictures
-            .insert(tab.clone(), picture);
+            .page_holes
+            .iter()
+            .map(|(_, hole)| *hole)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
+        self.recorded
+            .lock()
+            .page_holes
+            .iter()
+            .filter(|(cut, _)| cut == tab)
+            .map(|(_, hole)| *hole)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_is_inert(&self, window: &WindowId) -> bool {
+        self.recorded.lock().inert_pages.contains(window)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn press_page(&self, window: &WindowId) {
+        self.recorded.lock().page_presses.insert(window.clone());
+        self.signal.emit(HostTopics::PAGE_PRESSED);
+    }
+
+    pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
+        {
+            let mut recorded = self.recorded.lock();
+            let replaced = recorded.tab_pictures.insert(tab.clone(), picture);
+            recorded.retired_tab_pictures.extend(replaced);
+        }
         self.signal.emit(HostTopics::PICTURES);
+    }
+
+    pub fn wanted_pictures(&self) -> Vec<TabId> {
+        self.recorded.lock().wanted_pictures.clone()
+    }
+
+    fn retire_closed_tab_pictures(&self) {
+        let state = self.store.snapshot();
+        let mut recorded = self.recorded.lock();
+        let closed: Vec<TabId> = recorded
+            .tab_pictures
+            .keys()
+            .filter(|tab| state.tab(tab.as_str()).is_none())
+            .cloned()
+            .collect();
+        for tab in closed {
+            let retired = recorded.tab_pictures.remove(&tab);
+            recorded.retired_tab_pictures.extend(retired);
+        }
     }
 
     pub fn set_capture_shown(&self, shown: Option<crate::window::capture::CaptureShown>) {
@@ -405,6 +502,10 @@ impl MockUiHost {
 
     pub fn remembered_pictures(&self) -> Vec<TabId> {
         self.recorded.lock().remembered_pictures.clone()
+    }
+
+    pub fn take_finished_tab_switches(&self) -> Vec<(WindowId, TabId)> {
+        std::mem::take(&mut self.recorded.lock().finished_tab_switches)
     }
 
     pub fn close_menu(&self, keys_up: bool) {
@@ -688,6 +789,17 @@ impl MockUiHost {
         self.recorded.lock().before_covers_settle = Some(Box::new(run));
     }
 
+    pub fn set_page_editing_text(&self, tab: &TabId, editing: Option<bool>) {
+        self.recorded
+            .lock()
+            .editing_pages
+            .insert(tab.clone(), editing);
+    }
+
+    pub fn set_window_corner(&self, corner: Option<crate::host::WindowCorner>) {
+        self.recorded.lock().window_corner = corner;
+    }
+
     pub fn set_native_views(
         &self,
         tab: TabId,
@@ -888,6 +1000,10 @@ impl MockUiHost {
         self.recorded.lock().report = report.map(Arc::new);
     }
 
+    pub fn pinned_backdrop_warms(&self) -> Vec<(crate::primitives::favicon::Favicon, bool)> {
+        self.recorded.lock().backdrop_warms.clone()
+    }
+
     pub fn pinned_backdrop_asks(
         &self,
     ) -> Vec<(
@@ -945,19 +1061,16 @@ impl UiHost for MockUiHost {
         self.recorded.lock().report.clone()
     }
 
+    fn report_command(&self, command: crate::report::state::ReportCommand) {
+        self.record(HostCall::Report(command));
+    }
+
     fn updater(&self) -> Option<crate::host::UpdaterState> {
         self.recorded.lock().updater.clone()
     }
 
     fn ntp_extras(&self) -> ardia_state::ntp_extras::NtpExtras {
         self.staged().ntp_extras.unwrap_or_default()
-    }
-
-    fn new_tab_notice(
-        &self,
-        _window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        self.staged().new_tab_notice
     }
 
     fn navigation_steps(
@@ -973,6 +1086,18 @@ impl UiHost for MockUiHost {
 
     fn program_control(&self) -> crate::window::page_overlays::ProgramControl {
         self.staged().program_control.unwrap_or_default()
+    }
+
+    fn stop_program_control(&self) {
+        self.record(HostCall::StopProgramControl);
+    }
+
+    fn dismiss_control_pill(&self) {
+        self.record(HostCall::DismissControlPill);
+    }
+
+    fn file_icon(&self, path: &str, _points: f32) -> Option<Arc<gpui::Image>> {
+        self.staged().file_icons.get(path).cloned()
     }
 
     fn open_at_login(&self) -> Option<crate::host::LoginItemState> {
@@ -992,7 +1117,19 @@ impl UiHost for MockUiHost {
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
-        self.recorded.lock().tab_pictures.get(tab_id).cloned()
+        let mut recorded = self.recorded.lock();
+        recorded.wanted_pictures.push(tab_id.clone());
+        recorded.tab_pictures.get(tab_id).cloned()
+    }
+
+    fn has_retired_tab_pictures(&self) -> bool {
+        self.retire_closed_tab_pictures();
+        !self.recorded.lock().retired_tab_pictures.is_empty()
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        self.retire_closed_tab_pictures();
+        std::mem::take(&mut self.recorded.lock().retired_tab_pictures)
     }
 
     fn remember_tab_picture(&self, tab_id: &TabId) {
@@ -1000,6 +1137,13 @@ impl UiHost for MockUiHost {
             .lock()
             .remembered_pictures
             .push(tab_id.clone());
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, _ticket: u64) {
+        self.recorded
+            .lock()
+            .finished_tab_switches
+            .push((window_id.clone(), tab_id.clone()));
     }
 
     fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
@@ -1286,6 +1430,19 @@ impl UiHost for MockUiHost {
         self.media.lock().shows_mini_player(&state, tab_id)
     }
 
+    fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {
+        self.recorded.lock().window_corner
+    }
+
+    fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
+        self.recorded
+            .lock()
+            .editing_pages
+            .get(tab_id)
+            .copied()
+            .unwrap_or(Some(false))
+    }
+
     fn hover_player_waits_for_playback(&self, tab_id: &TabId) -> bool {
         let state = self.store.snapshot();
         self.media
@@ -1391,10 +1548,22 @@ impl UiHost for MockUiHost {
     }
 
     fn zoom_step(&self, tab: TabId, direction: i32) {
-        let current = self
-            .store
-            .read(|state| state.tab(tab.as_str()).map_or(1.0, |t| t.zoom));
-        self.set_zoom(tab, zoom_after(current, direction));
+        self.record(HostCall::ZoomStep {
+            tab: tab.clone(),
+            direction,
+        });
+        let (current, default) = self.store.read(|state| {
+            (
+                state.tab(tab.as_str()).map_or(1.0, |t| t.zoom),
+                state.settings.page_zoom(),
+            )
+        });
+        let zoom = if direction == 0 {
+            default
+        } else {
+            zoom_after(current, direction)
+        };
+        self.act(Action::SetZoom { tab, zoom });
     }
 
     fn find_in_page(&self, tab: TabId, query: String, forward: bool) {
@@ -1463,6 +1632,10 @@ impl UiHost for MockUiHost {
         self.record(HostCall::Share(tab));
     }
 
+    fn copy_screenshot(&self, tab: TabId) {
+        self.record(HostCall::CopyScreenshot(tab));
+    }
+
     #[cfg(test)]
     fn scrolled_down(&self, tab_id: &TabId) -> bool {
         self.recorded.lock().scrolled_down.contains(tab_id)
@@ -1483,6 +1656,34 @@ impl UiHost for MockUiHost {
             page_view: handle(page),
             devtools_view: handle(devtools),
         })
+    }
+
+    fn tracks_page_slots(&self) -> bool {
+        self.recorded.lock().tracks_page_slots
+    }
+
+    fn take_page_press(&self, window: &WindowId) -> bool {
+        self.recorded.lock().page_presses.remove(window)
+    }
+
+    fn set_page_inert(&self, window: WindowId, inert: bool) {
+        let mut recorded = self.recorded.lock();
+        if inert {
+            recorded.inert_pages.insert(window);
+        } else {
+            recorded.inert_pages.remove(&window);
+        }
+    }
+
+    fn page_slots(
+        &self,
+        _: WindowId,
+        frames: Vec<(TabId, ardia_engine::Rect)>,
+        holes: Vec<(TabId, ardia_engine::PageHole)>,
+    ) {
+        let mut recorded = self.recorded.lock();
+        recorded.page_slots = frames;
+        recorded.page_holes = holes;
     }
 
     fn devtools_layout(
@@ -1916,6 +2117,13 @@ impl UiHost for MockUiHost {
         recorded.backdrop.clone()
     }
 
+    fn warm_pinned_backdrop(&self, icon: &crate::primitives::favicon::Favicon, dark: bool) {
+        self.recorded
+            .lock()
+            .backdrop_warms
+            .push((icon.clone(), dark));
+    }
+
     fn has_retired_backdrops(&self) -> bool {
         !self.recorded.lock().retired_backdrops.is_empty()
     }
@@ -2278,32 +2486,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zoom_steps_walk_chrome_levels() {
+    fn zoom_steps_and_mock_host_updates() {
         assert_eq!(zoom_after(1.0, 1), 1.1);
         assert_eq!(zoom_after(1.0, -1), 0.9);
         assert_eq!(zoom_after(5.0, 1), 5.0);
         assert_eq!(zoom_after(0.25, -1), 0.25);
         assert_eq!(zoom_after(1.3, 0), 1.0);
-    }
-
-    #[test]
-    fn the_mock_host_records_engine_calls_and_updates_the_store() {
+        assert_eq!(zoom_after(zoom_after(2.0 / 3.0, 1), -1), 2.0 / 3.0);
+        assert_eq!(zoom_after(0.75, -1), 2.0 / 3.0);
         let host = MockUiHost::fresh();
         let window = host
             .open_window(WindowKind::Main, Some("https://example.com"))
             .expect("a window");
         let tab = host
             .store()
-            .read(|state| state.active_tab(window.as_str()).map(|t| t.id.clone()))
+            .read(|s| s.active_tab(window.as_str()).map(|t| t.id.clone()))
             .expect("a tab");
         host.zoom_step(tab.clone(), 1);
         host.set_muted(tab.clone(), true);
         host.find_in_page(tab.clone(), "ardia".into(), true);
         let state = host.store().snapshot();
         let shown = state.tab(tab.as_str()).expect("the tab");
-        assert_eq!(shown.zoom, 1.1);
-        assert!(shown.muted);
-        assert_eq!(shown.live.find.count, Some(3));
+        assert_eq!(
+            (shown.zoom, shown.muted, shown.live.find.count),
+            (1.1, true, Some(3))
+        );
         assert_eq!(host.calls().len(), 3);
         host.request_window_close(window.clone());
         assert!(host.store().snapshot().window(window.as_str()).is_none());

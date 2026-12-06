@@ -18,7 +18,7 @@ use ardia_ui::{Confirmation, UiHost as _};
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
-use crate::prompts::PromptEntry;
+use crate::prompts::{PromptEntry, RequestKind};
 
 pub const SELECTION_FOR_FIND_SCRIPT: &str = "post(\"result\", JSON.stringify((() => { const field = document.activeElement; const tag = field && field.tagName; if (tag === 'INPUT' && field.type === 'password') return ''; if ((tag === 'INPUT' || tag === 'TEXTAREA') && typeof field.selectionStart === 'number') return String(field.value || '').slice(field.selectionStart, field.selectionEnd).trim().slice(0, 500); return String(getSelection() || '').trim().slice(0, 500); })()))";
 
@@ -743,23 +743,42 @@ impl AppCoordinator {
         Some((Some(engine_tab), info.committed_document_count, info.url))
     }
 
-    fn external_request_id(&self, tab: &TabId) -> Option<String> {
+    fn external_request_url(&self, tab: &TabId, id: &str) -> Option<String> {
         self.bridge
             .lock()
             .prompts
             .entries(tab)
             .iter()
             .find_map(|entry| match entry {
-                PromptEntry::ExternalApp { request_id, .. } => Some(request_id.clone()),
+                PromptEntry::ExternalApp {
+                    request_id,
+                    request,
+                    ..
+                } if request_id == id => Some(
+                    request
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                ),
                 _ => None,
             })
     }
 
     pub(crate) fn site_answer_for(&self, tab: TabId, answer: SiteAnswer) {
         match answer {
-            SiteAnswer::ExternalApp { open, remember } => {
-                if let Some(id) = self.external_request_id(&tab) {
+            SiteAnswer::ExternalApp { id, open, remember } => {
+                let owns = self.bridge.lock().prompts.request(&id)
+                    == Some((tab.clone(), RequestKind::ExternalApp));
+                if owns {
+                    let closes = !open
+                        && self
+                            .external_request_url(&tab, &id)
+                            .is_some_and(|url| self.app_link_tab_closes_on_cancel(&tab, &url));
                     self.resolve_external(&id, open, remember);
+                    if closes {
+                        self.close_app_link_tab(tab);
+                    }
                 }
             }
             SiteAnswer::Verification { .. } => {}
@@ -864,6 +883,73 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn drop_page_requests(&self, tab: &TabId, webkit: bool) {
+        let dropped = self
+            .bridge
+            .lock()
+            .prompts
+            .forget_requests_of(tab, |id, _| id.starts_with("wk-") == webkit);
+        self.settle_dropped_requests(Some(tab), "site_prompts_dropped_with_page", dropped);
+    }
+
+    pub(crate) fn drop_app_link_asks_of_left_document(
+        &self,
+        tab: Option<&TabId>,
+        chromium_page: Option<EngineTabId>,
+    ) {
+        let dropped = {
+            let mut bridge = self.bridge.lock();
+            let mut dropped: Vec<(String, RequestKind)> = chromium_page
+                .map(|page| bridge.prompts.forget_held_external_apps(page))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|id| (id, RequestKind::ExternalApp))
+                .collect();
+            if let Some(tab) = tab {
+                let webkit = chromium_page.is_none();
+                dropped.extend(bridge.prompts.forget_requests_of(tab, |id, kind| {
+                    kind == RequestKind::ExternalApp && id.starts_with("wk-") == webkit
+                }));
+            }
+            dropped
+        };
+        self.settle_dropped_requests(tab, "app_link_asks_dropped_on_navigation", dropped);
+    }
+
+    fn settle_dropped_requests(
+        &self,
+        tab: Option<&TabId>,
+        counter: &'static str,
+        dropped: Vec<(String, RequestKind)>,
+    ) {
+        if dropped.is_empty() {
+            return;
+        }
+        ardia_telemetry::counts::add(counter, dropped.len() as u64);
+        let engine = self.engine();
+        for (id, kind) in &dropped {
+            match kind {
+                RequestKind::Permission => crate::control_decide::forget_permission(id),
+                RequestKind::ExternalApp if id.starts_with("wk-external-") => {
+                    crate::webkit::page::resolve_external(id, false, false);
+                }
+                RequestKind::ExternalApp => {
+                    if let Some(engine) = &engine
+                        && let Err(problem) = engine.resolve_external_app(id, false, false)
+                    {
+                        log::debug!("the retired page's app link ask was already gone: {problem}");
+                        engine
+                            .events()
+                            .settle_prompt(&ardia_engine::PromptKey::ExternalApp(id.clone()));
+                    }
+                }
+            }
+        }
+        if let Some(tab) = tab {
+            self.publish_prompts(tab);
+        }
+    }
+
     fn resolve_external(&self, request_id: &str, open: bool, remember: bool) {
         if request_id.starts_with("wk-external-") {
             crate::webkit::page::resolve_external(request_id, open, remember);
@@ -911,6 +997,389 @@ mod tests {
         assert_eq!(field("external_app_prompts"), 1);
         assert_eq!(field("external_app_requests_without_app"), 2);
         drop(started);
+    }
+
+    #[test]
+    fn binding_a_tab_replays_only_app_links_from_its_current_document() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand};
+        for navigates in [false, true] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let world = crate::tab_lifecycle::tests::World::new(1);
+            let tab = world.hidden[0].clone();
+            let page = world.engine_tab(&tab);
+            let window = world.app.window_of(&tab).expect("window");
+            world.app.unbind_tab(&tab);
+            world.engine.emit(EngineEvent::ExternalAppRequest {
+                tab: page,
+                request: json!({ "id": "before-listing", "app": "Music", "title": "Open Music?" }),
+            });
+            world.pump();
+            assert!(
+                world
+                    .app
+                    .bridge
+                    .lock()
+                    .prompts
+                    .holds(&ardia_engine::PromptKey::ExternalApp(
+                        "before-listing".into()
+                    ))
+            );
+            if navigates {
+                world
+                    .engine
+                    .load_url(page, "https://next.example", true)
+                    .expect("navigated");
+            }
+            world.app.bind_tab(&tab, page, &window);
+            assert_eq!(
+                world
+                    .app
+                    .site_page_for(&tab)
+                    .and_then(|page| page.external_app)
+                    .map(|ask| ask.id),
+                (!navigates).then(|| "before-listing".to_owned())
+            );
+            world.pump();
+            assert_eq!(
+                world
+                    .engine
+                    .calls()
+                    .iter()
+                    .filter(|call| **call
+                        == MockCall::Global(GlobalCommand::ResolveExternalApp {
+                            request_id: "before-listing".into(),
+                            open: false,
+                            remember: false,
+                        }))
+                    .count(),
+                usize::from(navigates)
+            );
+        }
+    }
+
+    #[test]
+    fn an_app_link_ask_leaves_when_its_tab_commits_another_document() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand, PromptKey};
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({ "id": "x-left", "app": "Zoom", "title": "Open Zoom?" }),
+        });
+        world.pump();
+        let asks = |world: &crate::tab_lifecycle::tests::World| {
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+        };
+        assert!(asks(&world).is_some());
+        assert!(
+            world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-left".into()))
+        );
+        world
+            .engine
+            .emit(EngineEvent::DocumentCommitted { tab: page });
+        world.pump();
+        assert_eq!(world.app.engine_tab(&tab), Some(page));
+        assert!(
+            asks(&world).is_none(),
+            "the next document in the same tab doesn't inherit the ask"
+        );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-left".into())),
+            "the engine ledger no longer holds the left document's ask"
+        );
+        assert!(
+            world
+                .engine
+                .calls()
+                .contains(&MockCall::Global(GlobalCommand::ResolveExternalApp {
+                    request_id: "x-left".into(),
+                    open: false,
+                    remember: false,
+                })),
+            "the engine received a decline for the left document's ask"
+        );
+    }
+
+    #[test]
+    fn an_app_link_ask_leaves_with_the_page_a_profile_move_retires() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand, PromptKey};
+        use ardia_state::actions::Action;
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let work = world
+            .app
+            .dispatch_quietly(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .and_then(|outcome| outcome.profile)
+            .expect("a profile");
+        world.pump();
+        let old_page = world.engine_tab(&tab);
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: old_page,
+            request: json!({ "id": "x-moved", "app": "Zoom", "title": "Open Zoom?" }),
+        });
+        world.pump();
+        let asks = |world: &crate::tab_lifecycle::tests::World| {
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+        };
+        assert!(asks(&world).is_some());
+        assert!(
+            world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-moved".into()))
+        );
+        world.app.dispatch_quietly(Action::MoveTabsToProfile {
+            tabs: vec![tab.clone()],
+            profile: work,
+            before: None,
+            background: true,
+        });
+        world.pump();
+        assert_ne!(world.app.engine_tab(&tab), Some(old_page));
+        assert!(
+            asks(&world).is_none(),
+            "the new page doesn't inherit the old page's ask"
+        );
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-moved".into())),
+            "the engine ledger no longer holds the retired page's ask"
+        );
+        assert!(
+            world
+                .engine
+                .calls()
+                .contains(&MockCall::Global(GlobalCommand::ResolveExternalApp {
+                    request_id: "x-moved".into(),
+                    open: false,
+                    remember: false,
+                })),
+            "the engine received a decline for the retired page's ask"
+        );
+    }
+
+    #[test]
+    fn an_overflow_resync_settles_an_app_link_ask_only_when_its_document_committed() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{
+            BrowserEngine, DEFAULT_EVENT_CAPACITY, EngineTabId, GlobalCommand, PromptKey,
+        };
+        for (n, navigates) in [false, true].into_iter().enumerate() {
+            let world = crate::tab_lifecycle::tests::World::new(1);
+            let tab = world.hidden[0].clone();
+            let page = world.engine_tab(&tab);
+            world.engine.emit(EngineEvent::ExternalAppRequest {
+                tab: page,
+                request: json!({ "id": "x-overflow", "app": "Zoom", "title": "Open Zoom?" }),
+            });
+            world.pump();
+            assert!(
+                world
+                    .app
+                    .site_page_for(&tab)
+                    .and_then(|page| page.external_app)
+                    .is_some()
+            );
+            if navigates {
+                world
+                    .engine
+                    .load_url(page, "https://next.example", true)
+                    .expect("navigated");
+            }
+            for closed in 0..(DEFAULT_EVENT_CAPACITY as u64 * 4 + 1) {
+                world.engine.emit(EngineEvent::TabWillClose {
+                    tab: EngineTabId::from_raw(30_000_000 * (n as u64 + 1) + closed)
+                        .expect("an id"),
+                });
+            }
+            world.pump();
+            assert_eq!(
+                world
+                    .app
+                    .site_page_for(&tab)
+                    .and_then(|page| page.external_app)
+                    .is_some(),
+                !navigates
+            );
+            assert_eq!(
+                world
+                    .engine
+                    .events()
+                    .has_open_prompt(&PromptKey::ExternalApp("x-overflow".into())),
+                !navigates
+            );
+            assert_eq!(
+                world.engine.calls().contains(&MockCall::Global(
+                    GlobalCommand::ResolveExternalApp {
+                        request_id: "x-overflow".into(),
+                        open: false,
+                        remember: false,
+                    }
+                )),
+                navigates
+            );
+        }
+    }
+
+    #[test]
+    fn answering_external_app_resolves_the_exact_displayed_request_id() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand, PromptKey};
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let page = world.engine_tab(&tab);
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({ "id": "x-first", "app": "Zoom", "title": "Open Zoom?" }),
+        });
+        world.engine.emit(EngineEvent::ExternalAppRequest {
+            tab: page,
+            request: json!({ "id": "x-second", "app": "Slack", "title": "Open Slack?" }),
+        });
+        world.pump();
+        let shown = world
+            .app
+            .site_page_for(&tab)
+            .and_then(|page| page.external_app)
+            .expect("displayed external app ask");
+        assert_eq!(shown.id, "x-second");
+        world.app.site_answer_for(
+            tab.clone(),
+            SiteAnswer::ExternalApp {
+                id: shown.id,
+                open: true,
+                remember: true,
+            },
+        );
+        assert!(world.engine.calls().contains(&MockCall::Global(
+            GlobalCommand::ResolveExternalApp {
+                request_id: "x-second".into(),
+                open: true,
+                remember: true,
+            }
+        )));
+        assert!(!world.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(GlobalCommand::ResolveExternalApp { request_id, .. })
+                if request_id == "x-first"
+        )));
+        assert!(
+            !world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-second".into()))
+        );
+        assert!(
+            world
+                .engine
+                .events()
+                .has_open_prompt(&PromptKey::ExternalApp("x-first".into()))
+        );
+        let next = world
+            .app
+            .site_page_for(&tab)
+            .and_then(|page| page.external_app)
+            .expect("earlier ask remains until answered");
+        assert_eq!(next.id, "x-first");
+        world.app.site_answer_for(
+            tab,
+            SiteAnswer::ExternalApp {
+                id: "x-second".into(),
+                open: true,
+                remember: false,
+            },
+        );
+        assert!(!world.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(GlobalCommand::ResolveExternalApp { request_id, .. })
+                if request_id == "x-first"
+        )));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn webkit_external_app_answer_after_native_commit_before_queued_cleanup_neither_grants_nor_launches()
+     {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.hidden[0].clone();
+        let grant = (
+            "webkit-race-profile".to_owned(),
+            "https://page-a.example".to_owned(),
+            "zoommtg".to_owned(),
+        );
+        let id = "wk-external-site-commit-race";
+        crate::webkit::page::seed_external_ask_for_test(
+            id,
+            "zoommtg://zoom.us/join",
+            grant.clone(),
+            Some(tab.clone()),
+            0x5005,
+        );
+        let request = json!({
+            "id": id,
+            "app": "Zoom",
+            "title": "Open Zoom?",
+            "remember": "Always allow https://page-a.example to open Zoom",
+        });
+        assert!(world.app.bridge.lock().prompts.external_app(&tab, &request));
+        world.app.publish_prompts(&tab);
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_some()
+        );
+        crate::webkit::page::forget_external_asks(&tab);
+        world.app.site_answer_for(
+            tab.clone(),
+            SiteAnswer::ExternalApp {
+                id: id.into(),
+                open: true,
+                remember: true,
+            },
+        );
+        assert!(!crate::webkit::page::has_external_grant_for_test(&grant));
+        assert!(!crate::webkit::page::has_pending_external_for_test(id));
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none()
+        );
+        world
+            .app
+            .drop_app_link_asks_of_left_document(Some(&tab), None);
+        assert!(
+            world
+                .app
+                .site_page_for(&tab)
+                .and_then(|page| page.external_app)
+                .is_none()
+        );
     }
 
     #[test]

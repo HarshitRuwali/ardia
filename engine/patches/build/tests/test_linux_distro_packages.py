@@ -49,7 +49,7 @@ class DebDependsTests(unittest.TestCase):
     def runtime(self, scratch, needed):
         runtime = pathlib.Path(scratch) / 'usr/lib/ardia'
         runtime.mkdir(parents=True)
-        shutil.copyfile(ELF, runtime / 'chrome')
+        shutil.copyfile(ELF, runtime / 'ardia')
         shutil.copyfile(ELF, runtime / 'libqt6_shim.so')
         shutil.copyfile(ELF, runtime / 'libEGL.so')
         self.needed = needed
@@ -64,7 +64,7 @@ class DebDependsTests(unittest.TestCase):
 
     def test_sonames_map_to_packages_once_and_bundled_or_optional_ones_are_skipped(self):
         with tempfile.TemporaryDirectory() as scratch:
-            runtime = self.runtime(scratch, {'chrome': ['libc.so.6', 'libnss3.so', 'libsmime3.so', 'libEGL.so', 'libgio-2.0.so.0', 'libglib-2.0.so.0']})
+            runtime = self.runtime(scratch, {'ardia': ['libc.so.6', 'libnss3.so', 'libsmime3.so', 'libEGL.so', 'libgio-2.0.so.0', 'libglib-2.0.so.0']})
             packages = formats.deb_depends(runtime)
         self.assertRegex(packages[0], r'^libc6 \(>= 2\.[0-9]+\)$')
         self.assertEqual(packages.count('libnss3'), 1)
@@ -73,11 +73,13 @@ class DebDependsTests(unittest.TestCase):
         self.assertIn('libsecret-1-0', packages)
         self.assertIn('xdg-utils', packages)
         self.assertIn('curl', packages)
+        for gpu in ('libegl1', 'libgl1', 'libgl1-mesa-dri', 'libvulkan1', 'mesa-vulkan-drivers | vulkan-icd'):
+            self.assertEqual(packages.count(gpu), 1, gpu)
         self.assertFalse([package for package in packages if 'qt' in package.lower()])
 
     def test_an_unknown_soname_fails_the_build(self):
         with tempfile.TemporaryDirectory() as scratch:
-            runtime = self.runtime(scratch, {'chrome': ['libc.so.6', 'libnew.so.1']})
+            runtime = self.runtime(scratch, {'ardia': ['libc.so.6', 'libnew.so.1']})
             with self.assertRaisesRegex(ValueError, 'libnew.so.1'):
                 formats.deb_depends(runtime)
 
@@ -163,9 +165,14 @@ class RpmTests(unittest.TestCase):
         self.assertIn('%global __requires_exclude_from ^/usr/lib/ardia/(libqt5_shim\\\\.so|libqt6_shim\\\\.so)$\n', spec)
         self.assertIn('%global __provides_exclude_from ^/usr/lib/ardia/.*$\n', spec)
         self.assertIn('%global _build_id_links none\n', spec)
-        for name in ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', 'xdg-utils', '(curl or curl-minimal)', 'openssl'):
+        for name in ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', 'libEGL.so.1()(64bit)', 'libGL.so.1()(64bit)', 'xdg-utils',
+                     '(curl or curl-minimal)', 'openssl'):
             self.assertIn(f'Requires: {name}\n', spec)
-        self.assertIn('Recommends: /usr/bin/pkexec\n', spec)
+        for name in ('/usr/bin/pkexec', '(Mesa-dri or mesa-dri-drivers)', '(libvulkan_lvp or mesa-vulkan-drivers)'):
+            self.assertIn(f'Recommends: {name}\n', spec)
+        self.assertNotIn('Requires: libvulkan.so.1()(64bit)\n', spec)
+        unbundled = formats.rpm_spec('0.2.47-nightly.3', ['libEGL.so'], pathlib.Path('/tmp/tree'), self.DATE)
+        self.assertIn('Requires: libvulkan.so.1()(64bit)\n', unbundled)
         files = spec[spec.index('%files'):spec.index('%changelog')]
         for owned in ('/usr/lib/ardia\n', '/usr/bin/ardia\n', '%dir /usr/share/polkit-1/actions\n', '/usr/share/licenses/ardia\n',
                       '/usr/share/applications/ardia.desktop\n', '/usr/share/applications/ardia-little.desktop\n',
@@ -199,7 +206,7 @@ class RpmTests(unittest.TestCase):
             root = pathlib.Path(scratch) / 'ardia'
             runtime = root / 'lib/ardia'
             runtime.mkdir(parents=True)
-            for name in ('chrome', 'libEGL.so', 'chrome-sandbox'):
+            for name in ('ardia', 'libEGL.so', 'chrome-sandbox'):
                 shutil.copyfile(ELF, runtime / name)
                 (runtime / name).chmod(0o755)
             (runtime / 'ardia-launch').write_text('#!/usr/bin/env bash\n')
@@ -253,7 +260,7 @@ class FlatpakTests(unittest.TestCase):
 
     def test_the_finish_args_give_a_browser_what_it_needs_and_no_more_of_home_than_import_reads(self):
         args = formats.flatpak_manifest(self.SOURCE)['finish-args']
-        for wanted in ('--share=network', '--share=ipc', '--socket=wayland', '--socket=fallback-x11', '--socket=pulseaudio', '--device=all',
+        for wanted in ('--share=network', '--share=ipc', '--socket=wayland', '--socket=x11', '--socket=pulseaudio', '--device=all',
                        '--filesystem=xdg-download', '--talk-name=org.freedesktop.Notifications', '--talk-name=org.freedesktop.secrets'):
             self.assertIn(wanted, args)
         for arg in args:
@@ -276,9 +283,9 @@ class FlatpakTests(unittest.TestCase):
         for folder in folders:
             self.assertTrue(any(folder == grant or folder.startswith(grant + '/') for grant in grants), f'import reads {folder}, which the Flatpak cannot see')
 
-    def test_cobalt_starts_ardias_chrome_through_zypak(self):
+    def test_cobalt_starts_ardias_browser_binary_through_zypak(self):
         ini = formats.COBALT_INI
-        self.assertIn('EntryPoint=/app/lib/ardia/chrome\n', ini)
+        self.assertIn('EntryPoint=/app/lib/ardia/ardia\n', ini)
         self.assertIn('WrapperScript=/app/bin/ardia\n', ini)
         self.assertIn('[Zypak]\nEnabled=true\nSandboxFilename=chrome-sandbox\n', ini)
 

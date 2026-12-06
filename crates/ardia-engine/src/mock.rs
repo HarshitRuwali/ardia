@@ -82,6 +82,8 @@ struct MockTab {
     target: u64,
 }
 
+type HeldComponentLoad = (Responder<Option<String>>, EngineResult<Option<String>>);
+
 #[derive(Default)]
 struct MockState {
     started: bool,
@@ -121,6 +123,8 @@ struct MockState {
     profile_info_errors: HashMap<EngineProfileId, EngineError>,
     defer_tab_opens: bool,
     opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
+    defer_component_loads: bool,
+    component_loads: Vec<HeldComponentLoad>,
 }
 
 impl MockState {
@@ -636,6 +640,41 @@ impl MockBrowserEngine {
         self.state.lock().defer_tab_opens = deferred;
     }
 
+    fn load_component_extension_now(
+        &self,
+        profile: EngineProfileId,
+        path: &str,
+    ) -> EngineResult<Option<String>> {
+        let mut state = self.state.lock();
+        state.profile(profile)?;
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let id: String = path.bytes().fold(String::from("mock"), |mut id, b| {
+            id.push(char::from(b'a' + b % 16));
+            id
+        });
+        let id: String = id.chars().take(32).collect();
+        state
+            .profiles
+            .get_mut(&profile)
+            .expect("checked above")
+            .extensions
+            .insert(id.clone(), path.to_owned());
+        Ok(Some(id))
+    }
+
+    pub fn defer_component_loads(&self, deferred: bool) {
+        self.state.lock().defer_component_loads = deferred;
+    }
+
+    pub fn finish_component_loads(&self) {
+        let loads = std::mem::take(&mut self.state.lock().component_loads);
+        for (responder, answer) in loads {
+            responder.send(answer);
+        }
+    }
+
     pub fn finish_tab_open(&self, tab: EngineTabId) {
         let events = {
             let mut state = self.state.lock();
@@ -712,6 +751,31 @@ impl MockBrowserEngine {
         let entry = state.tab(tab)?;
         entry.info.url = url.to_owned();
         entry.info.loading = loading;
+        Ok(())
+    }
+
+    pub fn set_page_look(
+        &self,
+        tab: EngineTabId,
+        favicon_url: Option<&str>,
+        theme_color: Option<&str>,
+    ) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        let entry = state.tab(tab)?;
+        entry.info.favicon_url = favicon_url.map(str::to_owned);
+        entry.info.theme_color = theme_color.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn set_progress(&self, tab: EngineTabId, progress: f64) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        state.tab(tab)?.info.progress = progress;
+        Ok(())
+    }
+
+    pub fn set_committed_page(&self, tab: EngineTabId, url: &str) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        state.tab(tab)?.info.committed_url = url.to_owned();
         Ok(())
     }
 
@@ -1273,24 +1337,15 @@ impl BrowserEngine for MockBrowserEngine {
         &self,
         profile: EngineProfileId,
         path: &str,
-    ) -> EngineResult<Option<String>> {
+    ) -> Reply<Option<String>> {
+        let answer = self.load_component_extension_now(profile, path);
         let mut state = self.state.lock();
-        state.profile(profile)?;
-        if path.is_empty() {
-            return Ok(None);
+        if !state.defer_component_loads {
+            return Reply::ready(answer);
         }
-        let id: String = path.bytes().fold(String::from("mock"), |mut id, b| {
-            id.push(char::from(b'a' + b % 16));
-            id
-        });
-        let id: String = id.chars().take(32).collect();
-        state
-            .profiles
-            .get_mut(&profile)
-            .expect("checked above")
-            .extensions
-            .insert(id.clone(), path.to_owned());
-        Ok(Some(id))
+        let (responder, reply) = Reply::channel();
+        state.component_loads.push((responder, answer));
+        reply
     }
 
     fn hold_tabs_for_cli(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept> {
