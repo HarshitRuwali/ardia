@@ -5,7 +5,9 @@ Chrome Web Store build needs only tabs, so its manifest names no permission Chro
 known permission so Firefox-style manifests load without a warning.
 
 As in Firefox: tabs.hide resolves with the ids it hid, and leaves pinned tabs, tabs on screen, tabs sharing the
-screen, camera or microphone and closing tabs alone. tabs.show shows any hidden tab, whichever extension hid it.
+screen, camera or microphone and closing tabs alone. A tab whose close waits on its beforeunload handler is closing:
+TabStripModel marks that wait with TabCloseTypesData, and UnloadController::BeforeUnloadFired drops the mark when
+the close is cancelled, so the tab can be hidden again. tabs.show shows any hidden tab, whichever extension hid it.
 Both take only tabs in windows the tabs API shows the extension: no DevTools windows and none of Ardia's own.
 "On screen" is what the host reports through ExtensionTabUtil::SetTabShownByHost: a split pane is on screen without
 being its strip's active tab, and on the Linux app host every tab is the active tab of its own window. A tab no host
@@ -17,10 +19,12 @@ An extension's hidden tabs stay hidden while it is updated, reloaded (runtime.re
 chrome://extensions: a DISABLE unload whose only disable reason is DISABLE_RELOAD) or restarted after a crash (UPDATE
 and TERMINATE unloads). They are shown when it is disabled, uninstalled or blocklisted, also while it is terminated
 (ExtensionPrefsObserver: a disable reason other than DISABLE_RELOAD, or the blocklist pref), when an update or a
-reload leaves it disabled, when it loads without the tabs or tabHide permission, and when permissions.remove takes
-the last of them (PermissionsManager::Observer); never at profile shutdown. Tab.hidden reports the state,
-tabs.query({hidden}) filters on it, and tabs.onUpdated fires with changeInfo.hidden. Unknown ids, and tabs in windows
-kept from the extension, fail the whole call before anything changes, with the usual "No tab with id" error.
+reload leaves it disabled, when a reload fails (LoadErrorReporter::Observer reports a load failure for its path
+while it is disabled for the reload), when it loads without the tabs or tabHide permission, and when
+permissions.remove takes the last of them (PermissionsManager::Observer); never at profile shutdown. Tab.hidden
+reports the state, tabs.query({hidden}) filters on it, and tabs.onUpdated fires with changeInfo.hidden. Unknown ids,
+and tabs in windows kept from the extension, fail the whole call before anything changes, with the usual "No tab
+with id" error.
 
 ExtensionTabUtil holds the state (a WebContentsUserData naming the extension that hid the tab, which also listens
 for the tab's activation and pinning) and a callback list, RegisterTabHiddenChangedCallback, that each host
@@ -250,7 +254,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
  #include "chrome/browser/tab_list/tab_list_interface.h"
-@@ -53,8 +60,18 @@
+@@ -53,8 +60,19 @@
  #include "content/public/browser/navigation_entry.h"
  #include "content/public/browser/render_process_host.h"
  #include "content/public/browser/web_contents.h"
@@ -263,13 +267,22 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +#include "extensions/browser/extension_registry.h"
 +#include "extensions/browser/extension_registry_observer.h"
  #include "extensions/browser/extension_util.h"
++#include "extensions/browser/load_error_reporter.h"
 +#include "extensions/browser/permissions_manager.h"
 +#include "extensions/browser/uninstall_reason.h"
 +#include "extensions/browser/unloaded_extension_reason.h"
  #include "extensions/buildflags/buildflags.h"
  #include "extensions/common/constants.h"
  #include "extensions/common/error_utils.h"
-@@ -297,6 +314,200 @@ bool HiddenFromExtensions(WindowController* window) {
+@@ -78,6 +96,7 @@
+ // nogncheck
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"  // nogncheck
+ #include "chrome/browser/ui/recently_audible_helper.h"             // nogncheck
++#include "chrome/browser/ui/tabs/tab_close_types_data.h"           // nogncheck
+ #include "chrome/browser/ui/tabs/tab_enums.h"                      // nogncheck
+ #include "chrome/browser/ui/tabs/tab_group_model.h"                // nogncheck
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"                // nogncheck
+@@ -297,6 +316,228 @@ bool HiddenFromExtensions(WindowController* window) {
           g_ardia_hidden_from_extensions(window->GetBrowserWindowInterface());
  }
  
@@ -359,7 +372,8 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +class HiddenTabsRestorer : public base::SupportsUserData::Data,
 +                           public ExtensionRegistryObserver,
 +                           public ExtensionPrefsObserver,
-+                           public PermissionsManager::Observer {
++                           public PermissionsManager::Observer,
++                           public LoadErrorReporter::Observer {
 + public:
 +  static void EnsureFor(content::BrowserContext* context) {
 +    Profile* profile =
@@ -374,6 +388,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +    observation_.Observe(ExtensionRegistry::Get(profile));
 +    prefs_observation_.Observe(ExtensionPrefs::Get(profile));
 +    permissions_observation_.Observe(PermissionsManager::Get(profile));
++    load_error_observation_.Observe(LoadErrorReporter::GetInstance());
 +  }
 +  HiddenTabsRestorer(const HiddenTabsRestorer&) = delete;
 +  HiddenTabsRestorer& operator=(const HiddenTabsRestorer&) = delete;
@@ -433,6 +448,29 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +    permissions_observation_.Reset();
 +  }
 +
++  void OnLoadFailure(content::BrowserContext* browser_context,
++                     const base::FilePath& extension_path,
++                     const std::u16string& error) override {
++    if (!browser_context ||
++        Profile::FromBrowserContext(browser_context)->GetOriginalProfile() !=
++            profile_) {
++      return;
++    }
++    ExtensionPrefs* prefs = ExtensionPrefs::Get(profile_);
++    std::vector<ExtensionId> failed_reloads;
++    for (const auto& extension :
++         ExtensionRegistry::Get(profile_)->disabled_extensions()) {
++      if (extension->path() == extension_path &&
++          prefs->HasDisableReason(extension->id(),
++                                  disable_reason::DISABLE_RELOAD)) {
++        failed_reloads.push_back(extension->id());
++      }
++    }
++    for (const ExtensionId& extension_id : failed_reloads) {
++      ExtensionTabUtil::ShowTabsHiddenBy(profile_, extension_id);
++    }
++  }
++
 +  void OnExtensionInstalled(content::BrowserContext* browser_context,
 +                            const Extension* extension,
 +                            bool is_update) override {
@@ -453,6 +491,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +    observation_.Reset();
 +    prefs_observation_.Reset();
 +    permissions_observation_.Reset();
++    load_error_observation_.Reset();
 +  }
 +
 + private:
@@ -465,12 +504,14 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +      prefs_observation_{this};
 +  base::ScopedObservation<PermissionsManager, PermissionsManager::Observer>
 +      permissions_observation_{this};
++  base::ScopedObservation<LoadErrorReporter, LoadErrorReporter::Observer>
++      load_error_observation_{this};
 +};
 +
  }  // namespace
  
  WindowController* ExtensionTabUtil::GetControllerFromWindowID(
-@@ -385,6 +596,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+@@ -385,6 +626,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
    tab_object.selected = is_active;
    tab_object.highlighted = tab_interface && tab_interface->IsSelected();
    tab_object.pinned = tab_interface && tab_interface->IsPinned();
@@ -478,7 +519,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  
    tab_object.group_id = -1;
    if (tab_interface) {
-@@ -1338,4 +1550,90 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
+@@ -1338,4 +1580,91 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
    return base::AutoReset<bool>(&g_disable_tab_list_editing_for_testing, true);
  }
  
@@ -487,7 +528,8 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +}
 +
 +bool ExtensionTabUtil::CanHideTab(content::WebContents* contents) {
-+  if (!contents || contents->IsBeingDestroyed() || IsTabHidden(contents)) {
++  if (!contents || contents->IsBeingDestroyed() ||
++      TabCloseTypesData::FromWebContents(contents) || IsTabHidden(contents)) {
 +    return false;
 +  }
 +  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
@@ -605,6 +647,24 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  };
  
  }  // namespace extensions
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -33,6 +33,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/chrome_pages.h"
++#include "chrome/browser/ui/tabs/tab_close_types_data.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -490,6 +491,7 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
+                                          bool proceed) {
+   if (!proceed) {
+     DevToolsWindow::OnPageCloseCanceled(contents);
++    contents->RemoveUserData(TabCloseTypesData::UserDataKey());
+ 
+     // Inform PerformanceManager that page close was aborted. Any priority boost
+     // will be removed.
 --- a/chrome/common/extensions/api/_api_features.json
 +++ b/chrome/common/extensions/api/_api_features.json
 @@ -842,6 +842,20 @@
@@ -670,7 +730,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +      {
 +        "name": "hide",
 +        "type": "function",
-+        "description": "Hides one or more tabs. A hidden tab stays open, loaded and in its window, and is left out of the browser's tab list. Pinned tabs, active tabs, tabs shown on screen, tabs sharing the screen, camera or microphone, and tabs that are closing are not hidden. Activating, pinning or putting a hidden tab on screen shows it again. The tabs an extension hid stay hidden when it is updated or restarts after a crash, and are shown when it is disabled or removed, or when an update leaves it without the tabs or tabHide permission.",
++        "description": "Hides one or more tabs. A hidden tab stays open, loaded and in its window, and is left out of the browser's tab list. Tabs on screen, pinned tabs, tabs sharing the screen, camera or microphone, and tabs that are closing are not hidden. A tab is on screen while the browser shows it, which can be a pane of a split view rather than its window's active tab; where the browser does not report what it shows, the active tab counts as on screen. Putting a hidden tab on screen or pinning it shows it again. The tabs an extension hid stay hidden when it is updated, reloaded or restarts after a crash, and are shown when it is disabled or removed, when a reload fails, or when an update leaves it without the tabs or tabHide permission.",
 +        "parameters": [
 +          {
 +            "name": "tabIds",
