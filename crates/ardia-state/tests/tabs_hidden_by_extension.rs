@@ -200,3 +200,89 @@ fn hidden_tabs_leave_the_open_tab_list_and_the_selection() {
     assert!(!open.contains(&tabs[0]));
     assert!(open.contains(&tabs[1]));
 }
+
+#[test]
+fn clean_up_of_the_only_listed_tab_opens_a_new_tab_instead_of_selecting_a_hidden_one() {
+    let mut world = World::new();
+    let (window, tabs) = window_with(&mut world, &["https://kept.test/", "https://shown.test/"]);
+    world.act(Action::ActivateTab {
+        tab: tabs[1].clone(),
+    });
+    hide(&mut world, &tabs[0], true);
+    assert!(
+        !world.state.tabs[&tabs[0]].page.is_asleep(),
+        "the hidden tab is loaded"
+    );
+    world.act(Action::ClearUnpinned {
+        window: window.clone(),
+    });
+    assert!(
+        !world.state.tabs.contains_key(&tabs[1]),
+        "the selected tab is cleared"
+    );
+    assert!(
+        world.state.tabs.contains_key(&tabs[0]),
+        "the hidden tab stays"
+    );
+    let active = world.active(&window);
+    assert!(world.state.tabs[&active].listed(), "{active} is listed");
+    assert!(world.state.tabs[&active].url.is_empty(), "a new tab opens");
+}
+
+#[test]
+fn next_tab_from_a_hidden_active_tab_steps_to_its_neighbours() {
+    let mut world = World::new();
+    let (window, tabs) = window_with(
+        &mut world,
+        &[
+            "https://a.test/",
+            "https://b.test/",
+            "https://c.test/",
+            "https://d.test/",
+        ],
+    );
+    for (delta, neighbour) in [(1, 2), (-1, 0)] {
+        world.act(Action::ActivateTab {
+            tab: tabs[1].clone(),
+        });
+        hide(&mut world, &tabs[1], true);
+        assert_eq!(world.active(&window), tabs[1]);
+        world.act(Action::CycleTab {
+            window: window.clone(),
+            delta,
+        });
+        assert_eq!(world.active(&window), tabs[neighbour], "delta {delta}");
+        hide(&mut world, &tabs[1], false);
+    }
+    hide(&mut world, &tabs[1], true);
+    world.act(Action::SelectTabAt {
+        window: window.clone(),
+        index: Some(1),
+    });
+    assert_eq!(world.active(&window), tabs[2], "numbers still skip it");
+}
+
+#[test]
+fn a_hidden_copy_never_hides_the_listed_copy_in_another_window() {
+    let mut world = World::new();
+    let a = world.open();
+    let b = world.open();
+    world.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("shareTabsAcrossWindows", true),
+        from_sync: false,
+    });
+    let page = world.open_tab(&a, "page.com");
+    let copy = world
+        .order(&b)
+        .into_iter()
+        .find(|id| world.state.tabs[id].url == "https://page.com")
+        .expect("a copy in the other window");
+    hide(&mut world, &copy, true);
+    let profile = world.state.windows[&b].profile_id.clone();
+    let open: Vec<TabId> = ardia_state::tab_share::open_tabs_by_use(&world.state, &profile, &b)
+        .into_iter()
+        .map(|(t, _)| t.id.clone())
+        .collect();
+    assert!(open.contains(&page), "{open:?}");
+    assert!(!open.contains(&copy));
+}

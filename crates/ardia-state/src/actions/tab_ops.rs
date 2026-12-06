@@ -1139,7 +1139,7 @@ impl Tx<'_> {
         for tab in self.s.view_tabs(window.as_str(), None) {
             if (tab.live_item.is_some() && tab.pin.is_none())
                 || self.s.hidden_empty_card(tab)
-                || !tab.listed()
+                || !eligible(tab)
             {
                 continue;
             }
@@ -1354,7 +1354,7 @@ impl Tx<'_> {
     }
 
     fn numbered_pick(&self, window: &WindowId, index: Option<usize>) -> Option<TabId> {
-        let view = self.numbered_tabs(window, &|_| true);
+        let view = self.numbered_tabs(window, &Tab::listed);
         match index {
             Some(i) => view.get(i).cloned(),
             None => view.last().cloned(),
