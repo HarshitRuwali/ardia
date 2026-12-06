@@ -143,6 +143,8 @@ pub enum ShellEffect {
         prompt: &'static str,
     },
     OpenPluginSettings(String),
+    #[cfg(target_os = "linux")]
+    UpdateNotice(crate::linux_update_kind::UpdateNotice),
     ConfirmCloseWithDownloads {
         window: Option<WindowId>,
         request: u64,

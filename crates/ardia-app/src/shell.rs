@@ -303,6 +303,8 @@ impl Shell {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);
             }
+            #[cfg(target_os = "linux")]
+            ShellEffect::UpdateNotice(notice) => self.show_update_notice(notice, cx),
             ShellEffect::Confirm(request) => {
                 let coordinator = self.coordinator.clone();
                 let shown = request
@@ -656,6 +658,47 @@ impl Shell {
                 .detach(),
             None => ask_without_a_window(&self.coordinator, question, unanswerable, answer),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn show_update_notice(&mut self, notice: crate::linux_update_kind::UpdateNotice, cx: &mut App) {
+        let shown = self
+            .coordinator
+            .focused_window()
+            .and_then(|window| self.coordinator.gpui_window(&window))
+            .or_else(|| cx.active_window())
+            .or_else(|| cx.windows().into_iter().next());
+        let prompt = shown.and_then(|handle| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.prompt(
+                        gpui::PromptLevel::Info,
+                        &notice.title,
+                        Some(&notice.message),
+                        notice.buttons(),
+                        cx,
+                    )
+                })
+                .ok()
+        });
+        let Some(prompt) = prompt else {
+            return log::info!("[updater] no window to show {:?} in", notice.title);
+        };
+        let coordinator = self.coordinator.clone();
+        let carried = crate::counted::carried();
+        cx.spawn(async move |_| {
+            let choice = prompt.await.ok();
+            let _counting = carried.enter();
+            match (choice, notice.release_page) {
+                (Some(0), Some(url)) => match coordinator.open_in_tab_of(None, &url) {
+                    Ok(()) => ardia_telemetry::counts::count("update_release_page_opens"),
+                    Err(problem) => log::warn!("[updater] the release page didn't open: {problem}"),
+                },
+                (Some(1), Some(_)) => ardia_telemetry::counts::count("update_notices_dismissed"),
+                _ => {}
+            }
+        })
+        .detach();
     }
 
     fn open_browser_window(

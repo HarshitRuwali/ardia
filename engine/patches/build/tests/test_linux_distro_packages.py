@@ -273,6 +273,12 @@ class PackageManagerMarkerTests(unittest.TestCase):
         line = f"""  printf '%s\\n' {formats.package_manager_line('pacman')} > "$pkgdir/usr/lib/ardia/{formats.PACKAGE_MANAGER_MARKER}"\n"""
         self.assertIn(line, (ARCH / 'PKGBUILD').read_text())
 
+    def test_the_app_reads_the_marker_the_packages_write(self):
+        reader = (REPO / 'crates/ardia-app/src/linux_update_kind.rs').read_text()
+        self.assertIn(f'pub const MARKER_NAME: &str = "{formats.PACKAGE_MANAGER_MARKER}";', reader)
+        for manager in formats.PACKAGE_MANAGERS:
+            self.assertIn(f'"{manager}" => ', reader)
+
     def test_only_managers_ardia_packages_for_are_written(self):
         for manager in ('dpkg', '', 'pacman; rm -rf /', None):
             with self.assertRaisesRegex(ValueError, 'no package manager named'):

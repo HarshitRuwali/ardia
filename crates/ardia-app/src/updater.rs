@@ -996,6 +996,8 @@ fn answer_soon() {
 }
 
 pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>) {
+    #[cfg(target_os = "linux")]
+    platform::attach(coordinator);
     let told = std::sync::Arc::downgrade(coordinator);
     on_pending_change(move || {
         if let Some(coordinator) = told.upgrade() {
@@ -1439,7 +1441,7 @@ impl Updater {
             .or_else(|| platform::info_string("SUFeedURL"))
             .unwrap_or_default();
         let key = platform::info_string("SUPublicEDKey").unwrap_or_default();
-        feed_configured(&feed, &key)
+        feed_configured(&feed, &key) || platform::keyless_feed(&feed)
     }
 
     pub fn configured(&self) -> bool {
@@ -1609,6 +1611,10 @@ mod platform {
     pub const CHOICE_SKIP: isize = 0;
     pub const CHOICE_INSTALL: isize = 1;
     pub const CHOICE_DISMISS: isize = 2;
+
+    pub fn keyless_feed(_feed: &str) -> bool {
+        false
+    }
 
     pub fn retry_after(after: std::time::Duration) {
         crate::counted::main_queue::later_under(
@@ -2199,10 +2205,17 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+#[path = "updater_linux.rs"]
+mod platform;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     pub fn info_string(_key: &str) -> Option<String> {
         None
+    }
+    pub fn keyless_feed(_feed: &str) -> bool {
+        false
     }
     pub fn default_string(_key: &str) -> Option<String> {
         None
