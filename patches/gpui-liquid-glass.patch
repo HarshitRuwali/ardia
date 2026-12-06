@@ -30895,7 +30895,7 @@ index 0000000000000000000000000000000000000000..fa397894f52458d5b4686da146d23fd7
 +    assert_eq!(paths, 2, "a background and a border ring");
 +}
 diff --git a/third_party/gpui/gpui/src/window/prompts.rs b/third_party/gpui/gpui/src/window/prompts.rs
-index 980c6f6812405a8fbf4f8c6e24388ab4f967a94c..796a264075187b08d6b530a57f02f9074d05082f 100644
+index 980c6f6812405a8fbf4f8c6e24388ab4f967a94c..6855b694deff25f2951cf40d6a548ea122e9eab7 100644
 --- a/third_party/gpui/gpui/src/window/prompts.rs
 +++ b/third_party/gpui/gpui/src/window/prompts.rs
 @@ -38,17 +38,18 @@ impl PromptHandle {
@@ -30938,7 +30938,7 @@ index 980c6f6812405a8fbf4f8c6e24388ab4f967a94c..796a264075187b08d6b530a57f02f907
  }
  
  /// Use this function in conjunction with [App::set_prompt_builder] to force
-@@ -101,9 +104,18 @@ pub struct FallbackPromptRenderer {
+@@ -101,21 +104,31 @@ pub struct FallbackPromptRenderer {
  
  impl Render for FallbackPromptRenderer {
      fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -30957,6 +30957,34 @@ index 980c6f6812405a8fbf4f8c6e24388ab4f967a94c..796a264075187b08d6b530a57f02f907
              .w_72()
              .bg(white())
              .rounded_lg()
+             .overflow_hidden()
+             .p_3()
+             .child(
+-                div()
+-                    .w_full()
+-                    .flex()
+-                    .flex_row()
+-                    .justify_around()
+-                    .child(div().overflow_hidden().child(self.message.clone())),
++                div().w_full().flex().flex_row().justify_around().child(
++                    div()
++                        .w_full()
++                        .min_w_0()
++                        .text_center()
++                        .child(self.message.clone()),
++                ),
+             )
+             .children(self.detail.clone().map(|detail| {
+                 div()
+@@ -125,7 +138,7 @@ impl Render for FallbackPromptRenderer {
+                     .justify_around()
+                     .text_sm()
+                     .mb_2()
+-                    .child(div().child(detail))
++                    .child(div().w_full().min_w_0().text_center().child(detail))
+             }))
+             .children(self.actions.iter().enumerate().map(|(ix, action)| {
+                 div()
 diff --git a/third_party/gpui/gpui/src/window/visual_effect.rs b/third_party/gpui/gpui/src/window/visual_effect.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..6893b50eeaea656c936e869ea5283728bff9cac6
