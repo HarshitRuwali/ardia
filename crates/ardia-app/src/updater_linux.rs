@@ -14,7 +14,7 @@ use super::{
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::linux_update_kind::{
     self as kind, CheckOutcome, HELPER_NAME, InstallKind, MARKER_NAME, MAX_MARKER_BYTES,
-    MAX_RELEASES_BYTES, PackageManager, RELEASES_URL, UpdateNotice,
+    MAX_RELEASES_BYTES, PackageManager, RELEASES_URL, RPM_REPOSITORY_FILES, UpdateNotice,
 };
 
 const PREFERENCES_FILE: &str = "updater.json";
@@ -263,9 +263,16 @@ fn package_manager(dir: Option<&Path>) -> PackageManager {
     kind::read_marker(read.map(|_| bytes.as_slice()))
 }
 
+fn rpm_repository() -> bool {
+    RPM_REPOSITORY_FILES
+        .iter()
+        .any(|file| Path::new(file).is_file())
+}
+
 struct Checked {
     kind: InstallKind,
     manager: PackageManager,
+    rpm_repository: bool,
     outcome: CheckOutcome,
 }
 
@@ -296,6 +303,7 @@ fn run_check(url: &str, current: &str, channel: super::UpdateChannel) -> Option<
     };
     Some(Checked {
         kind,
+        rpm_repository: manager == PackageManager::Rpm && rpm_repository(),
         manager,
         outcome: kind::outcome(current, &releases, channel),
     })
@@ -341,6 +349,7 @@ fn finish_check(
                 show(kind::offer(
                     &checked.kind,
                     checked.manager,
+                    checked.rpm_repository,
                     &shown_current,
                     release,
                     &shown,

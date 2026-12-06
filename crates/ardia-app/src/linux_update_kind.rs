@@ -3,6 +3,10 @@ use std::cmp::Ordering;
 use ardia_ui::host::UpdateChannel;
 
 pub const MARKER_NAME: &str = "package-manager";
+pub const RPM_REPOSITORY_FILES: [&str; 2] = [
+    "/etc/yum.repos.d/ardia.repo",
+    "/etc/zypp/repos.d/ardia.repo",
+];
 pub const HELPER_NAME: &str = "ardia-update";
 pub const MAX_MARKER_BYTES: usize = 64;
 pub const MAX_KIND_LINE: usize = 64;
@@ -20,6 +24,7 @@ pub enum PackageManager {
     Pacman,
     Rpm,
     Flatpak,
+    Flathub,
     Package,
 }
 
@@ -29,20 +34,33 @@ impl PackageManager {
             PackageManager::Pacman => "update_offers_managed_pacman",
             PackageManager::Rpm => "update_offers_managed_rpm",
             PackageManager::Flatpak => "update_offers_managed_flatpak",
+            PackageManager::Flathub => "update_offers_managed_flathub",
             PackageManager::Package => "update_offers_managed_package",
         }
     }
 
-    fn steps(self) -> &'static str {
+    fn steps(self, release: &Release, rpm_repository: bool) -> &'static str {
         match self {
             PackageManager::Pacman => {
                 "This Arch package was built from its source package, and ardia-bin isn't on the AUR yet: download the new ardia-bin source package from its release page and build it with makepkg -si."
             }
+            PackageManager::Rpm if release.prerelease => {
+                "Ardia's rpm repository carries stable releases only: install this nightly's .rpm from its release page."
+            }
+            PackageManager::Rpm if rpm_repository => {
+                "This .rpm added Ardia's repository: update with sudo dnf upgrade ardia, or sudo zypper update ardia on openSUSE."
+            }
             PackageManager::Rpm => {
-                "This .rpm was installed from a downloaded file, so dnf and zypper have no repository to update it from: install the new .rpm from its release page."
+                "Ardia's repository isn't set up on this system, so dnf and zypper can't update this .rpm: install the new .rpm from its release page."
             }
             PackageManager::Flatpak => {
                 "This Flatpak was installed from a .flatpak file, which flatpak update can't update: install the new .flatpak from its release page."
+            }
+            PackageManager::Flathub if release.prerelease => {
+                "Flathub carries stable releases only, so this nightly is on its release page; flatpak update brings the next stable."
+            }
+            PackageManager::Flathub => {
+                "Flathub updates this Flatpak: run flatpak update, or update Ardia in your software centre."
             }
             PackageManager::Package => {
                 "Another package manager installed Ardia, so update it there, or download the new version from its release page."
@@ -62,6 +80,7 @@ pub fn read_marker(text: Option<&[u8]>) -> PackageManager {
         "pacman" => PackageManager::Pacman,
         "rpm" => PackageManager::Rpm,
         "flatpak" => PackageManager::Flatpak,
+        "flathub" => PackageManager::Flathub,
         _ => PackageManager::Package,
     }
 }
@@ -252,13 +271,14 @@ impl UpdateNotice {
 pub fn offer(
     kind: &InstallKind,
     manager: PackageManager,
+    rpm_repository: bool,
     shown_current: &str,
     release: &Release,
     shown_version: &str,
 ) -> UpdateNotice {
     let managed = *kind == InstallKind::Managed;
     let steps = if managed {
-        manager.steps()
+        manager.steps(release, rpm_repository)
     } else {
         "This copy of Ardia can't install updates by itself yet: download the new package from its release page."
     };
@@ -324,8 +344,22 @@ mod tests {
         }
     }
 
-    fn every_notice() -> Vec<UpdateNotice> {
-        let found = release("0.2.99", false);
+    const MANAGERS: [PackageManager; 5] = [
+        PackageManager::Pacman,
+        PackageManager::Rpm,
+        PackageManager::Flatpak,
+        PackageManager::Flathub,
+        PackageManager::Package,
+    ];
+
+    struct Offered {
+        notice: UpdateNotice,
+        manager: Option<PackageManager>,
+        rpm_repository: bool,
+        prerelease: bool,
+    }
+
+    fn every_offer() -> Vec<Offered> {
         let kinds = [
             InstallKind::Managed,
             InstallKind::Deb,
@@ -333,23 +367,37 @@ mod tests {
             InstallKind::AppImage,
             InstallKind::Unsupported("noHelper".into()),
         ];
-        let managers = [
-            PackageManager::Pacman,
-            PackageManager::Rpm,
-            PackageManager::Flatpak,
-            PackageManager::Package,
-        ];
-        let mut notices = Vec::new();
-        for kind in &kinds {
-            for manager in managers {
-                notices.push(offer(kind, manager, "0.2.51", &found, "0.2.99"));
+        let mut offers = Vec::new();
+        for found in [release("0.2.99", false), release("0.2.99-nightly.1", true)] {
+            for kind in &kinds {
+                for manager in MANAGERS {
+                    for rpm_repository in [false, true] {
+                        let notice =
+                            offer(kind, manager, rpm_repository, "0.2.51", &found, "0.2.99");
+                        offers.push(Offered {
+                            manager: notice.manager,
+                            notice,
+                            rpm_repository,
+                            prerelease: found.prerelease,
+                        });
+                    }
+                }
             }
         }
-        notices.push(up_to_date("0.2.51", UpdateChannel::Stable, false));
-        notices.push(up_to_date("0.2.51 Nightly 2", UpdateChannel::Stable, true));
-        notices.push(check_failed());
-        notices.push(not_set_up());
-        notices
+        for notice in [
+            up_to_date("0.2.51", UpdateChannel::Stable, false),
+            up_to_date("0.2.51 Nightly 2", UpdateChannel::Stable, true),
+            check_failed(),
+            not_set_up(),
+        ] {
+            offers.push(Offered {
+                notice,
+                manager: None,
+                rpm_repository: false,
+                prerelease: false,
+            });
+        }
+        offers
     }
 
     #[test]
@@ -357,6 +405,7 @@ mod tests {
         assert_eq!(read_marker(Some(b"pacman\n")), PackageManager::Pacman);
         assert_eq!(read_marker(Some(b"rpm\n")), PackageManager::Rpm);
         assert_eq!(read_marker(Some(b"flatpak")), PackageManager::Flatpak);
+        assert_eq!(read_marker(Some(b"flathub\n")), PackageManager::Flathub);
         assert_eq!(read_marker(None), PackageManager::Package);
         for junk in [
             &b""[..],
@@ -366,6 +415,7 @@ mod tests {
             b" rpm\n",
             b"rpm\n\n",
             b"flatpak\r\n",
+            b"Flathub\n",
             b"export default \"pacman\";\n",
             b"\xff\xfe",
         ] {
@@ -407,22 +457,51 @@ mod tests {
 
     #[test]
     fn each_manager_gets_its_own_steps_and_release_page() {
-        let found = release("0.2.99", false);
-        let steps = |manager| offer(&InstallKind::Managed, manager, "0.2.51", &found, "0.2.99");
-        let pacman = steps(PackageManager::Pacman);
+        let stable = release("0.2.99", false);
+        let nightly = release("0.2.99-nightly.1", true);
+        let steps = |manager, rpm_repository, found: &Release| {
+            offer(
+                &InstallKind::Managed,
+                manager,
+                rpm_repository,
+                "0.2.51",
+                found,
+                "0.2.99",
+            )
+        };
+        let pacman = steps(PackageManager::Pacman, true, &stable);
         assert!(pacman.message.contains("makepkg -si"));
         assert!(pacman.message.contains("ardia-bin isn't on the AUR yet"));
-        let rpm = steps(PackageManager::Rpm);
-        assert!(rpm.message.contains("dnf and zypper have no repository"));
-        let flatpak = steps(PackageManager::Flatpak);
+        let rpm = steps(PackageManager::Rpm, true, &stable);
+        assert!(rpm.message.contains("sudo dnf upgrade ardia"));
+        assert!(rpm.message.contains("sudo zypper update ardia"));
+        let rpm_without_repository = steps(PackageManager::Rpm, false, &stable);
+        assert!(
+            rpm_without_repository
+                .message
+                .contains("repository isn't set up")
+        );
+        assert!(!rpm_without_repository.message.contains("sudo dnf"));
+        let rpm_nightly = steps(PackageManager::Rpm, true, &nightly);
+        assert!(rpm_nightly.message.contains("stable releases only"));
+        assert!(!rpm_nightly.message.contains("sudo dnf"));
+        let flatpak = steps(PackageManager::Flatpak, true, &stable);
         assert!(flatpak.message.contains("new .flatpak"));
-        let package = steps(PackageManager::Package);
+        let flathub = steps(PackageManager::Flathub, false, &stable);
+        assert!(flathub.message.contains("run flatpak update"));
+        let flathub_nightly = steps(PackageManager::Flathub, false, &nightly);
+        assert!(flathub_nightly.message.contains("stable releases only"));
+        let package = steps(PackageManager::Package, true, &stable);
         assert!(package.message.contains("update it there, or download"));
-        for (notice, manager) in [
-            (pacman, PackageManager::Pacman),
-            (rpm, PackageManager::Rpm),
-            (flatpak, PackageManager::Flatpak),
-            (package, PackageManager::Package),
+        for (notice, manager, found) in [
+            (pacman, PackageManager::Pacman, &stable),
+            (rpm, PackageManager::Rpm, &stable),
+            (rpm_without_repository, PackageManager::Rpm, &stable),
+            (rpm_nightly, PackageManager::Rpm, &nightly),
+            (flatpak, PackageManager::Flatpak, &stable),
+            (flathub, PackageManager::Flathub, &stable),
+            (flathub_nightly, PackageManager::Flathub, &nightly),
+            (package, PackageManager::Package, &stable),
         ] {
             assert_eq!(notice.title, "Ardia 0.2.99 is available");
             assert!(notice.message.starts_with("You have Ardia 0.2.51. "));
@@ -432,9 +511,10 @@ mod tests {
         }
         let deb = offer(
             &InstallKind::Deb,
-            PackageManager::Pacman,
+            PackageManager::Rpm,
+            true,
             "0.2.51",
-            &found,
+            &stable,
             "0.2.99",
         );
         assert_eq!(deb.manager, None);
@@ -442,19 +522,19 @@ mod tests {
     }
 
     #[test]
-    fn no_notice_offers_an_aur_helper_or_a_repository_command() {
-        for notice in every_notice() {
-            let text = format!("{} {}", notice.title, notice.message);
-            for banned in [
-                "yay",
-                "paru",
-                "dnf upgrade",
-                "zypper up",
-                "flatpak update ardia",
-                "-Syu",
-            ] {
-                assert!(!text.contains(banned), "{banned:?} in {text:?}");
+    fn a_command_is_named_only_where_its_channel_exists() {
+        for offered in every_offer() {
+            let text = format!("{} {}", offered.notice.title, offered.notice.message);
+            for never in ["yay", "paru", "-Syu", "makepkg -s ", "flatpak update dev"] {
+                assert!(!text.contains(never), "{never:?} in {text:?}");
             }
+            let repository = offered.manager == Some(PackageManager::Rpm)
+                && offered.rpm_repository
+                && !offered.prerelease;
+            assert_eq!(text.contains("sudo dnf"), repository, "{text:?}");
+            assert_eq!(text.contains("sudo zypper"), repository, "{text:?}");
+            let flathub = offered.manager == Some(PackageManager::Flathub) && !offered.prerelease;
+            assert_eq!(text.contains("run flatpak update"), flathub, "{text:?}");
         }
     }
 
@@ -471,6 +551,10 @@ mod tests {
         assert_eq!(
             PackageManager::Flatpak.offer_field(),
             "update_offers_managed_flatpak"
+        );
+        assert_eq!(
+            PackageManager::Flathub.offer_field(),
+            "update_offers_managed_flathub"
         );
         assert_eq!(
             PackageManager::Package.offer_field(),
