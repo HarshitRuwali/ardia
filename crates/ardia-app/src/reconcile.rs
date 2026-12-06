@@ -3329,7 +3329,7 @@ mod little_frame_tests {
     #[test]
     fn a_pinned_tab_hidden_again_after_its_show_is_shown_again_and_counted_per_confirmed_show() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let _sharing = crate::telemetry::test_client::start(true);
+        let _sharing = crate::telemetry::test_client::start_isolated(true);
         let on = ardia_telemetry::consent_now();
         let _ = ardia_telemetry::counts::take(on.as_ref());
         let (app, engine) = coordinator_with_mock();
