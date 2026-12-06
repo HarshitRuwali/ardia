@@ -696,7 +696,7 @@ Tabs an extension hid with `chrome.tabs.hide` (`chromium-extension-tabs-hide.pat
   hidden, and `{hidden: false}` when new contents replace a hidden tab's (the hidden state stays with the old
   contents).
 - `TabCommand::ShowHiddenByExtension` (`tab.op showHiddenByExtension`, no fields, `{ok}`) shows the tab, which then
-  sends `hiddenByExtension {hidden: false}`. On the Mac it is the `showHiddenByExtension` tab op (`ArdiaCoreTab`
+  sends `hiddenByExtension {hidden: false}`; on a tab that isn't hidden it does nothing and sends no event. On the Mac it is the `showHiddenByExtension` tab op (`ArdiaCoreTab`
   `showHiddenByExtension`). `BrowserEngine::supports_show_hidden_by_extension` is true for the Mac and v2 Linux hosts
   only: Windows skips the patch (`spec/engine/build-windows.md`) and a v1 host answers `Unsupported`, so the app neither
   offers Show Hidden Tabs nor sends the command there.

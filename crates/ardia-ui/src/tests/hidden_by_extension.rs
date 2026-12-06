@@ -132,3 +132,39 @@ fn move_tab_down_steps_over_a_hidden_neighbour(cx: &mut TestAppContext) {
     let at = |id: &TabId| order.iter().position(|t| t == id).expect("listed");
     assert!(at(&a) > at(&c), "a moved past c: {order:?}");
 }
+
+#[gpui::test]
+fn the_open_command_bar_offers_show_hidden_tabs_for_a_tab_hidden_after_it_opened(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let a = browser.new_tab(cx, "https://a.example/");
+    let b = browser.new_tab(cx, "https://b.example/");
+    browser.new_tab(cx, "https://c.example/");
+    browser.keys(cx, "cmd-l");
+    hide(&browser, cx, &a);
+    browser.typed(cx, "show hidden");
+    let offered = |browser: &Browser, cx: &mut TestAppContext| {
+        browser.view(cx, |view| {
+            assert!(view.panel.is_open(), "the bar stays open");
+            view.panel.result.items.iter().find_map(|item| match item {
+                ardia_state::omnibox::Suggestion::Action { id, title, .. }
+                    if id == Command::ShowHiddenTabs.id() =>
+                {
+                    Some(title.clone())
+                }
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(
+        offered(&browser, cx).as_deref(),
+        Some("Show Hidden Tabs (1)")
+    );
+    hide(&browser, cx, &b);
+    browser.keys(cx, "backspace");
+    assert_eq!(
+        offered(&browser, cx).as_deref(),
+        Some("Show Hidden Tabs (2)")
+    );
+}

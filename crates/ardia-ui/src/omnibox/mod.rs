@@ -269,6 +269,28 @@ pub struct CommandPanel {
     counted_held_key: Option<String>,
 }
 
+fn show_hidden_tabs_action(
+    state: &BrowserState,
+    window: &str,
+    shows_hidden_tabs: bool,
+) -> Option<CommandAction> {
+    let hidden = state.hidden_tabs_in(window).len();
+    if !shows_hidden_tabs || hidden == 0 {
+        return None;
+    }
+    let id = Command::ShowHiddenTabs.id();
+    Some(CommandAction {
+        id: id.to_owned(),
+        title: format!(
+            "{} ({hidden})",
+            Command::ShowHiddenTabs.spec().command_bar_title(None)
+        ),
+        keywords: keyword_strings(id),
+        hint: keybindings::hint(state, id),
+        icon: spec_symbol(Command::ShowHiddenTabs, None),
+    })
+}
+
 fn window_actions(
     state: &BrowserState,
     window: Option<&str>,
@@ -288,20 +310,7 @@ fn window_actions(
             icon: spec_symbol(Command::CloseDuplicateTabs, None),
         });
     }
-    let hidden = state.hidden_tabs_in(window).len();
-    if shows_hidden_tabs && hidden > 0 {
-        let id = Command::ShowHiddenTabs.id();
-        rows.push(CommandAction {
-            id: id.to_owned(),
-            title: format!(
-                "{} ({hidden})",
-                Command::ShowHiddenTabs.spec().command_bar_title(None)
-            ),
-            keywords: keyword_strings(id),
-            hint: keybindings::hint(state, id),
-            icon: spec_symbol(Command::ShowHiddenTabs, None),
-        });
-    }
+    rows.extend(show_hidden_tabs_action(state, window, shows_hidden_tabs));
     if ardia_state::tidy::can_tidy_pins(state, window) {
         let id = Command::TidyPins.id();
         rows.push(CommandAction {
@@ -379,6 +388,26 @@ fn needs_a_window(command: Command) -> bool {
 }
 
 impl CommandPanel {
+    fn sync_show_hidden_tabs_action(&mut self, state: &BrowserState, window: &WindowId) {
+        let wanted = state
+            .window(window.as_str())
+            .and_then(|_| show_hidden_tabs_action(state, window.as_str(), self.shows_hidden_tabs));
+        let id = Command::ShowHiddenTabs.id();
+        let at = self.actions.iter().position(|row| row.id == id);
+        if at.map(|at| &self.actions[at].title) == wanted.as_ref().map(|row| &row.title) {
+            return;
+        }
+        let actions = Arc::make_mut(&mut self.actions);
+        match (at, wanted) {
+            (Some(at), Some(row)) => actions[at] = row,
+            (Some(at), None) => {
+                actions.remove(at);
+            }
+            (None, Some(row)) => actions.push(row),
+            (None, None) => {}
+        }
+    }
+
     pub fn add_actions(&mut self, more: Vec<CommandAction>) {
         if more.is_empty() {
             return;
@@ -853,6 +882,7 @@ impl CommandPanel {
         indexed: &IndexedState,
         cx: &mut gpui::App,
     ) {
+        self.sync_show_hidden_tabs_action(state, window);
         let result = if self.idle() {
             open_tab_start(state, window)
         } else {

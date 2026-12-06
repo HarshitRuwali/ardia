@@ -2,6 +2,8 @@
 
 A minimal extension for `chrome.tabs.hide()` / `chrome.tabs.show()` (`engine/patches/chromium-extension-tabs-hide.patch`).
 
+It needs a Mac or Linux build: the Windows engine skips the patch, so there `chrome.tabs.hide` and `chrome.tabs.show` don't exist.
+
 Load it from Settings › Extensions › Load Unpacked, pin it, and open its popup:
 
 - **Hide** on a row hides that tab: it leaves the sidebar but stays open and loaded. Pinned, active and on-screen tabs stay, and the call resolves with `[]`.
