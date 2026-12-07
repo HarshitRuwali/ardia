@@ -297,6 +297,7 @@ pub struct Staged {
     pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
     pub frozen_picture: Option<Arc<gpui::Image>>,
+    pub frozen_tab_pictures: HashMap<TabId, Arc<gpui::Image>>,
     pub live: Option<Arc<ardia_state::live::LiveState>>,
 }
 
@@ -307,6 +308,7 @@ struct Recorded {
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
+    mounted_viewports: HashMap<WindowId, Vec<TabId>>,
     page_presses: std::collections::HashSet<WindowId>,
     inert_pages: std::collections::HashSet<WindowId>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
@@ -335,6 +337,7 @@ struct Recorded {
     hook_asks: Vec<HookAsk>,
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
+    retiring_pages: HashMap<TabId, (usize, bool)>,
     devtools_layouts: HashMap<TabId, ardia_engine::DevToolsLayout>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
@@ -342,6 +345,8 @@ struct Recorded {
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
     extensions: Vec<ExtensionItem>,
+    extension_new_tab_page: Option<String>,
+    extension_new_tab_tabs: HashMap<TabId, String>,
     popups: HashMap<WindowId, PopupRecord>,
     casts: HashMap<TabId, CastPanel>,
     import: Option<ImportProgress>,
@@ -372,6 +377,8 @@ struct Recorded {
     arc_themes: Vec<crate::host::ArcThemeChoice>,
     open_when_done: Vec<String>,
     webkit: bool,
+    no_calendar_source: bool,
+    no_global_shortcut: bool,
     engine_switching: bool,
     passkeys_entitled: bool,
     held_covers: Option<Vec<futures::channel::oneshot::Sender<Option<u64>>>>,
@@ -408,13 +415,20 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
-    #[cfg(test)]
-    pub(crate) fn enable_page_slots(&self) {
+    pub fn enable_page_slots(&self) {
         self.recorded.lock().tracks_page_slots = true;
     }
 
-    #[cfg(test)]
-    pub(crate) fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
+    pub fn mounted_viewports(&self, window: &WindowId) -> Vec<TabId> {
+        self.recorded
+            .lock()
+            .mounted_viewports
+            .get(window)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
         self.recorded.lock().page_slots.clone()
     }
 
@@ -428,8 +442,7 @@ impl MockUiHost {
             .collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
+    pub fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
         self.recorded
             .lock()
             .page_holes
@@ -723,6 +736,14 @@ impl MockUiHost {
         recorded.passkeys_entitled = passkeys_entitled;
     }
 
+    pub fn set_calendar_source(&self, offered: bool) {
+        self.recorded.lock().no_calendar_source = !offered;
+    }
+
+    pub fn set_global_shortcut(&self, offered: bool) {
+        self.recorded.lock().no_global_shortcut = !offered;
+    }
+
     pub fn set_live(&self, live: ardia_state::live::LiveState) {
         self.stage(|staged| staged.live = Some(Arc::new(live)));
     }
@@ -806,6 +827,14 @@ impl MockUiHost {
         self.recorded.lock().views.insert(tab, (page, devtools));
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_retiring_page(&self, tab: TabId, view: NativeViewHandle, above: bool) {
+        self.recorded
+            .lock()
+            .retiring_pages
+            .insert(tab, (view.as_ptr() as usize, above));
+    }
+
     pub fn set_devtools_layout(&self, tab: TabId, layout: Option<ardia_engine::DevToolsLayout>) {
         let mut recorded = self.recorded.lock();
         match layout {
@@ -853,6 +882,20 @@ impl MockUiHost {
 
     pub fn set_extensions(&self, items: Vec<ExtensionItem>) {
         self.recorded.lock().extensions = items;
+        self.signal.emit(HostTopics::EXTENSIONS);
+    }
+
+    pub fn set_extension_new_tab_page(&self, page: Option<String>) {
+        self.recorded.lock().extension_new_tab_page = page;
+        self.signal.emit(HostTopics::EXTENSIONS);
+    }
+
+    pub fn open_extension_new_tab_page_in(&self, tab: TabId) {
+        let mut recorded = self.recorded.lock();
+        if let Some(page) = recorded.extension_new_tab_page.clone() {
+            recorded.extension_new_tab_tabs.insert(tab, page);
+        }
+        drop(recorded);
         self.signal.emit(HostTopics::EXTENSIONS);
     }
 
@@ -1032,6 +1075,22 @@ impl MockUiHost {
     }
 
     fn act(&self, action: Action) {
+        if let Action::Navigate { tab, input } = &action {
+            let mut recorded = self.recorded.lock();
+            let typed_home =
+                |page: &str| ardia_state::new_tab_extensions::same_page_address(input, page);
+            let typed = recorded
+                .extension_new_tab_tabs
+                .get(tab)
+                .is_some_and(|page| typed_home(page))
+                || recorded
+                    .extension_new_tab_page
+                    .as_deref()
+                    .is_some_and(typed_home);
+            if typed {
+                recorded.extension_new_tab_tabs.remove(tab);
+            }
+        }
         if let Err(error) = self.store.dispatch(action) {
             log::debug!("mock host action failed: {error}");
         }
@@ -1113,6 +1172,19 @@ impl UiHost for MockUiHost {
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.staged().frozen_picture
+    }
+
+    fn frozen_picture_for_tab(
+        &self,
+        _window_id: &WindowId,
+        tab_id: &TabId,
+    ) -> Option<Arc<gpui::Image>> {
+        self.recorded
+            .lock()
+            .staged
+            .frozen_tab_pictures
+            .get(tab_id)
+            .cloned()
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
@@ -1639,6 +1711,14 @@ impl UiHost for MockUiHost {
         }
     }
 
+    fn retiring_page(&self, tab_id: TabId) -> Option<crate::host::RetiringPage> {
+        let (view, above) = *self.recorded.lock().retiring_pages.get(&tab_id)?;
+        Some(crate::host::RetiringPage {
+            view: NativeViewHandle(view as *mut c_void),
+            above,
+        })
+    }
+
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
         let (page, devtools) = *self.recorded.lock().views.get(&tab_id)?;
         let handle = |raw: usize| (raw != 0).then_some(NativeViewHandle(raw as *mut c_void));
@@ -1651,6 +1731,15 @@ impl UiHost for MockUiHost {
 
     fn tracks_page_slots(&self) -> bool {
         self.recorded.lock().tracks_page_slots
+    }
+
+    fn set_mounted_viewports(&self, window: WindowId, tabs: Vec<TabId>) {
+        let mut recorded = self.recorded.lock();
+        if tabs.is_empty() {
+            recorded.mounted_viewports.remove(&window);
+        } else {
+            recorded.mounted_viewports.insert(window, tabs);
+        }
     }
 
     fn take_page_press(&self, window: &WindowId) -> bool {
@@ -1883,6 +1972,29 @@ impl UiHost for MockUiHost {
             profile,
             loaded: true,
             items: Arc::new(self.recorded.lock().extensions.clone()),
+        }
+    }
+
+    fn extension_new_tab_page(&self, _window_id: &WindowId, tab_id: &TabId) -> Option<String> {
+        let recorded = self.recorded.lock();
+        recorded
+            .extension_new_tab_page
+            .as_ref()
+            .and_then(|_| recorded.extension_new_tab_tabs.get(tab_id).cloned())
+    }
+
+    fn opened_new_tab_home(
+        &self,
+        tab_id: &TabId,
+        home: &ardia_state::new_tab_extensions::NewTabChoice,
+    ) {
+        if home.via == Some(ardia_state::new_tab_extensions::NewTabVia::Override)
+            && let Some(url) = &home.url
+        {
+            self.recorded
+                .lock()
+                .extension_new_tab_tabs
+                .insert(tab_id.clone(), url.clone());
         }
     }
 
@@ -2365,6 +2477,14 @@ impl UiHost for MockUiHost {
 
     fn offers_engine_choice(&self) -> bool {
         self.recorded.lock().webkit
+    }
+
+    fn offers_calendar(&self) -> bool {
+        !self.recorded.lock().no_calendar_source
+    }
+
+    fn offers_global_shortcut(&self) -> bool {
+        !self.recorded.lock().no_global_shortcut
     }
 
     fn site_page(&self, tab_id: &TabId) -> Option<crate::site::SitePage> {

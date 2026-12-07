@@ -79,6 +79,8 @@ pub trait UiHost: Send + Sync + 'static {
     fn tracks_page_slots(&self) -> bool {
         false
     }
+    fn set_mounted_viewports(&self, _window: WindowId, _tabs: Vec<TabId>) {}
+    fn set_chrome_recoverable(&self, _window: WindowId, _recoverable: bool) {}
     fn page_slots(
         &self,
         _window: WindowId,
@@ -151,6 +153,12 @@ pub trait UiHost: Send + Sync + 'static {
     fn new_tab_home(&self, _window_id: &WindowId) -> NewTabChoice {
         NewTabChoice::without_extensions(&self.store().snapshot().settings)
     }
+
+    fn extension_new_tab_page(&self, _window_id: &WindowId, _tab_id: &TabId) -> Option<String> {
+        None
+    }
+
+    fn opened_new_tab_home(&self, _tab_id: &TabId, _home: &NewTabChoice) {}
 
     fn settle_new_tab_home(&self, _window_id: &WindowId, _tab_id: &TabId) {}
 
@@ -808,6 +816,10 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
+    fn frozen_picture_for_tab(&self, _window_id: &WindowId, _tab_id: &TabId) -> Option<Arc<Image>> {
+        None
+    }
+
     fn tab_picture(&self, _tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
         None
     }
@@ -1151,6 +1163,14 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
+    fn offers_calendar(&self) -> bool {
+        false
+    }
+
+    fn offers_global_shortcut(&self) -> bool {
+        false
+    }
+
     fn settings_value(
         &self,
         query: &crate::settings::data::SettingsQuery,
@@ -1185,6 +1205,14 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn plugin_rows(&self) -> Vec<PluginRow> {
         Vec::new()
+    }
+
+    fn access_disclosures(&self) -> Vec<crate::plugins::disclosure::AccessDisclosure> {
+        Vec::new()
+    }
+
+    fn set_access_toggle(&self, change: crate::plugins::disclosure::AccessChange) {
+        let _ = change;
     }
 
     fn plugin_folder(&self) -> Option<String> {

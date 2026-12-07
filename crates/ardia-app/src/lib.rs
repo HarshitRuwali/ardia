@@ -65,6 +65,7 @@ pub mod folder_watch;
 pub(crate) mod fs_modes;
 pub mod full_screen_menu_bar;
 pub mod global_hotkey;
+pub mod gpu_access;
 pub mod held_keys;
 pub mod hidden_frames;
 pub mod hidden_pages;
@@ -110,6 +111,8 @@ pub mod menu_test;
 pub mod menu_tracking;
 pub mod mouse_gestures;
 pub mod mouse_shortcuts;
+#[cfg(windows)]
+pub mod mouse_watch;
 #[cfg(unix)]
 pub mod native_messaging;
 pub mod native_ui;
@@ -224,3 +227,4 @@ pub mod window_corner;
 pub mod window_frames;
 pub mod window_occlusion;
 pub mod window_roles;
+pub mod windows_updates;

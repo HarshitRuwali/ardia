@@ -45,6 +45,11 @@ pub enum MockCall {
     WakeIfSleeping(EngineTabId),
     AdoptOffer(EngineWindowId, String),
     RefuseOffer(String),
+    LinkKeys {
+        peek: String,
+        split: String,
+        tabs_open: usize,
+    },
 }
 
 enum LeaveAsker {
@@ -394,6 +399,7 @@ pub struct MockBrowserEngine {
     evaluator: RwLock<Option<Evaluator>>,
     gate: crate::mock_gate::ReplyGate,
     reported_backend: RwLock<EngineBackend>,
+    reports_quit_cancelled: std::sync::atomic::AtomicBool,
 }
 
 impl Default for MockBrowserEngine {
@@ -428,6 +434,7 @@ impl MockBrowserEngine {
             evaluator: RwLock::new(None),
             gate: crate::mock_gate::ReplyGate::default(),
             reported_backend: RwLock::new(EngineBackend::Mock),
+            reports_quit_cancelled: std::sync::atomic::AtomicBool::new(false),
         };
         engine.install_builtin_services();
         engine
@@ -441,6 +448,12 @@ impl MockBrowserEngine {
 
     pub fn reporting(self, backend: EngineBackend) -> Self {
         *self.reported_backend.write() = backend;
+        self
+    }
+
+    pub fn reporting_quit_cancellations(self, reports: bool) -> Self {
+        self.reports_quit_cancelled
+            .store(reports, std::sync::atomic::Ordering::Release);
         self
     }
 
@@ -1123,6 +1136,11 @@ impl BrowserEngine for MockBrowserEngine {
         *self.reported_backend.read()
     }
 
+    fn reports_quit_cancelled(&self) -> bool {
+        self.reports_quit_cancelled
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn events(&self) -> &EventBus {
         &self.bus
     }
@@ -1192,6 +1210,17 @@ impl BrowserEngine for MockBrowserEngine {
             EngineQuery::IsTracing => json!(state.tracing),
             EngineQuery::TestExternalLaunches | EngineQuery::TestChooserEvents => json!([]),
         })
+    }
+
+    fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        let tabs_open = state.tabs.len();
+        state.calls.push(MockCall::LinkKeys {
+            peek: peek.to_owned(),
+            split: split.to_owned(),
+            tabs_open,
+        });
+        Ok(())
     }
 
     fn set_page_script(&self, script: Option<&str>) -> EngineResult<()> {

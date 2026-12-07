@@ -120,6 +120,8 @@ const REVIEWED: &[(&str, &str)] = &[
     ("plugins/process.rs spawn thread", "per-event"),
     ("plugins/process.rs spawn thread", "per-event"),
     ("plugins/service.rs stop_process_if thread", "no-telemetry"),
+    ("plugins/v3/mod.rs install_ui executor", "no-telemetry"),
+    ("plugins/v3/ui.rs install executor", "per-event"),
     (
         "plugins/service/program_links.rs queue_program_job thread",
         "token-captured",
@@ -311,6 +313,8 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("page_window_drag.rs queued", "data"),
     ("plugins/service.rs commits", "token-captured"),
     ("plugins/service.rs outbox", "token-captured"),
+    ("plugins/v3/host/cdp.rs closed_unseen", "data"),
+    ("plugins/v3/journal.rs pending", "data"),
     ("power_up.rs frames", "data"),
     ("program_control.rs queue", "token-captured"),
     ("strip_follow.rs echoes", "data"),
@@ -350,6 +354,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("webkit/page.rs held_decisions", "no-telemetry"),
     ("webkit/page_safety.rs PENDING_EXTERNAL", "no-telemetry"),
     ("webkit/permissions.rs pending", "per-event"),
+    ("webkit/plugin_scripts.rs pending", "data"),
     ("webkit/tabs.rs pending_moves", "token-captured"),
 ];
 
@@ -363,6 +368,7 @@ const REVIEWED_SAMPLES: &[(&str, &str)] = &[
     ("scripting/mac.rs install after-hop", "per-event"),
     ("little_handoff.rs watch_app_links after-hop", "per-event"),
     ("auto_clean_up.rs sweep current", "current-period"),
+    ("gpu_access.rs watch_later current", "current-period"),
     ("live/mod.rs worker current", "current-period"),
     (
         "telemetry.rs share_native_consent current",

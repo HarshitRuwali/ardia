@@ -49,6 +49,16 @@ pub fn attach(coordinator: &Arc<AppCoordinator>) {
     *PREFERENCES.lock() = Some(Preferences { file, values });
 }
 
+pub fn held_update_dropped() {}
+
+pub fn remember_install_failure(_build: u64) {}
+
+pub fn after_launch(_coordinator: &AppCoordinator) {}
+
+pub fn flush_settings(_wait_at_most: Duration) {}
+
+pub fn channel_switched(_channel: super::UpdateChannel) {}
+
 fn coordinator() -> Option<Arc<AppCoordinator>> {
     COORDINATOR.lock().as_ref().and_then(Weak::upgrade)
 }
@@ -439,5 +449,8 @@ impl Sparkle {
     }
     pub fn feed_url(&self) -> Option<String> {
         Some(self.releases.clone())
+    }
+    pub fn install(&self) -> bool {
+        false
     }
 }

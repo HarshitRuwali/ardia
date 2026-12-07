@@ -92,6 +92,7 @@ pub(crate) struct QuitAttempt {
     pub downloads_confirmed: bool,
     pub handed_to_engine: bool,
     pub update_hold_until: Option<std::time::Instant>,
+    pub relaunch: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -270,11 +271,14 @@ pub struct Bridge {
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
+    pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
     pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
+    pub(crate) mounted_viewports: HashMap<WindowId, Vec<TabId>>,
+    pub(crate) chrome_recoverable: HashSet<WindowId>,
     pub(crate) page_presses: HashSet<WindowId>,
     #[cfg(windows)]
     pub(crate) page_inert_wanted: HashSet<WindowId>,
@@ -282,6 +286,8 @@ pub struct Bridge {
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
+    pub(crate) gpu_access: crate::gpu_access::GpuAccess,
+    pub(crate) windows_installer: Option<(u64, crate::windows_updates::Held)>,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
     pub control_wait_cap: Option<std::time::Duration>,
@@ -489,6 +495,8 @@ pub struct AppCoordinator {
     pub(crate) signal: HostSignal,
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
     pub(crate) plugins: Mutex<Option<Arc<crate::plugins::PluginService>>>,
+    pub(crate) plugins_v3: Mutex<Option<Arc<crate::plugins::v3::Manager>>>,
+    pub(crate) plugin_ui: Arc<crate::plugins::v3::ui::ChannelSink>,
     pub(crate) user_scripts: Mutex<Option<Arc<crate::user_scripts::UserScripts>>>,
     #[cfg(any(unix, windows))]
     control_socket: Mutex<ControlSocketSlot>,
@@ -616,6 +624,8 @@ impl AppCoordinator {
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
             plugins: Mutex::new(None),
+            plugins_v3: Mutex::new(None),
+            plugin_ui: Arc::default(),
             user_scripts: Mutex::new(None),
             #[cfg(any(unix, windows))]
             control_socket: Mutex::new(ControlSocketSlot::default()),
@@ -764,6 +774,11 @@ impl AppCoordinator {
         if let Some(plugins) = plugins {
             plugins.stop_all();
         }
+        let programmable = self.plugins_v3.lock().take();
+        if let Some(programmable) = programmable {
+            programmable.shutdown();
+        }
+        self.plugin_ui.disconnect();
         self.stop_control_socket();
     }
 
@@ -1038,8 +1053,22 @@ impl AppCoordinator {
         );
         let config_dir = service.folders().config_dir.clone();
         *self.plugins.lock() = Some(service);
+        self.start_plugins_v3(data_dir, scratch);
         crate::config_problems::start(self);
         crate::config_theme::start(self, config_dir);
+    }
+
+    fn start_plugins_v3(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
+        let manager = crate::plugins::v3::create(self, data_dir, scratch);
+        let previous = self.plugins_v3.lock().replace(Arc::clone(&manager));
+        if let Some(previous) = previous {
+            previous.shutdown();
+        }
+        crate::plugins::v3::start_in_background(&manager);
+    }
+
+    pub fn plugins_v3(&self) -> Option<Arc<crate::plugins::v3::Manager>> {
+        self.plugins_v3.lock().clone()
     }
 
     pub fn start_plugins_async(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
@@ -1048,6 +1077,7 @@ impl AppCoordinator {
         service.begin_async_start();
         let config_dir = service.folders().config_dir.clone();
         *self.plugins.lock() = Some(service.clone());
+        self.start_plugins_v3(data_dir, scratch);
         crate::config_problems::start(self);
         crate::config_theme::start(self, config_dir);
         let bg_service = service.clone();
@@ -1349,8 +1379,8 @@ impl AppCoordinator {
         #[cfg(not(target_os = "macos"))]
         {
             let me = self.weak();
-            crate::app_icon_choice::load(self.config.data_dir.clone(), move || {
-                if let Some(coordinator) = me.upgrade() {
+            crate::app_icon_choice::load(self.config.data_dir.clone(), move |changed| {
+                if changed && let Some(coordinator) = me.upgrade() {
                     coordinator.effect(ShellEffect::ApplyAppIcon);
                     coordinator
                         .signal
@@ -1555,6 +1585,7 @@ impl AppCoordinator {
         {
             return Ok(Outcome::default());
         }
+        let navigated_directly = matches!(action, Action::Navigate { .. });
         let action = match action {
             Action::ReturnToPinnedUrl { tab } => self.return_to_pinned(tab)?,
             other => other,
@@ -1570,8 +1601,11 @@ impl AppCoordinator {
         if self.side.is_owner() && self.warn_before(&action) {
             return Ok(Outcome::default());
         }
-        if let Action::Navigate { tab, .. } = &action {
+        if let Action::Navigate { tab, input } = &action {
             self.note_leaving_new_tab(tab);
+            if navigated_directly {
+                self.note_typed_new_tab_page(tab, input);
+            }
         }
         match &action {
             Action::RemoveHistory { profile, url } => {
@@ -2990,6 +3024,7 @@ impl AppCoordinator {
     }
 
     pub fn request_quit(&self) {
+        self.disarm_held_update("another quit was asked for");
         if let Some(attempt) = self.claim_quit_attempt(false) {
             self.continue_quit(attempt);
         }
@@ -3019,6 +3054,7 @@ impl AppCoordinator {
                     downloads_confirmed: false,
                     handed_to_engine: false,
                     update_hold_until: None,
+                    relaunch: false,
                 });
                 (id, true)
             }
@@ -3027,7 +3063,24 @@ impl AppCoordinator {
         if from_system {
             self.system_quit.lock().bind_app(id);
         }
+        if fresh {
+            self.drop_held_update_if(|held_for, _| held_for != id, "a new quit began");
+        }
         fresh.then_some(id)
+    }
+
+    pub(crate) fn mark_quit_relaunches(&self) {
+        if let Some(attempt) = self.quit_attempt.lock().as_mut()
+            && !attempt.handed_to_engine
+        {
+            attempt.relaunch = true;
+        }
+    }
+
+    pub(crate) fn quit_relaunches(&self) -> bool {
+        self.quit_attempt
+            .lock()
+            .is_some_and(|attempt| attempt.relaunch && attempt.handed_to_engine)
     }
 
     fn take_quit_attempt(&self, ends: impl FnOnce(&QuitAttempt) -> bool) -> Option<QuitAttempt> {
@@ -3041,8 +3094,155 @@ impl AppCoordinator {
         };
         if let Some(ended) = ended {
             self.effect(ShellEffect::DismissQuitQuestion { attempt: ended.id });
+            self.drop_update_held_for(ended.id);
         }
         ended
+    }
+
+    fn drop_update_held_for(&self, attempt: u64) {
+        self.drop_held_update_if(
+            |held_for, _| held_for == attempt,
+            "the quit ended without quitting",
+        );
+    }
+
+    fn drop_held_update_if(
+        &self,
+        drops: impl FnOnce(u64, &crate::windows_updates::Held) -> bool,
+        why: &str,
+    ) -> bool {
+        let dropped = self
+            .bridge
+            .lock()
+            .windows_installer
+            .take_if(|(held_for, held)| drops(*held_for, held));
+        if dropped.is_none() {
+            return false;
+        }
+        log::info!("[updater] {why}, so the held update won't install");
+        crate::updater::held_update_dropped();
+        true
+    }
+
+    pub(crate) fn disarm_held_update(&self, why: &str) -> bool {
+        self.drop_held_update_if(|_, _| true, why)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn drop_held_update_off_channel(&self, channel: ardia_ui::host::UpdateChannel) {
+        self.drop_held_update_if(
+            |_, held| held.channel() != channel,
+            "the update channel changed",
+        );
+    }
+
+    pub(crate) fn take_update_for_committed_quit(
+        &self,
+        channel: ardia_ui::host::UpdateChannel,
+    ) -> Option<crate::windows_updates::Held> {
+        let committed = self
+            .quit_attempt
+            .lock()
+            .as_ref()
+            .filter(|attempt| attempt.handed_to_engine)
+            .map(|attempt| attempt.id);
+        let (held_for, held) = self.bridge.lock().windows_installer.take()?;
+        if committed != Some(held_for) {
+            log::info!(
+                "[updater] Ardia is stopping without the quit the update asked for, so it won't install"
+            );
+            return None;
+        }
+        if held.channel() != channel {
+            log::info!("[updater] the held update is from another channel, so it won't install");
+            return None;
+        }
+        Some(held)
+    }
+
+    pub(crate) fn start_held_update_unless_engine_reports_cancel(&self, attempt: u64) -> bool {
+        let held_for_this_quit = self
+            .bridge
+            .lock()
+            .windows_installer
+            .as_ref()
+            .is_some_and(|(held_for, _)| *held_for == attempt);
+        if !held_for_this_quit
+            || self
+                .engine()
+                .is_some_and(|engine| engine.reports_quit_cancelled())
+        {
+            return false;
+        }
+        let held = self
+            .bridge
+            .lock()
+            .windows_installer
+            .take_if(|(held_for, _)| *held_for == attempt);
+        let Some((_, held)) = held else {
+            return false;
+        };
+        log::info!(
+            "[updater] this engine doesn't report a cancelled quit, so the installer starts now and gives up by itself if Ardia stays open"
+        );
+        crate::windows_updates::start_held(held).ok();
+        true
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn show_update_notice(&self, message: String) -> bool {
+        let state = self.store().snapshot();
+        let Some(window) = crate::approval_notices::notice_window(&state) else {
+            return false;
+        };
+        let now = ardia_state::store::now_ms();
+        self.dispatch_quietly(ardia_state::Action::PushToast {
+            window,
+            toast: ardia_state::windows::Toast {
+                id: ardia_ui::popovers::toast::next_toast_id(),
+                kind: ardia_state::windows::ToastKind::Error,
+                message,
+                action: None,
+                icon: None,
+                created_at: now,
+                expires_at: Some(now + ardia_ui::popovers::toast::TOAST_MS),
+            },
+        });
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commit_quit_for_test(&self) -> u64 {
+        let attempt = self.claim_quit_attempt(false).unwrap_or_default();
+        self.mark_quit_handed(attempt);
+        attempt
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn hold_update_for_quit(
+        &self,
+        held: crate::windows_updates::Held,
+        active_channel: ardia_ui::host::UpdateChannel,
+    ) -> bool {
+        if held.channel() != active_channel {
+            log::info!(
+                "[updater] the channel changed while build {} was checked, so it won't install",
+                held.ready().offer.build
+            );
+            crate::updater::held_update_dropped();
+            return false;
+        }
+        let Some(attempt) = self.claim_quit_attempt(false) else {
+            log::info!(
+                "[updater] another quit is already under way, so build {} stays ready for Update",
+                held.ready().offer.build
+            );
+            crate::updater::held_update_dropped();
+            return false;
+        };
+        self.bridge.lock().windows_installer = Some((attempt, held));
+        self.continue_quit(attempt);
+        true
     }
 
     pub(crate) fn quit_attempt_is_live(&self, id: u64) -> bool {
@@ -3261,6 +3461,7 @@ impl AppCoordinator {
         };
         if !attempt.from_system {
             self.mark_quit_handed(attempt.id);
+            self.start_held_update_unless_engine_reports_cancel(attempt.id);
             let ended = self.system_quit.lock().committed_by_app();
             if ended.app != Some(attempt.id) {
                 self.engine_quit_ended(ended.app);
@@ -4472,6 +4673,14 @@ impl UiHost for AppCoordinator {
         self.offers_webkit()
     }
 
+    fn offers_calendar(&self) -> bool {
+        crate::calendar::has_system_source()
+    }
+
+    fn offers_global_shortcut(&self) -> bool {
+        crate::global_hotkey::WORKS_FROM_OTHER_APPS
+    }
+
     fn webkit_passkey_access(&self) -> ardia_ui::settings::engines::PasskeyAccess {
         self.webkit_passkey_access_now()
     }
@@ -4528,6 +4737,39 @@ impl UiHost for AppCoordinator {
         }
         drop(bridge);
         self.mark_dirty();
+    }
+
+    fn set_mounted_viewports(&self, window: WindowId, mut tabs: Vec<TabId>) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        tabs.retain(|tab| seen.insert(tab.clone()));
+        tabs.truncate(ardia_ui::window::viewports::MAX_VIEWPORTS_PER_WINDOW);
+        let mut bridge = self.bridge.lock();
+        let known = bridge.mounted_viewports.get(&window);
+        if known.map_or(tabs.is_empty(), |known| *known == tabs) {
+            return;
+        }
+        if tabs.is_empty() {
+            bridge.mounted_viewports.remove(&window);
+        } else {
+            bridge.mounted_viewports.insert(window, tabs);
+        }
+        drop(bridge);
+        self.mark_dirty();
+    }
+
+    fn set_chrome_recoverable(&self, window: WindowId, recoverable: bool) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let mut bridge = self.bridge.lock();
+        if recoverable {
+            bridge.chrome_recoverable.insert(window);
+        } else {
+            bridge.chrome_recoverable.remove(&window);
+        }
     }
 
     fn devtools_layout(
@@ -4595,6 +4837,7 @@ impl UiHost for AppCoordinator {
             return true;
         }
         crate::config_problems::toast_command(command)
+            || crate::gpu_access::toast_command(self, command)
             || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
@@ -4986,6 +5229,18 @@ impl UiHost for AppCoordinator {
     fn plugin_folder(&self) -> Option<String> {
         let service = self.plugins.lock().clone()?;
         Some(service.folders().user_root().to_string_lossy().into_owned())
+    }
+
+    fn access_disclosures(&self) -> Vec<ardia_ui::plugins::disclosure::AccessDisclosure> {
+        self.plugins_v3()
+            .map(|manager| manager.disclosures())
+            .unwrap_or_default()
+    }
+
+    fn set_access_toggle(&self, change: ardia_ui::plugins::disclosure::AccessChange) {
+        if let Some(manager) = self.plugins_v3() {
+            manager.set_toggle(&change.plugin, change.toggle, change.on, &change.reviewed);
+        }
     }
 
     fn turn_plugin_off(&self, name: String) {
@@ -5560,6 +5815,14 @@ impl UiHost for AppCoordinator {
         self.frozen_picture_in(window_id)
     }
 
+    fn frozen_picture_for_tab(
+        &self,
+        _window_id: &WindowId,
+        tab_id: &TabId,
+    ) -> Option<Arc<gpui::Image>> {
+        self.frozen_picture_of_tab(tab_id)
+    }
+
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
         self.picture_of(tab_id)
     }
@@ -5843,6 +6106,18 @@ impl UiHost for AppCoordinator {
 
     fn new_tab_home(&self, window_id: &WindowId) -> ardia_state::new_tab_extensions::NewTabChoice {
         self.new_tab_page_choice(window_id)
+    }
+
+    fn extension_new_tab_page(&self, window_id: &WindowId, tab_id: &TabId) -> Option<String> {
+        self.extension_new_tab_page_in(window_id, tab_id)
+    }
+
+    fn opened_new_tab_home(
+        &self,
+        tab_id: &TabId,
+        home: &ardia_state::new_tab_extensions::NewTabChoice,
+    ) {
+        self.note_new_tab_page_opened(tab_id, home);
     }
 
     fn settle_new_tab_home(&self, window_id: &WindowId, tab_id: &TabId) {
@@ -6162,6 +6437,13 @@ mod tests {
     use ardia_state::windows::WindowKind;
 
     fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+        unstarted_app_with(launch, CoordinatorConfig::default())
+    }
+
+    fn unstarted_app_with(
+        launch: &str,
+        config: CoordinatorConfig,
+    ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
         let store = Arc::new(BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(
@@ -6173,8 +6455,43 @@ mod tests {
         ));
         let mock = Arc::new(MockBrowserEngine::started());
         let engine: Arc<dyn BrowserEngine> = mock.clone();
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        let app = AppCoordinator::new(store, engine, config);
         (app, mock)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn boot_applies_app_icon(saved: Option<&str>) -> bool {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("dir");
+        if let Some(icon) = saved {
+            std::fs::write(
+                dir.path().join("app-icon.json"),
+                serde_json::json!({ "icon": icon }).to_string(),
+            )
+            .expect("saved icon");
+        }
+        let (app, _mock) = unstarted_app_with(
+            "app-icon-boot",
+            CoordinatorConfig {
+                data_dir: Some(dir.path().to_path_buf()),
+                ..CoordinatorConfig::default()
+            },
+        );
+        app.start();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        assert!(crate::app_icon_choice::loaded_by(deadline));
+        app.take_effects()
+            .iter()
+            .any(|effect| matches!(effect, ShellEffect::ApplyAppIcon))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn booting_applies_the_app_icon_only_when_a_saved_pick_changes_it() {
+        assert!(!boot_applies_app_icon(None));
+        assert!(!boot_applies_app_icon(Some("default")));
+        assert!(!boot_applies_app_icon(Some("not-an-icon")));
+        assert!(boot_applies_app_icon(Some("plum-flat")));
     }
 
     fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
@@ -6723,6 +7040,55 @@ mod tests {
         assert!(!app.is_shutting_down() && app.plugin_service().is_some());
         app.begin_shutdown();
         assert!(app.plugin_service().is_none());
+    }
+
+    #[test]
+    fn a_relaunch_belongs_to_the_quit_that_asked_for_it() {
+        let (app, _) = plain_app();
+        app.request_quit_to_relaunch();
+        assert!(quits(&app));
+        assert!(app.quit_relaunches(), "a quit nothing held up relaunches");
+
+        let (app, _) = quitting_app();
+        app.request_quit_to_relaunch();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(
+            !app.quit_relaunches(),
+            "nothing relaunches while it still asks"
+        );
+        app.quit_with_downloads_declined(current_attempt(&app));
+        assert!(!app.quit_relaunches());
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(app.is_shutting_down());
+        assert!(
+            !app.quit_relaunches(),
+            "a later ordinary quit doesn't relaunch after the relaunch was declined"
+        );
+
+        let (app, _) = quitting_app();
+        app.request_quit_to_relaunch();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(
+            app.quit_relaunches(),
+            "confirming however late still relaunches"
+        );
+
+        let (app, mock) = plain_app();
+        app.request_quit_to_relaunch();
+        assert!(app.quit_relaunches());
+        mock.emit(EngineEvent::QuitCancelled);
+        app.pump();
+        assert!(!app.is_shutting_down());
+        assert!(
+            !app.quit_relaunches(),
+            "a quit the engine cancelled doesn't relaunch"
+        );
+        app.request_quit_from_user();
+        assert!(quits(&app));
+        assert!(!app.quit_relaunches());
     }
 
     #[test]
