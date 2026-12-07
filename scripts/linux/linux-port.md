@@ -673,7 +673,8 @@ a `.sha256` file beside it (`sha256sum -c <asset>.sha256` checks a download):
   `sudo dnf upgrade` and `sudo zypper update` bring each stable release with the rest of the system, checked; nightlies
   stay on the release page, and a nightly install moves to the next stable through the repository, which sorts after
   it (`0.2.47~nightly.3` before `0.2.47`). Ardia says when a release is out but leaves installing it to dnf or zypper.
-  The repository files are `%config(noreplace)`, so an edit (`enabled=0`) survives upgrades. `sudo dnf remove ardia`
+  The repository files are `%config(noreplace)`, so an edit (`enabled=0`) survives upgrades, and Ardia's update
+  dialog then points to the release page instead of dnf or zypper. `sudo dnf remove ardia`
   or `sudo zypper remove ardia` leaves nothing behind outside your home folder but an imported key, which stays in
   rpm's keyring, and a repository file you edited, which rpm keeps as `ardia.repo.rpmsave`.
 - **Immutable distributions and any distribution with Flatpak: the `.flatpak`.**
@@ -1216,23 +1217,29 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
     - Arch: build the new `ardia-bin` source package with `makepkg -si` (`ardia-bin` isn't on the AUR yet, so no AUR
       helper is named);
     - `.rpm`: `sudo dnf upgrade ardia` or `sudo zypper update ardia` for a stable release when Ardia's repository
-      file is there (`/etc/yum.repos.d/ardia.repo` or `/etc/zypp/repos.d/ardia.repo`, which the `.rpm` installs);
-      the release page for a nightly, which the repository doesn't carry, or when neither file is there;
+      is enabled (`/etc/yum.repos.d/ardia.repo` or `/etc/zypp/repos.d/ardia.repo`, which the `.rpm` installs, has an
+      `[ardia]` section whose `enabled` isn't `0`, `false`, `no` or `off`); the release page for a nightly, which the
+      repository doesn't carry, or when neither file has the repository enabled;
     - the Flatpak bundle: install the new `.flatpak` (the bundle has no remote, so no `flatpak update`);
-    - Flathub: `flatpak update` or the software centre for a stable release, the release page for a nightly;
+    - Flathub: `flatpak update` or the software centre for a stable release once Flathub has published it, which can
+      be a few hours after the GitHub release ([flathub.md](flathub.md)), and the release page for a nightly;
     - any other managed install: its package manager or the release page.
 
     A `.deb`, tarball or AppImage is offered the release page too: the GPUI app doesn't run the engine's self-update
     yet (#7143).
   - Telemetry: `update_checks_asked`, `update_checks_automatic`, `update_check_failures`, `update_checks_found`,
-    `update_offers_managed_<pacman|rpm|flatpak|flathub|package>` (counted when the dialog shows that install's
-    steps), `update_release_page_opens`, `update_notices_dismissed`, plus the Mac's `update_checks_scheduled_*`,
-    `update_button_shown` and `update_button_clicks`. Watch the managed offers against `update_release_page_opens`
-    (an `.rpm` offer that opens no page was most likely updated through dnf or zypper, which `rpm_repo_check` shows),
-    and `update_offers_managed_package` for managed installs with no marker.
+    `update_offers_managed_<pacman|rpm|flatpak|flathub|package>` (counted once the dialog with that install's steps
+    has opened; a dialog that couldn't open, or a background instance, counts nothing), `update_release_page_opens`,
+    `update_notices_dismissed`, plus the Mac's `update_checks_scheduled_*`, `update_button_shown` and
+    `update_button_clicks`. Watch the managed offers against `update_release_page_opens`, and
+    `update_offers_managed_package` for managed installs with no marker. An `.rpm` offer that opens no page doesn't
+    show what the install did next: `rpm_repo_check` counts repository metadata fetches, which a refresh makes without
+    installing anything, so it can't confirm an update or tie one to an offer.
   - Settings it keeps (channel, automatic checks, last check) go in `updater.json` in the data folder.
-  - The dialog is GPUI's fallback prompt (Linux has no native one); its title and message wrap to the dialog's
-    width (`third_party/gpui/gpui/src/window/prompts.rs`) instead of being cut off at one line, which hid the steps.
+  - The dialog is Ardia's alert (`ardia_ui::alert`), a small window of its own in the browser's colours, so a web
+    page never draws over it the way it would over an overlay inside the browser window. GPUI's fallback prompt,
+    which other Linux dialogs still use, now wraps its title and message to the dialog's width
+    (`third_party/gpui/gpui/src/window/prompts.rs`) instead of cutting them off at one line.
 
 The GPUI app checks for updates itself (above) but doesn't call `ArdiaUpdates` yet (#7143), so it never installs an
 update: a `.deb`, tarball or AppImage gets the release page. What follows describes the engine API and the web shell

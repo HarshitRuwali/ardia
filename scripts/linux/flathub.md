@@ -156,8 +156,10 @@ from `flathub`, and `/.flatpak-info` names neither), so the build says which it 
 the manifest with `flathub` in `/app/lib/ardia/package-manager`, where the release bundle's manifest writes `flatpak`
 (`flatpak_manifest(source, manager)`). The GPUI app's update dialog reads that marker (`scripts/linux/linux-port.md` ›
 Updates and kill switches): a Flathub install is told that `flatpak update` or the software centre installs a stable
-release, and the release page for a nightly, which Flathub doesn't carry; the bundle keeps the release page and the new
-`.flatpak`. Nothing else changes in the app, and the dashboard counts the two apart
+release once Flathub has published it, and the release page for a nightly, which Flathub doesn't carry; the bundle keeps
+the release page and the new `.flatpak`. Flathub builds a release after the GitHub release is out (above), so for a
+while after the dialog first offers a stable release, `flatpak update` can still find nothing new; it installs the
+release as soon as Flathub publishes it. Nothing else changes in the app, and the dashboard counts the two apart
 (`update_offers_managed_flathub`, `update_offers_managed_flatpak`).
 
 Someone on the bundle moves to Flathub without losing data, since both use `~/.var/app/dev.ardia.Ardia`:
