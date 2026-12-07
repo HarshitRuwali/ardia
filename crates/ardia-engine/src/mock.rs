@@ -113,6 +113,7 @@ struct MockState {
     refuses_popup_windows: bool,
     refuses_terminate_answers: bool,
     refuses_prompt_answers: bool,
+    refuses_show_hidden: bool,
     refuses_download_answers: bool,
     icons: HashMap<String, Vec<u8>>,
     icon_fetches: Vec<(EngineProfileId, String)>,
@@ -789,6 +790,10 @@ impl MockBrowserEngine {
 
     pub fn refuse_prompt_answers(&self, refuse: bool) {
         self.state.lock().refuses_prompt_answers = refuse;
+    }
+
+    pub fn refuse_show_hidden(&self, refuse: bool) {
+        self.state.lock().refuses_show_hidden = refuse;
     }
 
     pub fn refuse_download_answers(&self, refuse: bool) {
@@ -2021,6 +2026,11 @@ impl BrowserEngine for MockBrowserEngine {
                 TabCommand::ShowHiddenByExtension if !self.supports_show_hidden_by_extension() => {
                     return Err(EngineError::Unsupported(
                         "show a tab hidden by an extension with this host",
+                    ));
+                }
+                TabCommand::ShowHiddenByExtension if state.refuses_show_hidden => {
+                    return Err(EngineError::failed(
+                        "the engine refused to show the hidden tab",
                     ));
                 }
                 TabCommand::ShowHiddenByExtension => {

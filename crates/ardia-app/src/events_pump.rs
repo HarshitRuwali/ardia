@@ -1097,6 +1097,7 @@ impl AppCoordinator {
                 if let Some(tab) = self.state_tab(tab) {
                     if hidden {
                         ardia_telemetry::counts::count("tabs_hidden_by_extension");
+                        self.bridge.lock().unhides_sent.remove(&tab);
                     } else if self.bridge.lock().unhides_sent.remove(&tab) {
                         ardia_telemetry::counts::count("hidden_tabs_shown_by_app");
                     }
@@ -3112,6 +3113,7 @@ impl AppCoordinator {
             if info.discarded {
                 self.mark_slept(&tab);
             }
+            self.bridge.lock().unhides_sent.remove(&tab);
             if self
                 .store
                 .snapshot()
