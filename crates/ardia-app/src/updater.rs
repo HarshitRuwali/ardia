@@ -2269,6 +2269,9 @@ mod platform {
 #[path = "updater_linux.rs"]
 mod platform;
 
+#[cfg(target_os = "linux")]
+pub(crate) use platform::present_notice;
+
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 mod platform {
     pub fn attach(_coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>) {}

@@ -51,7 +51,7 @@ impl PackageManager {
                 "This .rpm added Ardia's repository: update with sudo dnf upgrade ardia, or sudo zypper update ardia on openSUSE."
             }
             PackageManager::Rpm => {
-                "Ardia's repository isn't set up on this system, so dnf and zypper can't update this .rpm: install the new .rpm from its release page."
+                "Ardia's repository isn't set up or is turned off on this system, so dnf and zypper can't update this .rpm: install the new .rpm from its release page."
             }
             PackageManager::Flatpak => {
                 "This Flatpak was installed from a .flatpak file, which flatpak update can't update: install the new .flatpak from its release page."
@@ -60,7 +60,7 @@ impl PackageManager {
                 "Flathub carries stable releases only, so this nightly is on its release page; flatpak update brings the next stable."
             }
             PackageManager::Flathub => {
-                "Flathub updates this Flatpak: run flatpak update, or update Ardia in your software centre."
+                "Flathub updates this Flatpak once it has published this release, which can be a little after the release page: run flatpak update, or update Ardia in your software centre."
             }
             PackageManager::Package => {
                 "Another package manager installed Ardia, so update it there, or download the new version from its release page."
@@ -266,6 +266,55 @@ impl UpdateNotice {
             &[OK]
         }
     }
+
+    pub fn alert(&self) -> ardia_ui::alert::AlertSpec {
+        use ardia_ui::primitives::controls::ButtonKind;
+        let buttons = self.buttons();
+        ardia_ui::alert::AlertSpec {
+            title: self.title.clone().into(),
+            detail: self.message.clone().into(),
+            buttons: buttons
+                .iter()
+                .enumerate()
+                .map(|(index, label)| ardia_ui::alert::AlertButton {
+                    label: (*label).into(),
+                    kind: if index == 0 {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Plain
+                    },
+                })
+                .collect(),
+            default: 0,
+            cancel: buttons.len() - 1,
+        }
+    }
+}
+
+pub fn repository_enabled(text: &str) -> bool {
+    let mut in_ardia = false;
+    let mut found = false;
+    let mut enabled = true;
+    for line in text.lines().map(str::trim) {
+        if let Some(section) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            in_ardia = section.trim() == "ardia";
+            found |= in_ardia;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if in_ardia && key.trim() == "enabled" {
+            enabled = !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            );
+        }
+    }
+    found && enabled
 }
 
 pub fn offer(
@@ -536,6 +585,52 @@ mod tests {
             let flathub = offered.manager == Some(PackageManager::Flathub) && !offered.prerelease;
             assert_eq!(text.contains("run flatpak update"), flathub, "{text:?}");
         }
+    }
+
+    #[test]
+    fn only_an_enabled_ardia_repository_gets_the_repository_steps() {
+        let shipped = include_str!("../../../scripts/linux/rpm/ardia.repo");
+        let zypper = include_str!("../../../scripts/linux/rpm/ardia-zypper.repo");
+        assert!(repository_enabled(shipped));
+        assert!(repository_enabled(zypper));
+        for turned_off in ["enabled=0", "enabled = 0", "enabled=false", "enabled=No"] {
+            let edited = shipped.replace("enabled=1", turned_off);
+            assert!(!repository_enabled(&edited), "{turned_off}");
+        }
+        assert!(repository_enabled(
+            "[ardia]\nbaseurl=https://ardia.dev/rpm/stable/\n"
+        ));
+        assert!(!repository_enabled(
+            "[ardia]\nenabled=1\nenabled=0\n[other]\nenabled=1\n"
+        ));
+        assert!(repository_enabled(
+            "[other]\nenabled=0\n[ardia]\nenabled=1\n"
+        ));
+        assert!(!repository_enabled("[other]\nenabled=1\n"));
+        assert!(!repository_enabled(""));
+    }
+
+    #[test]
+    fn a_notice_becomes_an_alert_with_later_as_its_cancel() {
+        let found = release("0.2.99", false);
+        let offered = offer(
+            &InstallKind::Managed,
+            PackageManager::Rpm,
+            true,
+            "0.2.51",
+            &found,
+            "0.2.99",
+        );
+        let alert = offered.alert();
+        assert_eq!(alert.title.as_ref(), offered.title);
+        assert_eq!(alert.detail.as_ref(), offered.message);
+        let labels: Vec<&str> = alert.buttons.iter().map(|b| b.label.as_ref()).collect();
+        assert_eq!(labels, [OPEN_RELEASE_PAGE, LATER]);
+        assert_eq!((alert.default, alert.cancel), (0, 1));
+        let told = up_to_date("0.2.99", UpdateChannel::Stable, false).alert();
+        let labels: Vec<&str> = told.buttons.iter().map(|b| b.label.as_ref()).collect();
+        assert_eq!(labels, [OK]);
+        assert_eq!((told.default, told.cancel), (0, 0));
     }
 
     #[test]

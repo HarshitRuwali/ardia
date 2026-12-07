@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use super::{
-    PendingUpdate, SwitchEvent, UPDATER, current_channel, display_version, note_later,
-    pending_update, set_pending,
+    PendingUpdate, SwitchEvent, UPDATER, channel_name, current_channel, display_version,
+    note_later, pending_update, set_pending,
 };
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::linux_update_kind::{
@@ -23,6 +23,7 @@ const AUTOMATIC_KEYS: [&str; 2] = ["SUEnableAutomaticChecks", "SUAutomaticallyUp
 const HELPER_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const KIND_DEADLINE: Duration = Duration::from_secs(10);
 const KIND_POLL: Duration = Duration::from_millis(50);
+const MAX_REPOSITORY_FILE_BYTES: u64 = 64 * 1024;
 
 static COORDINATOR: Mutex<Option<Weak<AppCoordinator>>> = Mutex::new(None);
 static PREFERENCES: Mutex<Option<Preferences>> = Mutex::new(None);
@@ -176,10 +177,58 @@ fn show(notice: UpdateNotice) {
     if coordinator.config().background {
         return log::info!("[updater] {}: {}", notice.title, notice.message);
     }
-    if let Some(manager) = notice.manager {
-        ardia_telemetry::counts::count(manager.offer_field());
-    }
     coordinator.effect(ShellEffect::UpdateNotice(notice));
+}
+
+pub fn present_notice(
+    cx: &mut gpui::App,
+    notice: UpdateNotice,
+    open_page: impl Fn(&str) -> Result<(), String> + 'static,
+) -> bool {
+    present_with(notice, open_page, |alert, mut answer| {
+        ardia_ui::alert::open_alert(
+            cx,
+            alert,
+            move |choice, _| {
+                answer(choice);
+                ardia_ui::alert::AfterChoice::Close
+            },
+            |_| {},
+        )
+        .map(|_| ())
+    })
+}
+
+fn present_with(
+    notice: UpdateNotice,
+    open_page: impl Fn(&str) -> Result<(), String> + 'static,
+    open: impl FnOnce(ardia_ui::alert::AlertSpec, Box<dyn FnMut(usize)>) -> anyhow::Result<()>,
+) -> bool {
+    let carried = crate::counted::carried();
+    let release_page = notice.release_page.clone();
+    let answer = Box::new(move |choice: usize| {
+        let _counting = carried.enter();
+        match (choice, release_page.as_deref()) {
+            (0, Some(url)) => match open_page(url) {
+                Ok(()) => ardia_telemetry::counts::count("update_release_page_opens"),
+                Err(problem) => log::warn!("[updater] the release page didn't open: {problem}"),
+            },
+            (1, Some(_)) => ardia_telemetry::counts::count("update_notices_dismissed"),
+            _ => {}
+        }
+    });
+    match open(notice.alert(), answer) {
+        Ok(()) => {
+            if let Some(manager) = notice.manager {
+                ardia_telemetry::counts::count(manager.offer_field());
+            }
+            true
+        }
+        Err(problem) => {
+            log::info!("[updater] couldn't show {:?}: {problem:#}", notice.title);
+            false
+        }
+    }
 }
 
 fn install_dir() -> Option<PathBuf> {
@@ -195,10 +244,19 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-fn absolute_env(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .filter(|value| value.starts_with('/'))
+fn helper_env(read: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let absolute = |name: &str| read(name).filter(|value| value.starts_with('/'));
+    let mut env = vec![("PATH", HELPER_PATH.to_owned()), ("LC_ALL", "C".to_owned())];
+    if let Some(appimage) = absolute("APPIMAGE") {
+        env.push(("APPIMAGE", appimage));
+        if let Some(mount) = absolute("APPDIR") {
+            env.push(("APPDIR", mount));
+        }
+    }
+    if let Some(flatpak) = read("FLATPAK_ID").filter(|id| !id.is_empty()) {
+        env.push(("FLATPAK_ID", flatpak));
+    }
+    env
 }
 
 fn run_kind_helper(helper: &Path) -> InstallKind {
@@ -207,17 +265,10 @@ fn run_kind_helper(helper: &Path) -> InstallKind {
     command
         .arg("kind")
         .env_clear()
-        .env("PATH", HELPER_PATH)
-        .env("LC_ALL", "C")
+        .envs(helper_env(|name| std::env::var(name).ok()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(appimage) = absolute_env("APPIMAGE") {
-        command.env("APPIMAGE", appimage);
-        if let Some(mount) = absolute_env("APPDIR") {
-            command.env("APPDIR", mount);
-        }
-    }
     let Ok(mut child) = command.spawn() else {
         return failed();
     };
@@ -274,9 +325,15 @@ fn package_manager(dir: Option<&Path>) -> PackageManager {
 }
 
 fn rpm_repository() -> bool {
-    RPM_REPOSITORY_FILES
-        .iter()
-        .any(|file| Path::new(file).is_file())
+    RPM_REPOSITORY_FILES.iter().any(|file| {
+        let mut text = String::new();
+        std::fs::File::open(file)
+            .and_then(|file| {
+                file.take(MAX_REPOSITORY_FILE_BYTES)
+                    .read_to_string(&mut text)
+            })
+            .is_ok_and(|_| kind::repository_enabled(&text))
+    })
 }
 
 struct Checked {
@@ -335,6 +392,14 @@ fn finish_check(
     current: String,
 ) {
     CHECKING.store(false, Ordering::SeqCst);
+    if channel != current_channel() {
+        log::info!(
+            "[updater] dropped the {} check's result: the channel changed while it ran",
+            channel_name(channel)
+        );
+        note_later(SwitchEvent::Finished { failed: false });
+        return super::settle_now();
+    }
     let quiet = !asked || quiet_switch_check();
     let shown_current = display_version(&current);
     let Some(checked) = checked else {
@@ -452,5 +517,169 @@ impl Sparkle {
     }
     pub fn install(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use ardia_ui::host::{SwitchPhase, UpdateChannel};
+
+    use super::*;
+
+    fn names(env: &[(&'static str, String)]) -> Vec<&'static str> {
+        env.iter().map(|(name, _)| *name).collect()
+    }
+
+    #[test]
+    fn the_helper_gets_the_flatpak_id_and_appimage_paths_and_nothing_else() {
+        let flatpak = helper_env(|name| match name {
+            "FLATPAK_ID" => Some("dev.ardia.Ardia".to_owned()),
+            "APPIMAGE" => Some("relative.AppImage".to_owned()),
+            "HOME" => Some("/home/someone".to_owned()),
+            _ => None,
+        });
+        assert_eq!(names(&flatpak), ["PATH", "LC_ALL", "FLATPAK_ID"]);
+        assert!(flatpak.contains(&("FLATPAK_ID", "dev.ardia.Ardia".to_owned())));
+        assert!(flatpak.contains(&("PATH", HELPER_PATH.to_owned())));
+        let appimage = helper_env(|name| match name {
+            "APPIMAGE" => Some("/apps/Ardia.AppImage".to_owned()),
+            "APPDIR" => Some("/tmp/.mount_Ardia".to_owned()),
+            "FLATPAK_ID" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(names(&appimage), ["PATH", "LC_ALL", "APPIMAGE", "APPDIR"]);
+        assert_eq!(names(&helper_env(|_| None)), ["PATH", "LC_ALL"]);
+    }
+
+    fn found(version: &str) -> Checked {
+        Checked {
+            kind: InstallKind::Managed,
+            manager: PackageManager::Rpm,
+            rpm_repository: false,
+            outcome: CheckOutcome::Found(kind::Release {
+                version: version.to_owned(),
+                url: format!("{}/tag/v{version}", kind::RELEASES_PAGE),
+                prerelease: version.contains("-nightly."),
+            }),
+        }
+    }
+
+    fn switch_phase() -> Option<SwitchPhase> {
+        UPDATER.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .and_then(|updater| updater.switch.report())
+                .map(|report| report.phase)
+        })
+    }
+
+    #[test]
+    fn a_result_for_a_channel_left_while_it_ran_is_dropped_and_the_switched_check_starts() {
+        let mut updater = super::super::Updater::new(true, false);
+        updater.sparkle = Some(Sparkle {
+            releases: RELEASES_URL.to_owned(),
+        });
+        updater
+            .switch
+            .handle(SwitchEvent::Switched(UpdateChannel::Stable));
+        super::super::CHANNEL.with(|channel| channel.set(UpdateChannel::Stable));
+        set_pending(None);
+        UPDATER.with(|slot| *slot.borrow_mut() = Some(updater));
+        assert_eq!(switch_phase(), Some(SwitchPhase::Waiting));
+
+        finish_check(
+            Some(found("0.2.99-nightly.1")),
+            true,
+            UpdateChannel::Nightly,
+            "0.2.51-nightly.1".to_owned(),
+        );
+        assert_eq!(pending_update(), None, "the Nightly result is dropped");
+        assert_eq!(
+            switch_phase(),
+            Some(SwitchPhase::Checking),
+            "the Stable check waiting on it starts"
+        );
+
+        finish_check(
+            Some(found("0.2.99")),
+            true,
+            UpdateChannel::Stable,
+            "0.2.51-nightly.1".to_owned(),
+        );
+        assert_eq!(
+            pending_update().map(|pending| pending.version),
+            Some("0.2.99".to_owned()),
+            "a result for the current channel is still published"
+        );
+        assert_eq!(switch_phase(), Some(SwitchPhase::Found));
+
+        UPDATER.with(|slot| *slot.borrow_mut() = None);
+        set_pending(None);
+        super::super::NOTED.with(|noted| noted.borrow_mut().clear());
+    }
+
+    fn rpm_offer() -> UpdateNotice {
+        let release = kind::Release {
+            version: "0.2.99".to_owned(),
+            url: format!("{}/tag/v0.2.99", kind::RELEASES_PAGE),
+            prerelease: false,
+        };
+        kind::offer(
+            &InstallKind::Managed,
+            PackageManager::Rpm,
+            true,
+            "0.2.51",
+            &release,
+            "0.2.99",
+        )
+    }
+
+    #[test]
+    fn a_managed_offer_is_counted_only_when_its_alert_opens() {
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let consent = ardia_telemetry::consent_now();
+        let opened: Rc<RefCell<Vec<String>>> = Rc::default();
+        let mut answers: Vec<Box<dyn FnMut(usize)>> = Vec::new();
+        ardia_telemetry::counts::counting_under(consent.clone(), || {
+            assert!(!present_with(
+                rpm_offer(),
+                |_| Ok(()),
+                |_, _| Err(anyhow::anyhow!("no display"))
+            ));
+            for _ in 0..2 {
+                let opened = opened.clone();
+                assert!(present_with(
+                    rpm_offer(),
+                    move |url| {
+                        opened.borrow_mut().push(url.to_owned());
+                        Ok(())
+                    },
+                    |alert, answer| {
+                        assert_eq!(alert.buttons.len(), 2);
+                        answers.push(answer);
+                        Ok(())
+                    },
+                ));
+            }
+        });
+        answers[0](0);
+        answers[1](1);
+        assert_eq!(
+            *opened.borrow(),
+            [format!("{}/tag/v0.2.99", kind::RELEASES_PAGE)]
+        );
+        let counts = ardia_telemetry::counts::take(consent.as_ref());
+        let field = |name: &str| {
+            counts
+                .get(name)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        assert_eq!(field("update_offers_managed_rpm"), 2, "{counts:?}");
+        assert_eq!(field("update_release_page_opens"), 1, "{counts:?}");
+        assert_eq!(field("update_notices_dismissed"), 1, "{counts:?}");
     }
 }
