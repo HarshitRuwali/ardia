@@ -3,10 +3,25 @@ use std::cmp::Ordering;
 use ardia_ui::host::UpdateChannel;
 
 pub const MARKER_NAME: &str = "package-manager";
-pub const RPM_REPOSITORY_FILES: [&str; 2] = [
-    "/etc/yum.repos.d/ardia.repo",
-    "/etc/zypp/repos.d/ardia.repo",
-];
+pub const DNF_REPOSITORY_FILE: &str = "/etc/yum.repos.d/ardia.repo";
+pub const ZYPPER_REPOSITORY_FILE: &str = "/etc/zypp/repos.d/ardia.repo";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RpmRepositories {
+    pub dnf: bool,
+    pub zypper: bool,
+}
+
+impl RpmRepositories {
+    pub const NONE: RpmRepositories = RpmRepositories {
+        dnf: false,
+        zypper: false,
+    };
+    pub const BOTH: RpmRepositories = RpmRepositories {
+        dnf: true,
+        zypper: true,
+    };
+}
 pub const HELPER_NAME: &str = "ardia-update";
 pub const MAX_MARKER_BYTES: usize = 64;
 pub const MAX_KIND_LINE: usize = 64;
@@ -39,7 +54,7 @@ impl PackageManager {
         }
     }
 
-    fn steps(self, release: &Release, rpm_repository: bool) -> &'static str {
+    fn steps(self, release: &Release, repositories: RpmRepositories) -> &'static str {
         match self {
             PackageManager::Pacman => {
                 "This Arch package was built from its source package, and ardia-bin isn't on the AUR yet: download the new ardia-bin source package from its release page and build it with makepkg -si."
@@ -47,8 +62,14 @@ impl PackageManager {
             PackageManager::Rpm if release.prerelease => {
                 "Ardia's rpm repository carries stable releases only: install this nightly's .rpm from its release page."
             }
-            PackageManager::Rpm if rpm_repository => {
+            PackageManager::Rpm if repositories == RpmRepositories::BOTH => {
                 "This .rpm added Ardia's repository: update with sudo dnf upgrade ardia, or sudo zypper update ardia on openSUSE."
+            }
+            PackageManager::Rpm if repositories.dnf => {
+                "This .rpm added Ardia's repository: update with sudo dnf upgrade ardia."
+            }
+            PackageManager::Rpm if repositories.zypper => {
+                "This .rpm added Ardia's repository: update with sudo zypper update ardia."
             }
             PackageManager::Rpm => {
                 "Ardia's repository isn't set up or is turned off on this system, so dnf and zypper can't update this .rpm: install the new .rpm from its release page."
@@ -320,14 +341,14 @@ pub fn repository_enabled(text: &str) -> bool {
 pub fn offer(
     kind: &InstallKind,
     manager: PackageManager,
-    rpm_repository: bool,
+    repositories: RpmRepositories,
     shown_current: &str,
     release: &Release,
     shown_version: &str,
 ) -> UpdateNotice {
     let managed = *kind == InstallKind::Managed;
     let steps = if managed {
-        manager.steps(release, rpm_repository)
+        manager.steps(release, repositories)
     } else {
         "This copy of Ardia can't install updates by itself yet: download the new package from its release page."
     };
@@ -404,7 +425,7 @@ mod tests {
     struct Offered {
         notice: UpdateNotice,
         manager: Option<PackageManager>,
-        rpm_repository: bool,
+        repositories: RpmRepositories,
         prerelease: bool,
     }
 
@@ -420,13 +441,15 @@ mod tests {
         for found in [release("0.2.99", false), release("0.2.99-nightly.1", true)] {
             for kind in &kinds {
                 for manager in MANAGERS {
-                    for rpm_repository in [false, true] {
-                        let notice =
-                            offer(kind, manager, rpm_repository, "0.2.51", &found, "0.2.99");
+                    for (dnf, zypper) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        let repositories = RpmRepositories { dnf, zypper };
+                        let notice = offer(kind, manager, repositories, "0.2.51", &found, "0.2.99");
                         offers.push(Offered {
                             manager: notice.manager,
                             notice,
-                            rpm_repository,
+                            repositories,
                             prerelease: found.prerelease,
                         });
                     }
@@ -442,7 +465,7 @@ mod tests {
             offers.push(Offered {
                 notice,
                 manager: None,
-                rpm_repository: false,
+                repositories: RpmRepositories::NONE,
                 prerelease: false,
             });
         }
@@ -508,11 +531,15 @@ mod tests {
     fn each_manager_gets_its_own_steps_and_release_page() {
         let stable = release("0.2.99", false);
         let nightly = release("0.2.99-nightly.1", true);
-        let steps = |manager, rpm_repository, found: &Release| {
+        let steps = |manager, repositories: bool, found: &Release| {
             offer(
                 &InstallKind::Managed,
                 manager,
-                rpm_repository,
+                if repositories {
+                    RpmRepositories::BOTH
+                } else {
+                    RpmRepositories::NONE
+                },
                 "0.2.51",
                 found,
                 "0.2.99",
@@ -531,6 +558,29 @@ mod tests {
                 .contains("repository isn't set up")
         );
         assert!(!rpm_without_repository.message.contains("sudo dnf"));
+        let only = |repositories| {
+            offer(
+                &InstallKind::Managed,
+                PackageManager::Rpm,
+                repositories,
+                "0.2.51",
+                &stable,
+                "0.2.99",
+            )
+            .message
+        };
+        let dnf_only = only(RpmRepositories {
+            dnf: true,
+            zypper: false,
+        });
+        assert!(dnf_only.contains("sudo dnf upgrade ardia"));
+        assert!(!dnf_only.contains("zypper"));
+        let zypper_only = only(RpmRepositories {
+            dnf: false,
+            zypper: true,
+        });
+        assert!(zypper_only.contains("sudo zypper update ardia"));
+        assert!(!zypper_only.contains("dnf"));
         let rpm_nightly = steps(PackageManager::Rpm, true, &nightly);
         assert!(rpm_nightly.message.contains("stable releases only"));
         assert!(!rpm_nightly.message.contains("sudo dnf"));
@@ -561,7 +611,7 @@ mod tests {
         let deb = offer(
             &InstallKind::Deb,
             PackageManager::Rpm,
-            true,
+            RpmRepositories::BOTH,
             "0.2.51",
             &stable,
             "0.2.99",
@@ -577,11 +627,11 @@ mod tests {
             for never in ["yay", "paru", "-Syu", "makepkg -s ", "flatpak update dev"] {
                 assert!(!text.contains(never), "{never:?} in {text:?}");
             }
-            let repository = offered.manager == Some(PackageManager::Rpm)
-                && offered.rpm_repository
-                && !offered.prerelease;
-            assert_eq!(text.contains("sudo dnf"), repository, "{text:?}");
-            assert_eq!(text.contains("sudo zypper"), repository, "{text:?}");
+            let rpm_stable = offered.manager == Some(PackageManager::Rpm) && !offered.prerelease;
+            let dnf = rpm_stable && offered.repositories.dnf;
+            let zypper = rpm_stable && offered.repositories.zypper;
+            assert_eq!(text.contains("sudo dnf"), dnf, "{text:?}");
+            assert_eq!(text.contains("sudo zypper"), zypper, "{text:?}");
             let flathub = offered.manager == Some(PackageManager::Flathub) && !offered.prerelease;
             assert_eq!(text.contains("run flatpak update"), flathub, "{text:?}");
         }
@@ -616,7 +666,7 @@ mod tests {
         let offered = offer(
             &InstallKind::Managed,
             PackageManager::Rpm,
-            true,
+            RpmRepositories::BOTH,
             "0.2.51",
             &found,
             "0.2.99",

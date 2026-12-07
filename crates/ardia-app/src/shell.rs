@@ -345,7 +345,9 @@ impl Shell {
                 self.open_utility(UtilityWindowKind::Settings, cx);
             }
             #[cfg(target_os = "linux")]
-            ShellEffect::UpdateNotice(notice) => self.show_update_notice(notice, cx),
+            ShellEffect::UpdateNotice(notice, carried) => {
+                self.show_update_notice(notice, carried, cx)
+            }
             ShellEffect::Confirm(request) => {
                 let coordinator = self.coordinator.clone();
                 let shown = request
@@ -739,7 +741,12 @@ impl Shell {
     }
 
     #[cfg(target_os = "linux")]
-    fn show_update_notice(&mut self, notice: crate::linux_update_kind::UpdateNotice, cx: &mut App) {
+    fn show_update_notice(
+        &mut self,
+        notice: crate::linux_update_kind::UpdateNotice,
+        carried: crate::counted::Carried,
+        cx: &mut App,
+    ) {
         let state = self.coordinator.store().snapshot();
         let shown_in = self
             .coordinator
@@ -748,7 +755,7 @@ impl Shell {
             .unwrap_or_default();
         let palette = move |appearance| ardia_ui::look::Look::new(&state, &shown_in, appearance).p;
         let coordinator = Arc::downgrade(&self.coordinator);
-        crate::updater::present_notice(cx, notice, palette, move |url| {
+        crate::updater::present_notice(cx, notice, carried, palette, move |url| {
             coordinator
                 .upgrade()
                 .ok_or_else(|| "Ardia is quitting".to_owned())?

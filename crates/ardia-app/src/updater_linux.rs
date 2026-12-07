@@ -14,7 +14,7 @@ use super::{
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::linux_update_kind::{
     self as kind, CheckOutcome, HELPER_NAME, InstallKind, MARKER_NAME, MAX_MARKER_BYTES,
-    MAX_RELEASES_BYTES, PackageManager, RELEASES_URL, RPM_REPOSITORY_FILES, UpdateNotice,
+    MAX_RELEASES_BYTES, PackageManager, RELEASES_URL, RpmRepositories, UpdateNotice,
 };
 
 const PREFERENCES_FILE: &str = "updater.json";
@@ -58,7 +58,11 @@ pub fn after_launch(_coordinator: &AppCoordinator) {}
 
 pub fn flush_settings(_wait_at_most: Duration) {}
 
-pub fn channel_switched(_channel: super::UpdateChannel) {}
+pub fn channel_switched(_channel: super::UpdateChannel) {
+    if pending_update().is_some() {
+        set_pending(None);
+    }
+}
 
 fn coordinator() -> Option<Arc<AppCoordinator>> {
     COORDINATOR.lock().as_ref().and_then(Weak::upgrade)
@@ -177,16 +181,17 @@ fn show(notice: UpdateNotice) {
     if coordinator.config().background {
         return log::info!("[updater] {}: {}", notice.title, notice.message);
     }
-    coordinator.effect(ShellEffect::UpdateNotice(notice));
+    coordinator.effect(ShellEffect::UpdateNotice(notice, crate::counted::carried()));
 }
 
 pub fn present_notice(
     cx: &mut gpui::App,
     notice: UpdateNotice,
+    carried: crate::counted::Carried,
     palette: impl FnOnce(gpui::WindowAppearance) -> ardia_ui::look::Palette + 'static,
     open_page: impl Fn(&str) -> Result<(), String> + 'static,
 ) -> bool {
-    present_with(notice, open_page, |alert, mut answer| {
+    present_with(notice, carried, open_page, |alert, mut answer| {
         ardia_ui::alert::open_alert_with(
             cx,
             alert,
@@ -203,13 +208,14 @@ pub fn present_notice(
 
 fn present_with(
     notice: UpdateNotice,
+    carried: crate::counted::Carried,
     open_page: impl Fn(&str) -> Result<(), String> + 'static,
     open: impl FnOnce(ardia_ui::alert::AlertSpec, Box<dyn FnMut(usize)>) -> anyhow::Result<()>,
 ) -> bool {
-    let carried = crate::counted::carried();
     let release_page = notice.release_page.clone();
+    let answering = carried.clone();
     let answer = Box::new(move |choice: usize| {
-        let _counting = carried.enter();
+        let _counting = answering.enter();
         match (choice, release_page.as_deref()) {
             (0, Some(url)) => match open_page(url) {
                 Ok(()) => ardia_telemetry::counts::count("update_release_page_opens"),
@@ -222,6 +228,7 @@ fn present_with(
     match open(notice.alert(), answer) {
         Ok(()) => {
             if let Some(manager) = notice.manager {
+                let _counting = carried.enter();
                 ardia_telemetry::counts::count(manager.offer_field());
             }
             true
@@ -326,22 +333,27 @@ fn package_manager(dir: Option<&Path>) -> PackageManager {
     kind::read_marker(read.map(|_| bytes.as_slice()))
 }
 
-fn rpm_repository() -> bool {
-    RPM_REPOSITORY_FILES.iter().any(|file| {
-        let mut text = String::new();
-        std::fs::File::open(file)
-            .and_then(|file| {
-                file.take(MAX_REPOSITORY_FILE_BYTES)
-                    .read_to_string(&mut text)
-            })
-            .is_ok_and(|_| kind::repository_enabled(&text))
-    })
+fn rpm_repositories() -> RpmRepositories {
+    RpmRepositories {
+        dnf: repository_enabled_in(kind::DNF_REPOSITORY_FILE),
+        zypper: repository_enabled_in(kind::ZYPPER_REPOSITORY_FILE),
+    }
+}
+
+fn repository_enabled_in(file: &str) -> bool {
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .and_then(|file| {
+            file.take(MAX_REPOSITORY_FILE_BYTES)
+                .read_to_string(&mut text)
+        })
+        .is_ok_and(|_| kind::repository_enabled(&text))
 }
 
 struct Checked {
     kind: InstallKind,
     manager: PackageManager,
-    rpm_repository: bool,
+    rpm_repositories: RpmRepositories,
     outcome: CheckOutcome,
 }
 
@@ -372,7 +384,11 @@ fn run_check(url: &str, current: &str, channel: super::UpdateChannel) -> Option<
     };
     Some(Checked {
         kind,
-        rpm_repository: manager == PackageManager::Rpm && rpm_repository(),
+        rpm_repositories: if manager == PackageManager::Rpm {
+            rpm_repositories()
+        } else {
+            RpmRepositories::NONE
+        },
         manager,
         outcome: kind::outcome(current, &releases, channel),
     })
@@ -426,7 +442,7 @@ fn finish_check(
                 show(kind::offer(
                     &checked.kind,
                     checked.manager,
-                    checked.rpm_repository,
+                    checked.rpm_repositories,
                     &shown_current,
                     release,
                     &shown,
@@ -560,7 +576,7 @@ mod tests {
         Checked {
             kind: InstallKind::Managed,
             manager: PackageManager::Rpm,
-            rpm_repository: false,
+            rpm_repositories: RpmRepositories::NONE,
             outcome: CheckOutcome::Found(kind::Release {
                 version: version.to_owned(),
                 url: format!("{}/tag/v{version}", kind::RELEASES_PAGE),
@@ -632,7 +648,7 @@ mod tests {
         kind::offer(
             &InstallKind::Managed,
             PackageManager::Rpm,
-            true,
+            RpmRepositories::BOTH,
             "0.2.51",
             &release,
             "0.2.99",
@@ -640,14 +656,27 @@ mod tests {
     }
 
     #[test]
-    fn a_managed_offer_is_counted_only_when_its_alert_opens() {
+    fn switching_channel_takes_down_the_left_channel_offer() {
+        set_pending(Some(PendingUpdate {
+            version: "0.2.99 Nightly 1".to_owned(),
+            downloaded: false,
+        }));
+        channel_switched(UpdateChannel::Stable);
+        assert_eq!(pending_update(), None);
+    }
+
+    #[test]
+    fn a_managed_offer_is_counted_only_when_its_alert_opens_under_the_check_consent() {
         let _started = crate::telemetry::test_client::start_isolated(true);
         let consent = ardia_telemetry::consent_now();
         let opened: Rc<RefCell<Vec<String>>> = Rc::default();
         let mut answers: Vec<Box<dyn FnMut(usize)>> = Vec::new();
-        ardia_telemetry::counts::counting_under(consent.clone(), || {
+        let carried =
+            ardia_telemetry::counts::counting_under(consent.clone(), crate::counted::carried);
+        ardia_telemetry::counts::counting_under(None, || {
             assert!(!present_with(
                 rpm_offer(),
+                carried.clone(),
                 |_| Ok(()),
                 |_, _| Err(anyhow::anyhow!("no display"))
             ));
@@ -655,6 +684,7 @@ mod tests {
                 let opened = opened.clone();
                 assert!(present_with(
                     rpm_offer(),
+                    carried.clone(),
                     move |url| {
                         opened.borrow_mut().push(url.to_owned());
                         Ok(())

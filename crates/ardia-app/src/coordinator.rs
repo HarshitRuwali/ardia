@@ -144,7 +144,10 @@ pub enum ShellEffect {
     },
     OpenPluginSettings(String),
     #[cfg(target_os = "linux")]
-    UpdateNotice(crate::linux_update_kind::UpdateNotice),
+    UpdateNotice(
+        crate::linux_update_kind::UpdateNotice,
+        crate::counted::Carried,
+    ),
     ConfirmCloseWithDownloads {
         window: Option<WindowId>,
         request: u64,

@@ -1202,7 +1202,9 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
 - **GPUI app (#4078).** The GPUI app's updater (`crates/ardia-app/src/updater.rs`) runs on Linux with its own
   platform layer (`updater_linux.rs`) in place of Sparkle, so the Mac's schedule (`update_cadence.rs`), the Update
   button, Check Now, the channel switch and the Settings status lines all apply. It is set up in a release build
-  (`ARDIA_RELEASE_VERSION`) and, in an isolated instance, with the test feed below.
+  (`ARDIA_RELEASE_VERSION`) and, in an isolated instance (`--data-dir <folder>` or `ARDIA_DATA_DIR`; the GPUI app
+  passes `--user-data-dir` on to the engine and keeps its own data folder), with
+  `ARDIA_UPDATE_FEED=http://127.0.0.1:<port>/`, which serves the release list from `<feed>releases.json`.
   - A check reads GitHub's release list from the app (`linux_update_kind.rs`, with the rules the retired web shell's
     `updateReleases.ts` used: published, a Linux package, a github.com release page, newest for the channel). A newer
     one lights the Update button; Check Now, or the Update button, shows the update dialog.
@@ -1216,10 +1218,10 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
   - Every offer has Open Release Page and Later, and names a command only where its channel exists:
     - Arch: build the new `ardia-bin` source package with `makepkg -si` (`ardia-bin` isn't on the AUR yet, so no AUR
       helper is named);
-    - `.rpm`: `sudo dnf upgrade ardia` or `sudo zypper update ardia` for a stable release when Ardia's repository
-      is enabled (`/etc/yum.repos.d/ardia.repo` or `/etc/zypp/repos.d/ardia.repo`, which the `.rpm` installs, has an
-      `[ardia]` section whose `enabled` isn't `0`, `false`, `no` or `off`); the release page for a nightly, which the
-      repository doesn't carry, or when neither file has the repository enabled;
+    - `.rpm`: for a stable release, `sudo dnf upgrade ardia` when `/etc/yum.repos.d/ardia.repo` has the repository
+      enabled and `sudo zypper update ardia` when `/etc/zypp/repos.d/ardia.repo` does (the `.rpm` installs both; enabled
+      means an `[ardia]` section whose `enabled` isn't `0`, `false`, `no` or `off`), each named only for its own file;
+      the release page for a nightly, which the repository doesn't carry, or when neither file has it enabled;
     - the Flatpak bundle: install the new `.flatpak` (the bundle has no remote, so no `flatpak update`);
     - Flathub: `flatpak update` or the software centre for a stable release once Flathub has published it, which can
       be a few hours after the GitHub release ([flathub.md](flathub.md)), and the release page for a nightly;
