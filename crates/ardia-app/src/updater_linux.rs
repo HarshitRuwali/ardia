@@ -183,12 +183,14 @@ fn show(notice: UpdateNotice) {
 pub fn present_notice(
     cx: &mut gpui::App,
     notice: UpdateNotice,
+    palette: impl FnOnce(gpui::WindowAppearance) -> ardia_ui::look::Palette + 'static,
     open_page: impl Fn(&str) -> Result<(), String> + 'static,
 ) -> bool {
     present_with(notice, open_page, |alert, mut answer| {
-        ardia_ui::alert::open_alert(
+        ardia_ui::alert::open_alert_with(
             cx,
             alert,
+            palette,
             move |choice, _| {
                 answer(choice);
                 ardia_ui::alert::AfterChoice::Close

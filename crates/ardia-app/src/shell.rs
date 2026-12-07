@@ -740,8 +740,15 @@ impl Shell {
 
     #[cfg(target_os = "linux")]
     fn show_update_notice(&mut self, notice: crate::linux_update_kind::UpdateNotice, cx: &mut App) {
+        let state = self.coordinator.store().snapshot();
+        let shown_in = self
+            .coordinator
+            .focused_window()
+            .map(|window| window.as_str().to_owned())
+            .unwrap_or_default();
+        let palette = move |appearance| ardia_ui::look::Look::new(&state, &shown_in, appearance).p;
         let coordinator = Arc::downgrade(&self.coordinator);
-        crate::updater::present_notice(cx, notice, move |url| {
+        crate::updater::present_notice(cx, notice, palette, move |url| {
             coordinator
                 .upgrade()
                 .ok_or_else(|| "Ardia is quitting".to_owned())?
