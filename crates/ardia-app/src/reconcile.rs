@@ -3264,7 +3264,8 @@ mod little_frame_tests {
     #[test]
     fn a_backend_that_cannot_show_hidden_tabs_is_never_asked_to() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let (app, engine) = coordinator_with_backend(EngineBackend::Windows);
+        let (app, engine) = coordinator_with_backend(EngineBackend::Linux);
+        engine.lack_show_hidden(true);
         assert!(!ardia_ui::UiHost::shows_hidden_tabs(&*app));
         let window = app.store().snapshot().window_order[0].clone();
         let tab = app

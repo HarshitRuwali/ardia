@@ -2513,9 +2513,11 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn supports_show_hidden_by_extension(&self) -> bool {
-        self.transport.backend() == EngineBackend::Linux
-            && self.transport.has_host_calls()
-            && self.transport.speaks_v2()
+        match self.transport.backend() {
+            EngineBackend::Linux => self.transport.has_host_calls() && self.transport.speaks_v2(),
+            EngineBackend::Windows => self.transport.has_host_calls(),
+            _ => false,
+        }
     }
 
     fn events(&self) -> &EventBus {
@@ -3236,6 +3238,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             TabCommand::ShowHiddenByExtension if !self.supports_show_hidden_by_extension() => Err(
                 EngineError::Unsupported("show a tab hidden by an extension with this host"),
             ),
+            TabCommand::ShowHiddenByExtension if self.backend() == EngineBackend::Windows => {
+                let (args, native) = self.tab_call(tab, "showHiddenByExtension", json!({}))?;
+                self.sync("tab.call", args, native).map(|_| ())
+            }
             other => match tab_method(&other) {
                 Some((method, args)) => {
                     let (args, native) = self.tab_call(tab, method, args)?;
@@ -3925,16 +3931,15 @@ mod tests {
                 EngineEvent::HiddenByExtensionChanged { tab, hidden: false },
             ]
         );
-        let calls = host.calls.lock().len();
-        assert!(!engine.supports_show_hidden_by_extension());
-        assert!(matches!(
-            engine.tab_command(tab, TabCommand::ShowHiddenByExtension),
-            Err(EngineError::Unsupported(_))
-        ));
+        assert!(engine.supports_show_hidden_by_extension());
+        engine
+            .tab_command(tab, TabCommand::ShowHiddenByExtension)
+            .unwrap();
+        let (verb, args, _) = host.calls.lock().last().cloned().expect("a host call");
+        assert_eq!(verb, "tab.call");
         assert_eq!(
-            host.calls.lock().len(),
-            calls,
-            "a Windows host is never asked to show a hidden tab"
+            args,
+            json!({ "method": "showHiddenByExtension", "key": key })
         );
     }
 

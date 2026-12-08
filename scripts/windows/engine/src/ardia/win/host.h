@@ -9,6 +9,7 @@
 #include <string>
 
 #include "ardia/win/api.h"
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
@@ -172,6 +173,7 @@ class Host : public TabStripModelObserver,
   std::map<int, Offer> offers_;
   std::set<Browser*> foreign_;
   std::map<std::string, raw_ptr<content::WebContents>> tabs_;
+  base::CallbackListSubscription tab_hidden_subscription_;
   std::map<Profile*, std::string> profile_names_;
   std::set<HWND> parents_;
   std::map<HWND, std::string> keyboard_wanted_;

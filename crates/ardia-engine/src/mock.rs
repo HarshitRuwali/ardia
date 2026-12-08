@@ -124,6 +124,7 @@ struct MockState {
     refuses_terminate_answers: bool,
     refuses_prompt_answers: bool,
     refuses_show_hidden: bool,
+    lacks_show_hidden: bool,
     refuses_download_answers: bool,
     icons: HashMap<String, Vec<u8>>,
     icon_fetches: Vec<(EngineProfileId, String)>,
@@ -837,6 +838,10 @@ impl MockBrowserEngine {
         self.state.lock().refuses_show_hidden = refuse;
     }
 
+    pub fn lack_show_hidden(&self, lacks: bool) {
+        self.state.lock().lacks_show_hidden = lacks;
+    }
+
     pub fn refuse_download_answers(&self, refuse: bool) {
         self.state.lock().refuses_download_answers = refuse;
     }
@@ -1158,7 +1163,7 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn supports_show_hidden_by_extension(&self) -> bool {
-        self.backend() != EngineBackend::Windows
+        !self.state.lock().lacks_show_hidden
     }
 
     fn events(&self) -> &EventBus {
@@ -2088,7 +2093,7 @@ impl BrowserEngine for MockBrowserEngine {
                     }
                 }
                 TabCommand::NoteShown { shown } => state.tab(tab)?.shown = *shown,
-                TabCommand::ShowHiddenByExtension if !self.supports_show_hidden_by_extension() => {
+                TabCommand::ShowHiddenByExtension if state.lacks_show_hidden => {
                     return Err(EngineError::Unsupported(
                         "show a tab hidden by an extension with this host",
                     ));
@@ -2745,8 +2750,9 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_mock_refuses_to_show_a_hidden_tab() {
+    fn a_mock_that_cannot_show_hidden_tabs_refuses_to() {
         let engine = MockBrowserEngine::started().reporting(EngineBackend::Windows);
+        engine.lack_show_hidden(true);
         let window = engine
             .create_window(Rect::new(0.0, 0.0, 1200.0, 800.0))
             .unwrap();
@@ -2762,20 +2768,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_windows_mock_cannot_show_a_hidden_tab() {
-        for (backend, supported) in [
-            (EngineBackend::Mock, true),
-            (EngineBackend::Mac, true),
-            (EngineBackend::Linux, true),
-            (EngineBackend::Windows, false),
+    fn a_mock_shows_hidden_tabs_on_every_backend_until_told_it_cannot() {
+        for backend in [
+            EngineBackend::Mock,
+            EngineBackend::Mac,
+            EngineBackend::Linux,
+            EngineBackend::Windows,
         ] {
-            assert_eq!(
-                MockBrowserEngine::new()
-                    .reporting(backend)
-                    .supports_show_hidden_by_extension(),
-                supported,
-                "{backend:?}"
-            );
+            let engine = MockBrowserEngine::new().reporting(backend);
+            assert!(engine.supports_show_hidden_by_extension(), "{backend:?}");
+            engine.lack_show_hidden(true);
+            assert!(!engine.supports_show_hidden_by_extension(), "{backend:?}");
         }
     }
 

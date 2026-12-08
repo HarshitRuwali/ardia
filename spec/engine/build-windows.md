@@ -246,8 +246,8 @@ remade Windows patch, a line newly naming `win` that moves the ones after it) is
 `series_win.py rewind` reverses the recorded copies back to that entry, and apply goes on from there. A ledger from
 before the copies (names only) is kept when it is a prefix of the plan the tree still carries, and otherwise needs
 the files the series touches restored from a fresh `03-helium.py` run. `03-helium.py` doesn't touch the ledger, so
-remove `.series-win-applied` and `.series-win-applied.d` beside `src` too before applying again. `series_win_test.py` covers it. Today Windows applies 109 shared lines (81 for every platform, 24 `linux,win`, 4
-`mac,win`) and the 20 Windows-only patches of `series-win` ([Windows-only patches](#windows-only-patches)): 129, the
+remove `.series-win-applied` and `.series-win-applied.d` beside `src` too before applying again. `series_win_test.py` covers it. Today Windows applies 110 shared lines (82 for every platform, 24 `linux,win`, 4
+`mac,win`) and the 20 Windows-only patches of `series-win` ([Windows-only patches](#windows-only-patches)): 130, the
 list `accepted-patches.txt` keeps.
 A shared `chromium` line names the platforms it is for when it isn't for all of them: `mac`, `linux` and `win` joined by
 commas (`linux,win`, `mac,win`, `mac,linux`). Windows applies a line for every platform or one naming `win`; a line
@@ -426,7 +426,7 @@ a Windows build needs.
 | `chromium-apple-passwords-host-skipped.patch` | left out (`mac`) | Mac only | Gates Apple Passwords on an Apple entitlement in the POSIX launcher. Windows builds a separate launcher |
 | `chromium-extension-renderer-relaunch.patch` | left out (`mac`) | OS-neutral | Its only change is an `#elif BUILDFLAG(IS_MAC)` branch in `RendererStartupHelper::OnRenderProcessLaunched`, so on Windows it would do nothing but move the engine key; Windows keeps Chromium's CHECK there |
 | `chromium-extension-tab-move-closing-window.patch` | applies | OS-neutral | Shared; nothing more |
-| `chromium-extension-tabs-hide.patch` | left out (`mac,linux`) | OS-neutral | Off until the Windows host sends `hiddenByExtension` |
+| `chromium-extension-tabs-hide.patch` | applies | OS-neutral | Shared; `//ardia/win` reports a tab on screen from `NoteTabShownByHost` (`host_visibility.cc`), sends `hiddenByExtension` from `TabState` and shows a tab on the `showHiddenByExtension` tab call |
 | `chromium-webstore-icon-optional.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
 | `chromium-enterprise-context-info.patch` | applies | OS-neutral | Shared; `getContextInfo` answers with the device's context in a build without cloud content analysis, which Windows is too (`enterprise_cloud_content_analysis` defaults to false in its tree), so Endpoint Verification gets an answer there as well. Applies strictly to the Windows tree's copy of the file (checked 2026-11-16) |
 | `chromium-password-store-conditional-writes.patch` | applies | OS-neutral | Shared; `chromium-win-strict-login-list.patch` lands after it in two of the same files, at an offset |
@@ -465,8 +465,8 @@ a Windows build needs.
 | `chromium-lean-mode-loader-hook.patch` | applies | OS-neutral | Shared; hooks `ChromeContentBrowserClient::WillCreateURLLoaderFactory` for `kDocumentSubResource` so `ardia/win/main.cc` installs `ardia::MaybeProxyLeanURLLoaderFactory` for `Ardia.setLeanMode` |
 | `chromium-page-window-drag-listeners.patch` | left out (`mac`) | OS-neutral | The macOS GPUI shell uses this Blink listener check to classify blank page-header presses |
 
-The plan (`series_win.py`) is the 113 shared lines above marked "applies", in the series' order, then the 20
-Windows-only patches (`series-win`, [below](#windows-only-patches)): 133 in all. `test_patch_docs.py` fails when a
+The plan (`series_win.py`) is the 114 shared lines above marked "applies", in the series' order, then the 20
+Windows-only patches (`series-win`, [below](#windows-only-patches)): 134 in all. `test_patch_docs.py` fails when a
 shared line has no row here or its row says otherwise than its platforms. The file classes come from paths, so a shared
 file can still call into code Windows doesn't build: `chromium-pip-overlay-window.patch` keeps Chrome's own window
 behind `#if BUILDFLAG(IS_WIN)`, and `chromium-extension-management-policy-hook.patch`'s call links against the Windows

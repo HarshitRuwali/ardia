@@ -34,6 +34,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
@@ -356,6 +357,13 @@ void Host::Start() {
   InstallAutoplayPolicy();
   StartRendererEfficiency();
   browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
+  tab_hidden_subscription_ =
+      extensions::ExtensionTabUtil::RegisterTabHiddenChangedCallback(
+          base::BindRepeating([](content::WebContents* contents) {
+            if (TabState* state = TabState::FromWebContents(contents)) {
+              state->SendHiddenByExtension();
+            }
+          }));
 }
 
 void Host::Call(const std::string& verb,
@@ -912,6 +920,8 @@ std::optional<base::DictValue> Host::CallTab(content::WebContents* contents,
     controller.Reload(content::ReloadType::BYPASSING_CACHE, true);
   } else if (method == "stopLoading") {
     contents->Stop();
+  } else if (method == "showHiddenByExtension") {
+    extensions::ExtensionTabUtil::ShowTab(contents);
   } else if (method == "setMuted") {
     contents->SetAudioMuted(args.FindBool("muted").value_or(false));
   } else if (method == "focus") {

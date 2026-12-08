@@ -697,7 +697,7 @@ Tabs an extension hid with `chrome.tabs.hide` (`chromium-extension-tabs-hide.pat
 - The engine refuses to hide a tab that is on screen, and "on screen" is what the host reports, not page visibility.
   The Linux app host reports it with every `tab.show` (`visible: true` puts the tab on screen, `visible: false` takes
   it off) and reports `false` when it binds a tab key, through `ExtensionTabUtil::SetTabShownByHost`. Putting a
-  hidden tab on screen shows it. The Mac host reports it from the `noteShown` tab op (`TabCommand::NoteShown`, the
+  hidden tab on screen shows it. The Windows host reports it the same way from its `tab.show` and hide. The Mac host reports it from the `noteShown` tab op (`TabCommand::NoteShown`, the
   app's shown slots) through `ArdiaCoreTab` `setShownByHostForExtensions:`; ArdiaCore's own `NoteTabShownByHost`
   (whether the user can see the page) plays no part. A tab no host reports on falls back to Chrome's active tab.
 - The host sends `hiddenByExtension {hidden}` once per change, `{hidden: true}` when it binds a key to a tab already
@@ -705,9 +705,8 @@ Tabs an extension hid with `chrome.tabs.hide` (`chromium-extension-tabs-hide.pat
   contents).
 - `TabCommand::ShowHiddenByExtension` (`tab.op showHiddenByExtension`, no fields, `{ok}`) shows the tab, which then
   sends `hiddenByExtension {hidden: false}`; on a tab that isn't hidden it does nothing and sends no event. On the Mac it is the `showHiddenByExtension` tab op (`ArdiaCoreTab`
-  `showHiddenByExtension`). `BrowserEngine::supports_show_hidden_by_extension` is true for the Mac and v2 Linux hosts
-  only: Windows skips the patch (`spec/engine/build-windows.md`) and a v1 host answers `Unsupported`, so the app neither
-  offers Show Hidden Tabs nor sends the command there.
+  `showHiddenByExtension`), on Windows the `showHiddenByExtension` `tab.call` method. `BrowserEngine::supports_show_hidden_by_extension` is true for the Mac, Windows and v2 Linux hosts
+  only: a v1 Linux host answers `Unsupported`, so the app neither offers Show Hidden Tabs nor sends the command there.
 
 ### `bridge` topic names
 
