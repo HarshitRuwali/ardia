@@ -142,6 +142,27 @@ mod tests {
     }
 
     #[test]
+    fn async_functions_stay_native_in_every_source_kind() {
+        let source = "export const f = async () => { for await (const x of []) await x; };\nexport async function* g() { yield* g(); }";
+        for path in ["a.js", "a.ts", "a.tsx"] {
+            let out = transpile(path, source).unwrap();
+            assert!(
+                out.contains("async () =>"),
+                "{path} lowered an async arrow: {out}"
+            );
+            assert!(
+                out.contains("async function* g"),
+                "{path} lowered an async generator: {out}"
+            );
+            assert!(out.contains("for await"), "{path} lowered for await: {out}");
+            assert!(
+                !out.contains("babelHelpers"),
+                "{path} references runtime helpers: {out}"
+            );
+        }
+    }
+
+    #[test]
     fn syntax_errors_are_reported_with_the_path() {
         let error = transpile("broken.tsx", "export const = <div>;").unwrap_err();
         assert_eq!(error.path, "broken.tsx");

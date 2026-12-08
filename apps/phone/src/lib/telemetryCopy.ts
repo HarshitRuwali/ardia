@@ -145,6 +145,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       },
       {
         text: "In the same daily counts, on iPhone: how often you summarized a page by pinching in or from the page menu, how many summaries Apple Intelligence wrote on the phone or were the page’s own lines, how many it couldn’t write, and how often you shared a summary. Counts only, never which page or what the summary said",
+        os: "ios",
         fields: ["page_summaries_pinched", "page_summaries_from_menu", "page_summaries_on_device", "page_summaries_excerpts", "page_summaries_failed", "page_summaries_shared"],
       },
       {
@@ -343,6 +344,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts: how often you asked to add a page to your Home screen from the page menu or its Share sheet, counted when your Home screen took the request, never while browsing privately. A count only, never which page",
         fields: ["pages_added_to_home_screen"],
+      },
+      {
+        text: "In the same daily counts: how often Clear Data on Exit ran its clear of your tabs, history and website data, as you left Ardia or when it opened after closing without clearing. On Android System WebViews that can’t confirm website data was deleted, each attempt is counted and the next launch tries again. A count only, never what was cleared",
+        fields: ["data_cleared_on_leaving", "data_cleared_at_launch"],
       },
       {
         text: "In the same daily counts: how often you moved the Glass Clarity slider in Appearance to a new setting, counted once when you let go. A count only",

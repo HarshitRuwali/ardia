@@ -350,6 +350,18 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "profiles.siteSearch",
+        &[
+            "site search",
+            "tab to search",
+            "shortcut",
+            "custom site",
+            "keyword",
+            "host",
+            "brand color",
+        ],
+    ),
+    (
         "profiles.otherEngines",
         &["custom search", "site search", "keyword"],
     ),
@@ -1157,7 +1169,10 @@ pub const PHRASES: &[(&str, &[&str])] = &[
             "classic",
         ],
     ),
-    ("appearance.appIcon", &["dock icon", "logo"]),
+    (
+        "appearance.appIcon",
+        &["dock icon", "taskbar icon", "window icon", "logo"],
+    ),
     (
         "appearance.windowButtons",
         &[
@@ -1902,6 +1917,8 @@ pub const PHRASES: &[(&str, &[&str])] = &[
             "osn+",
             "osnplus",
             "anghami",
+            "u-next",
+            "unext",
             "open streaming sites in webkit",
         ],
     ),

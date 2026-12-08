@@ -437,6 +437,7 @@ impl AppCoordinator {
             self.note_plugin_page_commit(&event);
             self.settle_pending_link(&event);
             self.note_typed_redirect_event(&event);
+            self.note_resize_ack_event(&event);
             crate::pointer_hold::forget_ended(&event);
             if self.swallowed_by_internal_page(&event) {
                 continue;
@@ -490,6 +491,38 @@ impl AppCoordinator {
             return;
         };
         self.page_pressed_in(window);
+    }
+
+    pub(crate) fn ask_to_refocus_page(&self, tab: &TabId) {
+        let state = self.store.snapshot();
+        let Some(window) = state
+            .tab(tab.as_str())
+            .map(|listed| listed.window_id.clone())
+        else {
+            return;
+        };
+        if state
+            .window(window.as_str())
+            .is_none_or(|listed| listed.kind == WindowKind::LittleArdia)
+        {
+            return;
+        }
+        {
+            let mut bridge = self.bridge.lock();
+            if !bridge
+                .shown
+                .get(&window)
+                .is_some_and(|shown| shown.contains(tab))
+            {
+                return;
+            }
+            let asked = bridge.pages_to_refocus.entry(window).or_default();
+            if asked.contains(tab) {
+                return;
+            }
+            asked.push(tab.clone());
+        }
+        self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
     }
 
     pub(crate) fn page_pressed_in(&self, window: WindowId) {
@@ -791,6 +824,7 @@ impl AppCoordinator {
                 if resync {
                     self.resync();
                 }
+                self.invalidate_resize_acks_after_overflow(resync);
                 self.hidden_reconcile();
                 self.post(|coordinator| {
                     crate::control_ops::devtools::reconcile(coordinator);
@@ -808,8 +842,14 @@ impl AppCoordinator {
                 tab,
                 opener,
                 disposition,
-            } => self.on_tab_inserted(window, tab, opener, &disposition),
-            EngineEvent::TabRemoved { window, tab } => self.hidden_tab_removed(window, tab),
+            } => {
+                self.finish_adopting_offer(tab, true);
+                self.on_tab_inserted(window, tab, opener, &disposition)
+            }
+            EngineEvent::TabRemoved { window, tab } => {
+                self.finish_adopting_offer(tab, false);
+                self.hidden_tab_removed(window, tab)
+            }
             EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
@@ -824,6 +864,7 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::TabWillClose { tab } => {
+                self.finish_adopting_offer(tab, false);
                 self.hidden_tab_will_close(tab);
                 self.on_tab_will_close(tab);
             }
@@ -1157,7 +1198,7 @@ impl AppCoordinator {
                 self.engine_download_changed(profile, *item);
             }
             EngineEvent::Download(DownloadEvent::Removed { id, .. }) => {
-                self.dispatch_quietly(Action::RemoveDownload { id });
+                self.engine_download_removed(id);
             }
             EngineEvent::OpenUrls { urls, sender } => {
                 if let Some(sender) = sender {
@@ -1193,6 +1234,7 @@ impl AppCoordinator {
                     self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
                 }
             }
+            EngineEvent::WindowRequested => self.open_relaunch_window(),
             EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
             }
@@ -1212,12 +1254,7 @@ impl AppCoordinator {
             EngineEvent::Unresponsive { tab } => {
                 log::info!("{tab} stopped responding");
             }
-            EngineEvent::TabOffered { offer } => {
-                log::info!(
-                    "the engine offered a tab for {} that this host doesn't adopt",
-                    offer.url
-                );
-            }
+            EngineEvent::TabOffered { offer } => self.take_tab_offer(offer),
             EngineEvent::PageMessage { tab, message } => {
                 if self.peek_page_message(tab, &message) {
                 } else if message.kind == "newTabLink" {
@@ -1226,6 +1263,10 @@ impl AppCoordinator {
                     self.note_app_link_message(tab, &message);
                 } else if matches!(message.kind.as_str(), "notification" | "notificationClose") {
                     self.chromium_page_notification(tab, &message);
+                } else if message.kind == "hello" && message.main_frame {
+                    self.tell_page_scroll_direction(tab);
+                } else if message.kind == crate::page_scroll_direction::ASK && message.main_frame {
+                    self.answer_page_scroll_direction(tab);
                 } else if message.kind == "scroll" && message.main_frame {
                     self.note_page_scroll(tab, &message.json);
                 } else if message.kind == "theme" && message.main_frame {
@@ -1271,12 +1312,20 @@ impl AppCoordinator {
                 }
                 ardia_engine::ServiceTopic::CliControl => self.control_server_changed(&service),
                 ardia_engine::ServiceTopic::CliDevTools => {
-                    crate::control_ops::devtools::route(&service.payload)
+                    let for_a_plugin = self
+                        .plugins_v3()
+                        .is_some_and(|plugins| plugins.route_cdp(&service.payload));
+                    if !for_a_plugin {
+                        crate::control_ops::devtools::route(&service.payload);
+                    }
                 }
                 ardia_engine::ServiceTopic::EngineCounts => {
                     crate::telemetry_events::note_engine_counts(&service.payload)
                 }
                 ardia_engine::ServiceTopic::PagePressed => self.note_page_press(&service.payload),
+                _ if service.topic == crate::peek_links::ENGINE_LINK_TOPIC => {
+                    self.engine_link_opened(&service.payload)
+                }
                 _ => log::debug!("engine service event {}", service.topic),
             },
             EngineEvent::ExtensionActionPopup { tab, popup } => {
@@ -1309,6 +1358,9 @@ impl AppCoordinator {
             }
             EngineEvent::PreferredSizeChanged { tab, size } => {
                 self.popup_resized(tab, size.width, size.height);
+            }
+            EngineEvent::ResizeAcked { tab, latency_ms } => {
+                self.note_resize_ack(tab, latency_ms);
             }
             EngineEvent::ExtensionSidePanel { tab, panel } => {
                 self.side_panel_requested(tab, &panel);
@@ -1347,6 +1399,7 @@ impl AppCoordinator {
                 self.drop_app_link_asks_of_left_document(tab.as_ref(), Some(page));
                 if let Some(tab) = tab {
                     self.capture_document_committed(&tab);
+                    self.ask_to_refocus_page(&tab);
                 }
             }
             EngineEvent::PageScroll { .. } | EngineEvent::PageOverscroll { .. } => {
@@ -1570,7 +1623,7 @@ impl AppCoordinator {
                     _ => owner.clone(),
                 }
             }
-            private => private.original().clone(),
+            private @ ProfileOwner::Private(_) => private.original().clone(),
         });
         let outcome = match self.store.dispatch(Action::OpenWindow {
             kind,

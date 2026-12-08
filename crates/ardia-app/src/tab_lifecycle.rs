@@ -440,6 +440,36 @@ pub fn shown_everywhere(state: &BrowserState) -> HashSet<TabId> {
         .collect()
 }
 
+pub fn mounted_in<'a>(
+    state: &'a BrowserState,
+    window: &'a WindowId,
+    tabs: &'a [TabId],
+) -> impl Iterator<Item = &'a TabId> + 'a {
+    tabs.iter()
+        .filter(move |tab| {
+            state
+                .tab(tab.as_str())
+                .is_some_and(|listed| listed.window_id == *window)
+        })
+        .take(ardia_ui::window::viewports::MAX_VIEWPORTS_PER_WINDOW)
+}
+
+pub fn shown_or_mounted(
+    state: &BrowserState,
+    mounted: &HashMap<WindowId, Vec<TabId>>,
+) -> HashSet<TabId> {
+    let mut shown = shown_everywhere(state);
+    for (window, tabs) in mounted {
+        if state
+            .window(window.as_str())
+            .is_some_and(|listed| listed.kind.has_tabs())
+        {
+            shown.extend(mounted_in(state, window, tabs).cloned());
+        }
+    }
+    shown
+}
+
 pub fn recent_tabs_to_reload(
     state: &BrowserState,
     shown: &HashSet<TabId>,
@@ -658,10 +688,23 @@ pub struct LifecycleBook {
     menu_sleeps: HashMap<TabId, (Millis, Option<Consent>)>,
     pub(crate) reopening: HashMap<TabId, Option<Consent>>,
     counted_vetoes: HashSet<(TabId, SleepVeto)>,
-    counted_in: Option<Option<Consent>>,
+    counted_in: CountedConsent,
     pub(crate) history_bound: HashSet<TabId>,
     pub(crate) profiles: crate::idle_profiles::ProfileUnloading,
     pub(crate) busy: crate::busy_tabs::BusyBook,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum CountedConsent {
+    #[default]
+    Unset,
+    In(Option<Consent>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuSleepConsent {
+    None,
+    Recorded(Option<Consent>),
 }
 
 impl LifecycleBook {
@@ -748,9 +791,9 @@ impl LifecycleBook {
         {
             return;
         }
-        if self.counted_in.as_ref() != Some(&consent.cloned()) {
+        if !matches!(&self.counted_in, CountedConsent::In(current) if current.as_ref() == consent) {
             self.counted_vetoes.clear();
-            self.counted_in = Some(consent.cloned());
+            self.counted_in = CountedConsent::In(consent.cloned());
         }
         if self.counted_vetoes.insert((tab.clone(), veto)) {
             ardia_telemetry::counts::add_for(consent, field, 1);
@@ -812,11 +855,15 @@ impl LifecycleBook {
         }
     }
 
-    pub fn take_menu_sleep(&mut self, tab: &TabId, now: Millis) -> Option<Option<Consent>> {
-        self.menu_sleeps
+    pub fn take_menu_sleep(&mut self, tab: &TabId, now: Millis) -> MenuSleepConsent {
+        match self
+            .menu_sleeps
             .remove(tab)
             .filter(|(at, _)| now - *at < MENU_SLEEP_SETTLES_MS)
-            .map(|(_, consent)| consent)
+        {
+            Some((_, consent)) => MenuSleepConsent::Recorded(consent),
+            None => MenuSleepConsent::None,
+        }
     }
 
     pub fn unused_sweep_needs_main(&self, wanted: bool, now: Millis) -> bool {
@@ -1012,8 +1059,13 @@ impl AppCoordinator {
         bridge.lifecycle.note_heard(&seen.heard, now);
     }
 
+    pub(crate) fn shown_or_mounted_everywhere(&self, state: &BrowserState) -> HashSet<TabId> {
+        let mounted = self.bridge.lock().mounted_viewports.clone();
+        shown_or_mounted(state, &mounted)
+    }
+
     pub(crate) fn note_shown_tabs(&self, state: &BrowserState, now: Millis) {
-        let shown = shown_everywhere(state);
+        let shown = self.shown_or_mounted_everywhere(state);
         let mut bridge = self.bridge.lock();
         let book = &mut bridge.lifecycle;
         let left: Vec<TabId> = book.on_screen_now().difference(&shown).cloned().collect();
@@ -1122,7 +1174,7 @@ impl AppCoordinator {
             return;
         };
         let state = self.store().snapshot();
-        let shown = shown_everywhere(&state);
+        let shown = self.shown_or_mounted_everywhere(&state);
         let ids = recent_tabs_to_reload(
             &state,
             &shown,
@@ -1336,7 +1388,7 @@ impl AppCoordinator {
     }
 
     fn has_hidden_awake_page(bridge: &crate::coordinator::Bridge, state: &BrowserState) -> bool {
-        let shown = shown_everywhere(state);
+        let shown = shown_or_mounted(state, &bridge.mounted_viewports);
         bridge.tabs.iter().any(|(tab, _)| {
             !shown.contains(tab)
                 && is_awake_engine_tab(bridge, state, tab)
@@ -1478,10 +1530,11 @@ impl AppCoordinator {
         if Self::audible_changed(bridge, state) {
             return Some(Duration::ZERO);
         }
-        if busy_hidden && let Some(next_tick) = book.busy.next_tick_at() {
-            match next_tick {
-                Some(at) => soonest(ms_until(at)),
-                None => return Some(Duration::ZERO),
+        if busy_hidden {
+            match book.busy.next_tick_at() {
+                crate::busy_tabs::NextTick::Idle => {}
+                crate::busy_tabs::NextTick::Immediate => return Some(Duration::ZERO),
+                crate::busy_tabs::NextTick::At(at) => soonest(ms_until(at)),
             }
         }
         if Self::profiles_check_active(book, state) {
@@ -1734,7 +1787,10 @@ impl AppCoordinator {
         let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             return;
         };
-        let shown_ids: Vec<TabId> = shown_everywhere(state).into_iter().collect();
+        let shown_ids: Vec<TabId> = self
+            .shown_or_mounted_everywhere(state)
+            .into_iter()
+            .collect();
         let shown: HashSet<TabId> = ardia_state::pin_share::with_shared_family(state, &shown_ids)
             .into_iter()
             .collect();
@@ -2008,7 +2064,7 @@ impl AppCoordinator {
             .lock()
             .lifecycle
             .take_menu_sleep(&listed.id, ardia_state::store::now_ms());
-        if let Some(consent) = from_menu {
+        if let MenuSleepConsent::Recorded(consent) = from_menu {
             if let Some(reason) = kept_by {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_kept_awake", 1);
                 note_menu_sleep_kept_reason(consent.as_ref(), reason);
@@ -2765,6 +2821,67 @@ pub(crate) mod tests {
             "once per tab"
         );
         drop(started);
+    }
+
+    #[test]
+    fn a_tab_a_plugin_viewport_mounts_stays_out_of_sleep_and_idle_plans_until_unmounted() {
+        let world = World::new(1);
+        let side = world.hidden[0].clone();
+        let window = world
+            .app
+            .store()
+            .snapshot()
+            .tab(side.as_str())
+            .map(|tab| tab.window_id.clone())
+            .expect("the hidden tab's window");
+        let now = ardia_state::store::now_ms() + 16 * 60 * MINUTE_MS;
+        world.seen(&side, now - 3 * 60 * MINUTE_MS);
+        world.unused_after("1h");
+        let hidden_awake = |world: &World| {
+            let state = world.app.store().snapshot();
+            let bridge = world.app.bridge.lock();
+            AppCoordinator::has_hidden_awake_page(&bridge, &state)
+        };
+        assert!(hidden_awake(&world), "unmounted, the tab is hidden");
+
+        ardia_ui::UiHost::set_mounted_viewports(&*world.app, window.clone(), vec![side.clone()]);
+        world.pump();
+        let state = world.app.store().snapshot();
+        assert!(!shown_everywhere(&state).contains(&side));
+        assert!(
+            world
+                .app
+                .shown_or_mounted_everywhere(&state)
+                .contains(&side),
+            "a mounted viewport shows its tab"
+        );
+        assert!(
+            !hidden_awake(&world),
+            "the idle-profile plan sees the mounted tab as shown"
+        );
+        assert!(
+            world.app.sleep_unused_tabs(now).is_empty(),
+            "a mounted tab is never slept"
+        );
+        assert!(!world.asleep(&side));
+
+        let mut foreign = HashMap::new();
+        foreign.insert(WindowId::new("elsewhere"), vec![side.clone()]);
+        assert!(
+            !shown_or_mounted(&state, &foreign).contains(&side),
+            "a window can't keep another window's tab shown"
+        );
+
+        ardia_ui::UiHost::set_mounted_viewports(&*world.app, window, Vec::new());
+        world.pump();
+        assert!(hidden_awake(&world), "unmounted again, the tab is hidden");
+        let later = now + 2 * 60 * MINUTE_MS;
+        assert_eq!(
+            world.app.sleep_unused_tabs(later),
+            vec![side.clone()],
+            "once unmounted the tab sleeps like any hidden tab"
+        );
+        assert!(world.asleep(&side));
     }
 
     #[test]

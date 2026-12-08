@@ -628,7 +628,10 @@ pub fn site_controls_panel(
             "tv.and.mediabox",
             "Cast…",
             false,
-            close_then(c, vec![Msg::Cast(tab.id.clone())]),
+            close_then(
+                c,
+                vec![Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))],
+            ),
         ));
     }
     let columns = grid_columns(tiles.len());
@@ -720,6 +723,24 @@ pub fn site_controls_panel(
                 Some(engine_menu(c, &tab.id)),
             ));
         }
+        let auto_pip =
+            model::SiteAutoPip::of(settings.auto_picture_in_picture, data.settings.as_ref());
+        if !webkit_page
+            && !tab.profile_id.is_incognito()
+            && model::SiteAutoPip::offered_by(data.settings.as_ref())
+            && (video || auto_pip.site_off)
+        {
+            let current = auto_pip.current();
+            body.push(setting_row(
+                c,
+                "site-auto-pip",
+                "pip.fill",
+                "Automatic Picture in Picture",
+                current.label(),
+                current == model::AutoPip::On,
+                Some(site_menu_click(c, SiteMenu::AutoPip(tab.id.clone()))),
+            ));
+        }
         for permission in
             model::site_permissions_for(webkit_page).filter(|p| featured.contains(&p.kind))
         {
@@ -769,7 +790,10 @@ pub fn site_controls_panel(
             body.push(
                 PanelRow::new("site-cast-row", "Cast…")
                     .icon("tv.and.mediabox")
-                    .on_click(close_then(c, vec![Msg::Cast(tab.id.clone())]))
+                    .on_click(close_then(
+                        c,
+                        vec![Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))],
+                    ))
                     .render(c),
             );
         }
@@ -786,6 +810,23 @@ pub fn site_controls_panel(
                     vec![Msg::Site(SiteMsg::TogglePageEngine(tab.id.clone()))],
                 ))
                 .render(c),
+            );
+        }
+        if origin.is_some()
+            && page_engine == ardia_state::model::PageEngine::Chromium
+            && !tab.profile_id.is_incognito()
+        {
+            body.push(
+                PanelRow::new("site-install-app", "Install Page as App…")
+                    .icon("square.and.arrow.down.on.square")
+                    .on_click(close_then(
+                        c,
+                        vec![Msg::Command(SharedString::from(format!(
+                            "installPageAsApp:{}",
+                            tab.id
+                        )))],
+                    ))
+                    .render(c),
             );
         }
         if origin.is_some() {
@@ -966,6 +1007,17 @@ fn engine_menu(c: &Chrome, tab: &TabId) -> Click {
     })
 }
 
+fn site_menu_click(c: &Chrome, menu: SiteMenu) -> Click {
+    let emit = c.emit.clone();
+    Rc::new(move |event, window, cx| {
+        emit.send(
+            Msg::Menu(Some((MenuTarget::Site(menu.clone()), event.position()))),
+            window,
+            cx,
+        )
+    })
+}
+
 fn permission_menu(c: &Chrome, tab: &Tab, kind: &'static str) -> Click {
     let emit = c.emit.clone();
     let tab = tab.id.clone();
@@ -1017,7 +1069,7 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
                 },
             )),
         );
-    let panel = glass_panel("site-zoom-panel", false, panel::RADIUS, p)
+    let panel = glass_panel("site-zoom-panel", p.glass, panel::RADIUS, p)
         .debug_selector(|| "site-zoom-panel".into())
         .w(px(ZOOM_WIDTH))
         .text_color(p.text)

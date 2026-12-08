@@ -210,6 +210,7 @@ pub fn drain_profile_writers_within(
 }
 
 pub fn shut_down_or_exit(coordinator: &Arc<AppCoordinator>, budget: DrainBudget) {
+    crate::gpu_access::relaunch_if_chosen(coordinator);
     let deadline = arm_shutdown_watchdog(budget);
     crate::webkit::page::close_main_pump();
     let _ = drain_profile_writers_by(coordinator, budget, deadline);
@@ -246,11 +247,12 @@ pub fn drain_profile_writers_by(
     let (done, finished) = std::sync::mpsc::sync_channel(1);
     let writer = coordinator.clone();
     let carried = crate::counted::carried();
+    let scope = crate::control_scope::ControlScope::current();
     let spawned = std::thread::Builder::new()
         .name("ardia-drain".into())
         .spawn(move || {
             let _counting = carried.enter();
-            persist_and_stop_by(&writer, budget, deadline, &done);
+            scope.run(|| persist_and_stop_by(&writer, budget, deadline, &done));
         });
     let drained = spawned.is_ok()
         && finished
@@ -335,6 +337,7 @@ fn persist_and_stop_by(
     use ardia_state::settled::Settled;
     let services = coordinator.stop_sync_by(deadline);
     let history = crate::webkit::page::history_saved_by(deadline);
+    let app_icon = crate::app_icon_choice::saved_by(deadline);
     let stored = if store_saving {
         stored_rx.recv_timeout(left()).unwrap_or(Settled::RUNNING)
     } else {
@@ -343,15 +346,16 @@ fn persist_and_stop_by(
     let fenced = coordinator.store().close_files_by(deadline);
     let required = services
         .and(history)
+        .and(app_icon)
         .and(stored)
         .and(Settled::of(fenced, true));
     if !required.finished {
         log::warn!(
-            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced})"
+            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, app icon {app_icon:?}, session {stored:?}, folder closed {fenced})"
         );
     } else if !required.succeeded {
         log::warn!(
-            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?})"
+            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, app icon {app_icon:?}, session {stored:?})"
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }
@@ -646,11 +650,13 @@ pub fn hosted_coordinator(
             onboarding,
             data_dir: Some(config.data_dir.clone()),
             scratch: config.scratch,
+            data_dir_from_env: config.data_dir_from_env,
             force_low_power: config.force_low_power,
             favicon_dir: Some(config.data_dir.join("Favicons")),
             delays_new_tab_pages: true,
             reads_config_at_launch: true,
             force_release_notes: config.force_release_notes,
+            safe_mode: config.safe_mode,
             ..CoordinatorConfig::default()
         },
     );
@@ -673,6 +679,8 @@ pub fn hosted_coordinator(
             ];
             note_session_counts(&store);
             crate::telemetry::started(&coordinator);
+            #[cfg(target_os = "macos")]
+            crate::gpu_access::start(&coordinator, &config);
             kept.push(Box::new(crate::auto_clean_up::start(&store)));
             owner_writes.run(&coordinator);
             coordinator.start_plugins_async(&config.data_dir, config.scratch);
@@ -723,11 +731,13 @@ fn run_standalone(
             onboarding,
             data_dir: Some(config.data_dir.clone()),
             scratch: config.scratch,
+            data_dir_from_env: config.data_dir_from_env,
             force_low_power: config.force_low_power,
             favicon_dir: Some(config.data_dir.join("Favicons")),
             delays_new_tab_pages: true,
             reads_config_at_launch: true,
             force_release_notes: config.force_release_notes,
+            safe_mode: config.safe_mode,
             ..CoordinatorConfig::default()
         },
     );
@@ -1161,6 +1171,7 @@ mod launch_session_counts {
             force_release_notes: false,
             kept_engine_dir: None,
             tab_freezing: true,
+            safe_mode: false,
         }
     }
 
