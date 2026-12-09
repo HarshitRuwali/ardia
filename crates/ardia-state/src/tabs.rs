@@ -86,6 +86,7 @@ pub struct TabLive {
     pub navigation: Option<String>,
     pub discarded: bool,
     pub hidden_by_extension: bool,
+    pub awaiting_rehide: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,10 +193,22 @@ pub struct Tab {
         deserialize_with = "json::true_flag"
     )]
     pub unseen: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient"
+    )]
+    pub hiding_extension: Option<String>,
     #[serde(skip)]
     pub live: TabLive,
     #[serde(flatten)]
     pub extra: Fields,
+}
+
+pub fn extension_id(id: Option<&str>) -> Option<String> {
+    id.map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
 }
 
 pub fn same_page_key(a: &str, b: &str) -> bool {
@@ -279,6 +292,7 @@ impl Tab {
             last_active_at: _,
             restored_at,
             unseen: _,
+            hiding_extension: _,
             live,
             extra,
         } = self;
@@ -350,6 +364,7 @@ impl Tab {
             last_active_at: now,
             restored_at: None,
             unseen: false,
+            hiding_extension: None,
             live: TabLive::default(),
             extra: Fields::new(),
         }

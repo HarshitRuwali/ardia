@@ -729,6 +729,16 @@ impl Tx<'_> {
             });
         let window_id = tab.window_id.clone();
         let hides = update.hidden_by_extension == Some(true);
+        let hiding_extension = match update.hidden_by_extension {
+            Some(true) => Some(crate::tabs::extension_id(
+                update.hiding_extension.as_deref(),
+            )),
+            Some(false) => Some(None),
+            None => None,
+        };
+        let hiding_changes = hiding_extension
+            .as_ref()
+            .is_some_and(|next| *next != tab.hiding_extension);
         if !tab.live.peek && update.url.as_ref().is_some_and(|u| !same_page(u, &tab.url)) {
             self.settle_peeks(&HashSet::from([id.clone()]));
         }
@@ -738,12 +748,13 @@ impl Tx<'_> {
         let restore_taken =
             matches!(update.engine_tab_id, Some(Some(_))) && tab.page.pending_restore().is_some();
         let gains_page = update.url.is_some() && !tab.page.has_page();
-        let topics = if persisted || cosmetic || restore_taken || gains_page {
+        let topics = if persisted || cosmetic || restore_taken || gains_page || hiding_changes {
             Topics::TABS | Topics::LIVE
         } else {
             Topics::LIVE
         };
-        self.edit_tab(id, topics, !persisted && !restore_taken, |t| {
+        let cosmetic_edit = !persisted && !restore_taken && !hiding_changes;
+        self.edit_tab(id, topics, cosmetic_edit, |t| {
             if restore_taken {
                 t.page.wake = None;
             }
@@ -788,6 +799,10 @@ impl Tx<'_> {
             }
             if let Some(v) = update.hidden_by_extension {
                 live.hidden_by_extension = v;
+                live.awaiting_rehide = false;
+            }
+            if let Some(v) = hiding_extension {
+                t.hiding_extension = v;
             }
             if let Some(v) = update.theme_color {
                 live.theme_color = v;

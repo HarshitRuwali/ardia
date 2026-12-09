@@ -2,8 +2,11 @@ mod common;
 
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::ids::{TabId, WindowId};
+use ardia_state::model::{Orientation, TabPin};
+use ardia_state::persistence::session::{LoadOptions, session_from_doc};
 use ardia_state::settings::{AfterClosingTab, SettingsPatch};
-use common::World;
+use ardia_state::state::BrowserState;
+use common::{T0, World, reloaded};
 
 fn hide(world: &mut World, tab: &TabId, hidden: bool) {
     world.act(Action::UpdatePage {
@@ -285,4 +288,229 @@ fn a_hidden_copy_never_hides_the_listed_copy_in_another_window() {
         .collect();
     assert!(open.contains(&page), "{open:?}");
     assert!(!open.contains(&copy));
+}
+
+fn hide_for(world: &mut World, tab: &TabId, extension: &str) {
+    world.act(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            hidden_by_extension: Some(true),
+            hiding_extension: Some(extension.into()),
+            ..PageUpdate::default()
+        },
+    });
+}
+
+fn saved_row(state: &BrowserState, tab: &TabId) -> serde_json::Value {
+    let doc = state.to_session_value();
+    let rows = doc["tabs"].clone();
+    let found = match rows {
+        serde_json::Value::Array(rows) => rows
+            .into_iter()
+            .find(|row| row["id"] == serde_json::json!(tab.as_str())),
+        serde_json::Value::Object(rows) => rows.get(tab.as_str()).cloned(),
+        _ => None,
+    };
+    found.expect("the tab is saved")
+}
+
+#[test]
+fn the_hiding_extension_is_saved_with_the_tab_and_cleared_when_it_is_shown() {
+    let mut world = World::new();
+    let (_, tabs) = window_with(&mut world, &["https://a.test/", "https://b.test/"]);
+    assert!(
+        saved_row(&world.state, &tabs[0])
+            .get("hidingExtension")
+            .is_none()
+    );
+    hide_for(&mut world, &tabs[0], "stg");
+    assert_eq!(
+        world.state.tabs[&tabs[0]].hiding_extension.as_deref(),
+        Some("stg")
+    );
+    assert_eq!(
+        saved_row(&world.state, &tabs[0])["hidingExtension"],
+        serde_json::json!("stg")
+    );
+    hide(&mut world, &tabs[0], false);
+    assert_eq!(world.state.tabs[&tabs[0]].hiding_extension, None);
+    assert!(
+        saved_row(&world.state, &tabs[0])
+            .get("hidingExtension")
+            .is_none()
+    );
+    hide(&mut world, &tabs[0], true);
+    assert_eq!(
+        world.state.tabs[&tabs[0]].hiding_extension, None,
+        "a hide report without an extension (an older engine) saves none"
+    );
+}
+
+#[test]
+fn a_saved_hidden_tab_comes_back_hidden_and_waiting_for_its_extension() {
+    let mut world = World::new();
+    let (window, tabs) = window_with(&mut world, &["https://a.test/", "https://b.test/"]);
+    hide_for(&mut world, &tabs[0], "stg");
+    let back = reloaded(&world.state, T0);
+    let hidden = &back.tabs[&tabs[0]];
+    assert!(hidden.live.hidden_by_extension);
+    assert!(hidden.live.awaiting_rehide);
+    assert!(!hidden.listed());
+    assert_eq!(hidden.hiding_extension.as_deref(), Some("stg"));
+    assert_eq!(back.hidden_tabs_in(window.as_str()), vec![tabs[0].clone()]);
+    let shown = &back.tabs[&tabs[1]];
+    assert!(shown.listed() && !shown.live.awaiting_rehide);
+    assert_eq!(
+        saved_row(&back, &tabs[0])["hidingExtension"],
+        serde_json::json!("stg"),
+        "it is saved again as it was"
+    );
+}
+
+fn loaded_with_saved_rows(
+    state: &BrowserState,
+    edit: impl Fn(&mut serde_json::Map<String, serde_json::Value>),
+) -> BrowserState {
+    let serde_json::Value::Object(mut doc) = state.to_session_value() else {
+        panic!("a session is an object");
+    };
+    match doc.get_mut("tabs") {
+        Some(serde_json::Value::Array(rows)) => rows
+            .iter_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+            .for_each(&edit),
+        Some(serde_json::Value::Object(rows)) => rows
+            .values_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+            .for_each(&edit),
+        _ => panic!("the session saves its tabs"),
+    }
+    let (data, dropped) = session_from_doc(doc, LoadOptions::default());
+    assert_eq!(dropped, 0);
+    BrowserState::from_session(data, T0)
+}
+
+#[test]
+fn an_older_session_without_the_field_loads_every_tab_shown() {
+    let mut world = World::new();
+    let (_, tabs) = window_with(&mut world, &["https://a.test/", "https://b.test/"]);
+    hide_for(&mut world, &tabs[0], "stg");
+    let back = loaded_with_saved_rows(&world.state, |row| {
+        row.remove("hidingExtension");
+    });
+    assert!(tabs.iter().all(|t| back.tabs[t].listed()));
+    assert!(tabs.iter().all(|t| !back.tabs[t].live.awaiting_rehide));
+}
+
+#[test]
+fn a_blank_or_malformed_saved_extension_id_loads_shown() {
+    for saved in [serde_json::json!("  "), serde_json::json!(7)] {
+        let mut world = World::new();
+        let (_, tabs) = window_with(&mut world, &["https://a.test/", "https://b.test/"]);
+        hide_for(&mut world, &tabs[0], "stg");
+        let back = loaded_with_saved_rows(&world.state, |row| {
+            if row.contains_key("hidingExtension") {
+                row.insert("hidingExtension".into(), saved.clone());
+            }
+        });
+        assert!(back.tabs[&tabs[0]].listed(), "{saved}");
+        assert_eq!(back.tabs[&tabs[0]].hiding_extension, None);
+    }
+}
+
+#[test]
+fn a_hidden_active_tab_is_never_restored_on_screen_the_nearest_visible_tab_is() {
+    let mut world = World::new();
+    let (window, tabs) = window_with(
+        &mut world,
+        &[
+            "https://a.test/",
+            "https://b.test/",
+            "https://c.test/",
+            "https://d.test/",
+            "https://e.test/",
+        ],
+    );
+    world.act(Action::ActivateTab {
+        tab: tabs[2].clone(),
+    });
+    hide_for(&mut world, &tabs[2], "stg");
+    hide_for(&mut world, &tabs[3], "stg");
+    assert_eq!(
+        world.active(&window),
+        tabs[2],
+        "the hidden tab was on screen at quit"
+    );
+    let back = reloaded(&world.state, T0);
+    let active = back.active_tab(window.as_str()).map(|t| t.id.clone());
+    assert_eq!(active, Some(tabs[1].clone()), "the nearest visible tab");
+    assert!(back.tabs[&tabs[2]].live.hidden_by_extension);
+    world.act(Action::UpdatePage {
+        tab: tabs[1].clone(),
+        update: PageUpdate {
+            hidden_by_extension: Some(true),
+            hiding_extension: Some("stg".into()),
+            ..PageUpdate::default()
+        },
+    });
+    let back = reloaded(&world.state, T0);
+    let active = back.active_tab(window.as_str()).map(|t| t.id.clone());
+    assert_eq!(
+        active,
+        Some(tabs[4].clone()),
+        "on a tie the tab after wins, past hidden ones"
+    );
+}
+
+#[test]
+fn a_window_whose_tabs_were_all_hidden_comes_back_with_a_new_tab() {
+    let mut world = World::new();
+    let (window, tabs) = window_with(&mut world, &["https://a.test/", "https://b.test/"]);
+    hide_for(&mut world, &tabs[0], "stg");
+    hide_for(&mut world, &tabs[1], "stg");
+    let back = reloaded(&world.state, T0);
+    assert!(back.windows.contains_key(&window), "the window stays");
+    let active = back.active_tab(window.as_str()).expect("an active tab");
+    assert!(active.listed());
+    assert!(active.url.is_empty(), "a new tab opens");
+    assert!(tabs.iter().all(|t| back.tabs[t].live.hidden_by_extension));
+}
+
+#[test]
+fn pinned_tabs_and_panes_beside_the_shown_tab_come_back_shown() {
+    let mut world = World::new();
+    let (window, tabs) = window_with(
+        &mut world,
+        &[
+            "https://pin.test/",
+            "https://left.test/",
+            "https://right.test/",
+            "https://off.test/",
+        ],
+    );
+    world.act(Action::SetPin {
+        tab: tabs[0].clone(),
+        pin: Some(TabPin::Row),
+    });
+    world.act(Action::SplitTabs {
+        tabs: vec![tabs[1].clone(), tabs[2].clone()],
+        orientation: Orientation::Vertical,
+    });
+    world.act(Action::ActivateTab {
+        tab: tabs[1].clone(),
+    });
+    for tab in [&tabs[0], &tabs[2], &tabs[3]] {
+        hide_for(&mut world, tab, "stg");
+    }
+    let back = reloaded(&world.state, T0);
+    assert_eq!(
+        back.active_tab(window.as_str()).map(|t| t.id.clone()),
+        Some(tabs[1].clone())
+    );
+    for shown in [&tabs[0], &tabs[2]] {
+        let t = &back.tabs[shown];
+        assert!(t.listed(), "{shown} is shown");
+        assert_eq!(t.hiding_extension, None);
+    }
+    assert!(back.tabs[&tabs[3]].live.hidden_by_extension);
 }

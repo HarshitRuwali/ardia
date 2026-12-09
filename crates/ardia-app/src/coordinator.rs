@@ -298,6 +298,8 @@ pub struct Bridge {
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub(crate) unhides_sent: HashSet<TabId>,
+    pub(crate) rehides_sent: HashMap<TabId, EngineTabId>,
+    pub(crate) rehides_pending: HashSet<TabId>,
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
     pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
     pub(crate) mounted_viewports: HashMap<WindowId, Vec<TabId>>,
@@ -4342,6 +4344,14 @@ impl UiHost for AppCoordinator {
     }
 
     fn show_hidden_tabs(&self, tabs: Vec<TabId>) {
+        let (restored, tabs): (Vec<TabId>, Vec<TabId>) = tabs
+            .into_iter()
+            .partition(|tab| self.is_awaiting_rehide(tab));
+        if let Some(engine) = self.engine() {
+            for tab in &restored {
+                self.show_restored_hidden_tab(tab, engine.as_ref());
+            }
+        }
         if !self.shows_hidden_tabs() {
             return;
         }

@@ -420,6 +420,7 @@ impl AppCoordinator {
         }
         self.bridge.lock().lifecycle.end_pass();
         self.note_shown_tabs(&state, ardia_state::store::now_ms());
+        self.rehide_restored_tabs(&state, &engine);
         self.show_hidden_tabs_in_view(&state, &engine);
         self.release_closed_hidden_pages();
         if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {
@@ -1642,6 +1643,11 @@ impl AppCoordinator {
         }
         let wanted: Vec<(TabId, EngineTabId)> = hidden_tabs_in_view(state)
             .into_iter()
+            .filter(|tab| {
+                state
+                    .tab(tab.as_str())
+                    .is_some_and(|t| !t.live.awaiting_rehide)
+            })
             .filter_map(|tab| self.engine_tab(&tab).map(|engine_tab| (tab, engine_tab)))
             .collect();
         let fresh: Vec<(TabId, EngineTabId)> = {
@@ -2448,7 +2454,7 @@ impl AppCoordinator {
         generation
     }
 
-    fn restore_through_engine(
+    pub(crate) fn restore_through_engine(
         &self,
         tab: &TabId,
         key: &str,
@@ -2523,6 +2529,11 @@ impl AppCoordinator {
             .and_then(|value| value.get("state"))
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty());
+        if crate::extension_hides::opens_unloaded(&state, listed) {
+            return self
+                .finish_unloaded_restore(tab, listed, &engine, engine_window, profile, state_text)
+                .is_some();
+        }
         let into_empty_strip = self.strip_is_empty(&state, &listed.window_id, &listed.profile_id);
         let reopening = listed.page.pending_restore().is_some();
         let restored = match state_text {
@@ -2662,7 +2673,7 @@ impl AppCoordinator {
         }
     }
 
-    fn tag_for_restore(
+    pub(crate) fn tag_for_restore(
         &self,
         tab: &TabId,
         engine_tab: EngineTabId,
@@ -3395,6 +3406,7 @@ mod little_frame_tests {
         engine.emit(EngineEvent::HiddenByExtensionChanged {
             tab: bound,
             hidden: true,
+            extension: None,
         });
         app.pump();
         app.pump();
@@ -3407,10 +3419,12 @@ mod little_frame_tests {
         engine.emit(EngineEvent::HiddenByExtensionChanged {
             tab: bound,
             hidden: false,
+            extension: None,
         });
         engine.emit(EngineEvent::HiddenByExtensionChanged {
             tab: bound,
             hidden: true,
+            extension: None,
         });
         app.pump();
         app.pump();
@@ -3514,6 +3528,7 @@ mod little_frame_tests {
         engine.emit(EngineEvent::HiddenByExtensionChanged {
             tab: bound,
             hidden: true,
+            extension: None,
         });
         app.pump();
         app.pump();
@@ -3537,6 +3552,7 @@ mod little_frame_tests {
             engine.emit(EngineEvent::HiddenByExtensionChanged {
                 tab: bound,
                 hidden: true,
+                extension: None,
             });
             app.pump();
             app.pump();
