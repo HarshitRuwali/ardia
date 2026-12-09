@@ -51,6 +51,7 @@ class TabState : public content::WebContentsObserver,
 
   void Send(std::string_view name, base::DictValue data);
   void SendHiddenByExtension();
+  void SendHiddenByExtensionNow();
   void NoteNavigation();
   void SetSampledTheme(std::optional<page_theme::Sample> sample,
                        content::WeakDocumentPtr document);

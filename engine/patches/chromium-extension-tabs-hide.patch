@@ -28,9 +28,24 @@ with id" error.
 
 ExtensionTabUtil holds the state (a WebContentsUserData naming the extension that hid the tab, which also listens
 for the tab's activation and pinning) and a callback list, RegisterTabHiddenChangedCallback, that each host
-subscribes to once and looks the tab up in, so the app leaves hidden tabs out of the sidebar. The state is not
-saved: after a restart every tab is shown, and the extension hides them again from its own storage, as Simple Tab
-Groups does. A tab whose contents are replaced loses it, and the host then reports the tab shown. The permission id
+subscribes to once and looks the tab up in, so the app leaves hidden tabs out of the sidebar. Hosts persist it, as
+Firefox does across a restart: the hidden report names the extension (GetTabHiddenBy), the app saves that id with
+the tab in its own session, and on restore calls HideTabForExtension, which hides the tab exactly as that
+extension's tabs.hide would when the extension is enabled and holds tabs or tabHide. While extensions are still
+loading, or the extension is terminated, the request waits on the tab and applies when the extension loads; it is
+dropped when the extension is uninstalled, disabled or blocklisted, loads without the permission, is still missing
+once the extension system is ready, or when the tab is shown, activated or pinned first. A host that subscribes to
+RegisterPendingTabHideDroppedCallback hears of every pending hide that ends without hiding the tab, so the app can
+show a tab it kept out of the sidebar while it waited. Chromium's own session service does not save the state, so the legacy shell shows every tab after a restart. A tab whose contents are
+replaced loses it, and the host then reports the tab shown.
+
+On a host where each tab is alone in its own window, tabs.update(id, {active: true}) changes nothing in Chromium,
+so a host that draws the tabs itself subscribes to RegisterTabActivationRequestedCallback. When it asks for
+active (or the legacy selected) on a tab that is not on screen, tabs.update tells those hosts and answers once a
+host runs the done closure it got (the requested tab is on screen and the tab it replaced is off it) or after one
+second, whichever comes first, so a tabs.hide of the previous tab right after it is accepted. A tab closed
+meanwhile answers with the usual "No tab with id" error. With no host subscribed (Chromium's own UI, the Mac app)
+tabs.update answers at once, as before. The permission id
 is 999, below Helium's 1000, because the permission enum feeds an enumeration histogram whose largest value must
 stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past Helium's.
 
@@ -48,7 +63,15 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
          </message>
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
-@@ -739,6 +739,11 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+@@ -12,6 +12,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/types/expected.h"
+ #include "base/types/expected_macros.h"
+@@ -739,6 +740,11 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
      return false;
    }
  
@@ -60,7 +83,46 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
    if (query_info_.group_id.has_value()) {
      std::optional<tab_groups::TabGroupId> group = candidate_tab->GetGroup();
      if (query_info_.group_id.value() == -1) {
-@@ -2319,6 +2324,92 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
+@@ -1516,9 +1522,38 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+ #endif
+   }
+ 
++  if (params->update_properties.active.value_or(
++          params->update_properties.selected.value_or(false))) {
++    base::RepeatingClosure respond =
++        base::BindRepeating(&TabsUpdateFunction::RespondAfterActivation,
++                            base::WrapRefCounted(this),
++                            original_contents->GetWeakPtr(), tab_id);
++    if (ExtensionTabUtil::RequestTabActivation(
++            original_contents,
++            base::BindPostTaskToCurrentDefault(base::OnceClosure(respond)))) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, std::move(respond), base::Seconds(1));
++      return RespondLater();
++    }
++  }
++
+   return RespondNow(GetResult(original_contents));
+ }
+ 
++void TabsUpdateFunction::RespondAfterActivation(
++    base::WeakPtr<content::WebContents> contents,
++    int tab_id) {
++  if (did_respond()) {
++    return;
++  }
++  if (!contents) {
++    Respond(Error(ErrorUtils::FormatErrorMessage(
++        kTabNotFoundError, base::NumberToString(tab_id))));
++    return;
++  }
++  Respond(GetResult(contents.get()));
++}
++
+ bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
+                                              content::WebContents*& contents,
+                                              std::string& error) {
+@@ -2319,6 +2354,92 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
    return true;
  }
  
@@ -155,7 +217,25 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  ExtensionFunction::ResponseAction TabsCreateSplitFunction::Run() {
 --- a/chrome/browser/extensions/api/tabs/tabs_api.h
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.h
-@@ -229,6 +229,16 @@ class TabsUngroupFunction : public ExtensionFunction {
+@@ -11,6 +11,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/types/expected.h"
+ #include "base/values.h"
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+@@ -182,6 +183,9 @@ class TabsUpdateFunction : public ExtensionFunction {
+                             ::tabs::TabInterface& target_tab,
+                             std::string& error);
+ 
++  void RespondAfterActivation(base::WeakPtr<content::WebContents> contents,
++                              int tab_id);
++
+   DECLARE_EXTENSION_FUNCTION("tabs.update", TABS_UPDATE)
+ };
+ class TabsMoveFunction : public ExtensionFunction {
+@@ -229,6 +233,16 @@ class TabsUngroupFunction : public ExtensionFunction {
    bool UngroupTab(int tab_id, std::string* error);
    DECLARE_EXTENSION_FUNCTION("tabs.ungroup", TABS_UNGROUP)
  };
@@ -229,15 +309,17 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
-@@ -16,17 +16,24 @@
+@@ -16,17 +16,26 @@
  #include "base/auto_reset.h"
  #include "base/containers/fixed_flat_set.h"
  #include "base/hash/hash.h"
 +#include "base/memory/raw_ptr.h"
 +#include "base/memory/weak_ptr.h"
  #include "base/metrics/histogram_functions.h"
++#include "base/memory/ref_counted.h"
 +#include "base/no_destructor.h"
  #include "base/notimplemented.h"
++#include "base/one_shot_event.h"
 +#include "base/scoped_observation.h"
  #include "base/strings/string_number_conversions.h"
  #include "base/strings/stringprintf.h"
@@ -254,7 +336,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
  #include "chrome/browser/tab_list/tab_list_interface.h"
-@@ -53,8 +60,19 @@
+@@ -53,8 +62,20 @@
  #include "content/public/browser/navigation_entry.h"
  #include "content/public/browser/render_process_host.h"
  #include "content/public/browser/web_contents.h"
@@ -266,6 +348,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +#include "extensions/browser/extension_prefs_observer.h"
 +#include "extensions/browser/extension_registry.h"
 +#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/browser/extension_system.h"
  #include "extensions/browser/extension_util.h"
 +#include "extensions/browser/load_error_reporter.h"
 +#include "extensions/browser/permissions_manager.h"
@@ -274,7 +357,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  #include "extensions/buildflags/buildflags.h"
  #include "extensions/common/constants.h"
  #include "extensions/common/error_utils.h"
-@@ -78,6 +96,7 @@
+@@ -78,6 +99,7 @@
  // nogncheck
  #include "chrome/browser/ui/navigator/browser_navigator_params.h"  // nogncheck
  #include "chrome/browser/ui/recently_audible_helper.h"             // nogncheck
@@ -282,7 +365,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  #include "chrome/browser/ui/tabs/tab_enums.h"                      // nogncheck
  #include "chrome/browser/ui/tabs/tab_group_model.h"                // nogncheck
  #include "chrome/browser/ui/tabs/tab_strip_model.h"                // nogncheck
-@@ -297,6 +316,228 @@ bool HiddenFromExtensions(WindowController* window) {
+@@ -297,6 +319,378 @@ bool HiddenFromExtensions(WindowController* window) {
           g_ardia_hidden_from_extensions(window->GetBrowserWindowInterface());
  }
  
@@ -290,6 +373,23 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +TabHiddenChangedCallbacks() {
 +  static base::NoDestructor<
 +      base::RepeatingCallbackList<void(content::WebContents*)>>
++      callbacks;
++  return *callbacks;
++}
++
++base::RepeatingCallbackList<void(content::WebContents*)>&
++PendingTabHideDroppedCallbacks() {
++  static base::NoDestructor<
++      base::RepeatingCallbackList<void(content::WebContents*)>>
++      callbacks;
++  return *callbacks;
++}
++
++base::RepeatingCallbackList<void(content::WebContents*,
++                                 const base::RepeatingClosure&)>&
++TabActivationRequestedCallbacks() {
++  static base::NoDestructor<base::RepeatingCallbackList<void(
++      content::WebContents*, const base::RepeatingClosure&)>>
 +      callbacks;
 +  return *callbacks;
 +}
@@ -369,6 +469,122 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +         permissions->HasAPIPermission(mojom::APIPermissionID::kTabHide);
 +}
 +
++bool MayHideTabIn(const Extension& extension, content::WebContents* contents) {
++  content::BrowserContext* context = contents->GetBrowserContext();
++  if (!MayHideTabs(extension) ||
++      (context->IsOffTheRecord() &&
++       !util::IsIncognitoEnabled(extension.id(), context))) {
++    return false;
++  }
++  WindowController* window = ExtensionTabUtil::GetWindowControllerOfTab(contents);
++  return window && window->IsVisibleToTabsAPIForExtension(&extension, false);
++}
++
++void DropPendingHideOnActivation(tabs::TabInterface* tab);
++void DropPendingHideOnPin(tabs::TabInterface* tab, bool pinned);
++
++class PendingTabHide : public content::WebContentsUserData<PendingTabHide> {
++ public:
++  PendingTabHide(const PendingTabHide&) = delete;
++  PendingTabHide& operator=(const PendingTabHide&) = delete;
++  ~PendingTabHide() override = default;
++
++  const ExtensionId& extension_id() const { return extension_id_; }
++
++ private:
++  friend class content::WebContentsUserData<PendingTabHide>;
++
++  PendingTabHide(content::WebContents* contents,
++                 tabs::TabInterface* tab,
++                 const ExtensionId& extension_id)
++      : content::WebContentsUserData<PendingTabHide>(*contents),
++        extension_id_(extension_id),
++        activated_subscription_(tab->RegisterDidActivate(
++            base::BindRepeating(&DropPendingHideOnActivation))),
++        pinned_subscription_(tab->RegisterPinnedStateChanged(
++            base::BindRepeating(&DropPendingHideOnPin))) {}
++
++  const ExtensionId extension_id_;
++  base::CallbackListSubscription activated_subscription_;
++  base::CallbackListSubscription pinned_subscription_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(PendingTabHide);
++
++void DropPendingHide(content::WebContents* contents) {
++  if (contents && PendingTabHide::FromWebContents(contents)) {
++    contents->RemoveUserData(PendingTabHide::UserDataKey());
++    PendingTabHideDroppedCallbacks().Notify(contents);
++  }
++}
++
++void DropPendingHideOnActivation(tabs::TabInterface* tab) {
++  content::WebContents* contents = tab->GetContents();
++  if (contents && !TabShownByHost::FromWebContents(contents)) {
++    DropPendingHide(contents);
++  }
++}
++
++void DropPendingHideOnPin(tabs::TabInterface* tab, bool pinned) {
++  if (pinned) {
++    DropPendingHide(tab->GetContents());
++  }
++}
++
++std::vector<base::WeakPtr<content::WebContents>> TabsWaitingToHide(
++    Profile* profile,
++    base::RepeatingCallback<bool(const ExtensionId&)> waits_for) {
++  std::vector<base::WeakPtr<content::WebContents>> waiting;
++  ExtensionTabUtil::ForEachTab(base::BindRepeating(
++      [](Profile* profile,
++         const base::RepeatingCallback<bool(const ExtensionId&)>& waits_for,
++         std::vector<base::WeakPtr<content::WebContents>>* waiting,
++         content::WebContents* contents) {
++        const PendingTabHide* pending =
++            PendingTabHide::FromWebContents(contents);
++        if (pending && waits_for.Run(pending->extension_id()) &&
++            profile->IsSameOrParent(
++                Profile::FromBrowserContext(contents->GetBrowserContext()))) {
++          waiting->push_back(contents->GetWeakPtr());
++        }
++      },
++      base::Unretained(profile), waits_for, base::Unretained(&waiting)));
++  return waiting;
++}
++
++base::RepeatingCallback<bool(const ExtensionId&)> WaitsFor(
++    const ExtensionId& extension_id) {
++  return base::BindRepeating(
++      [](const ExtensionId& wanted, const ExtensionId& id) {
++        return id == wanted;
++      },
++      extension_id);
++}
++
++void ApplyPendingHides(Profile* profile, const Extension& extension) {
++  for (const base::WeakPtr<content::WebContents>& contents :
++       TabsWaitingToHide(profile, WaitsFor(extension.id()))) {
++    if (!contents) {
++      continue;
++    }
++    if (!MayHideTabIn(extension, contents.get()) ||
++        !ExtensionTabUtil::HideTab(contents.get(), extension.id())) {
++      DropPendingHide(contents.get());
++    }
++  }
++}
++
++void DropPendingHides(
++    Profile* profile,
++    base::RepeatingCallback<bool(const ExtensionId&)> waits_for) {
++  for (const base::WeakPtr<content::WebContents>& contents :
++       TabsWaitingToHide(profile, std::move(waits_for))) {
++    DropPendingHide(contents.get());
++  }
++}
++
 +class HiddenTabsRestorer : public base::SupportsUserData::Data,
 +                           public ExtensionRegistryObserver,
 +                           public ExtensionPrefsObserver,
@@ -389,6 +605,9 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +    prefs_observation_.Observe(ExtensionPrefs::Get(profile));
 +    permissions_observation_.Observe(PermissionsManager::Get(profile));
 +    load_error_observation_.Observe(LoadErrorReporter::GetInstance());
++    ExtensionSystem::Get(profile)->ready().Post(
++        FROM_HERE, base::BindOnce(&HiddenTabsRestorer::OnExtensionsReady,
++                                  weak_factory_.GetWeakPtr()));
 +  }
 +  HiddenTabsRestorer(const HiddenTabsRestorer&) = delete;
 +  HiddenTabsRestorer& operator=(const HiddenTabsRestorer&) = delete;
@@ -399,6 +618,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +    if (!MayHideTabs(*extension)) {
 +      ExtensionTabUtil::ShowTabsHiddenBy(profile_, extension->id());
 +    }
++    ApplyPendingHides(profile_, *extension);
 +  }
 +
 +  void OnExtensionUnloaded(content::BrowserContext* browser_context,
@@ -497,6 +717,18 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 + private:
 +  static constexpr int kUserDataKey = 0;
 +
++  void OnExtensionsReady() {
++    ExtensionRegistry* registry = ExtensionRegistry::Get(profile_);
++    DropPendingHides(
++        profile_, base::BindRepeating(
++                      [](ExtensionRegistry* registry, const ExtensionId& id) {
++                        return !registry->GetExtensionById(
++                            id, ExtensionRegistry::ENABLED |
++                                    ExtensionRegistry::TERMINATED);
++                      },
++                      base::Unretained(registry)));
++  }
++
 +  raw_ptr<Profile> profile_;
 +  base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
 +      observation_{this};
@@ -506,12 +738,13 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +      permissions_observation_{this};
 +  base::ScopedObservation<LoadErrorReporter, LoadErrorReporter::Observer>
 +      load_error_observation_{this};
++  base::WeakPtrFactory<HiddenTabsRestorer> weak_factory_{this};
 +};
 +
  }  // namespace
  
  WindowController* ExtensionTabUtil::GetControllerFromWindowID(
-@@ -385,6 +626,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+@@ -385,6 +779,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
    tab_object.selected = is_active;
    tab_object.highlighted = tab_interface && tab_interface->IsSelected();
    tab_object.pinned = tab_interface && tab_interface->IsPinned();
@@ -519,7 +752,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  
    tab_object.group_id = -1;
    if (tab_interface) {
-@@ -1338,4 +1580,91 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
+@@ -1338,4 +1733,188 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
    return base::AutoReset<bool>(&g_disable_tab_list_editing_for_testing, true);
  }
  
@@ -552,6 +785,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +    return false;
 +  }
 +  HiddenTabsRestorer::EnsureFor(contents->GetBrowserContext());
++  contents->RemoveUserData(PendingTabHide::UserDataKey());
 +  TabHiddenState::CreateForWebContents(
 +      contents, tabs::TabInterface::MaybeGetFromContents(contents),
 +      extension_id);
@@ -560,7 +794,14 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +}
 +
 +bool ExtensionTabUtil::ShowTab(content::WebContents* contents) {
++  const bool was_pending = contents && PendingTabHide::FromWebContents(contents);
++  if (was_pending) {
++    contents->RemoveUserData(PendingTabHide::UserDataKey());
++  }
 +  if (!IsTabHidden(contents)) {
++    if (was_pending) {
++      PendingTabHideDroppedCallbacks().Notify(contents);
++    }
 +    return false;
 +  }
 +  contents->RemoveUserData(TabHiddenState::UserDataKey());
@@ -590,6 +831,53 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +      ShowTab(contents.get());
 +    }
 +  }
++  DropPendingHides(profile, WaitsFor(extension_id));
++}
++
++std::optional<ExtensionId> ExtensionTabUtil::GetTabHiddenBy(
++    content::WebContents* contents) {
++  const TabHiddenState* state =
++      contents ? TabHiddenState::FromWebContents(contents) : nullptr;
++  return state ? std::optional<ExtensionId>(state->hidden_by())
++               : std::nullopt;
++}
++
++ExtensionTabUtil::HideForExtensionResult
++ExtensionTabUtil::HideTabForExtension(content::WebContents* contents,
++                                      const ExtensionId& extension_id) {
++  if (!contents || extension_id.empty()) {
++    return HideForExtensionResult::kRefused;
++  }
++  if (const TabHiddenState* state = TabHiddenState::FromWebContents(contents)) {
++    return state->hidden_by() == extension_id
++               ? HideForExtensionResult::kHidden
++               : HideForExtensionResult::kRefused;
++  }
++  if (!CanHideTab(contents)) {
++    return HideForExtensionResult::kRefused;
++  }
++  content::BrowserContext* context = contents->GetBrowserContext();
++  ExtensionRegistry* registry = ExtensionRegistry::Get(context);
++  if (const Extension* extension =
++          registry->enabled_extensions().GetByID(extension_id)) {
++    return MayHideTabIn(*extension, contents) && HideTab(contents, extension_id)
++               ? HideForExtensionResult::kHidden
++               : HideForExtensionResult::kRefused;
++  }
++  const bool may_load_later =
++      registry->terminated_extensions().Contains(extension_id) ||
++      (!ExtensionSystem::Get(context)->is_ready() &&
++       !registry->GetExtensionById(extension_id,
++                                   ExtensionRegistry::EVERYTHING));
++  if (!may_load_later) {
++    return HideForExtensionResult::kRefused;
++  }
++  HiddenTabsRestorer::EnsureFor(context);
++  contents->RemoveUserData(PendingTabHide::UserDataKey());
++  PendingTabHide::CreateForWebContents(
++      contents, tabs::TabInterface::MaybeGetFromContents(contents),
++      extension_id);
++  return HideForExtensionResult::kPending;
 +}
 +
 +void ExtensionTabUtil::SetTabShownByHost(content::WebContents* contents,
@@ -604,16 +892,63 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +  }
 +}
 +
++bool ExtensionTabUtil::RequestTabActivation(content::WebContents* contents,
++                                            base::OnceClosure done) {
++  if (!contents || TabActivationRequestedCallbacks().empty()) {
++    return false;
++  }
++  if (const TabShownByHost* host = TabShownByHost::FromWebContents(contents);
++      host && host->shown) {
++    return false;
++  }
++  TabActivationRequestedCallbacks().Notify(
++      contents,
++      base::BindRepeating(
++          [](const scoped_refptr<base::RefCountedData<base::OnceClosure>>&
++                 done) {
++            if (done->data) {
++              std::move(done->data).Run();
++            }
++          },
++          base::MakeRefCounted<base::RefCountedData<base::OnceClosure>>(
++              std::move(done))));
++  return true;
++}
++
++base::CallbackListSubscription
++ExtensionTabUtil::RegisterTabActivationRequestedCallback(
++    base::RepeatingCallback<void(content::WebContents*, base::OnceClosure)>
++        callback) {
++  return TabActivationRequestedCallbacks().Add(base::BindRepeating(
++      [](const base::RepeatingCallback<void(content::WebContents*,
++                                            base::OnceClosure)>& callback,
++         content::WebContents* contents, const base::RepeatingClosure& done) {
++        callback.Run(contents, base::OnceClosure(done));
++      },
++      std::move(callback)));
++}
++
 +base::CallbackListSubscription
 +ExtensionTabUtil::RegisterTabHiddenChangedCallback(
 +    base::RepeatingCallback<void(content::WebContents*)> callback) {
 +  return TabHiddenChangedCallbacks().Add(std::move(callback));
 +}
 +
++base::CallbackListSubscription
++ExtensionTabUtil::RegisterPendingTabHideDroppedCallback(
++    base::RepeatingCallback<void(content::WebContents*)> callback) {
++  return PendingTabHideDroppedCallbacks().Add(std::move(callback));
++}
++
  }  // namespace extensions
 --- a/chrome/browser/extensions/extension_tab_util.h
 +++ b/chrome/browser/extensions/extension_tab_util.h
-@@ -10,6 +10,7 @@
+@@ -6,10 +6,12 @@
+ #define CHROME_BROWSER_EXTENSIONS_EXTENSION_TAB_UTIL_H_
+ 
+ #include <memory>
++#include <optional>
+ #include <string>
  #include <vector>
  
  #include "base/auto_reset.h"
@@ -621,7 +956,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  #include "base/functional/callback.h"
  #include "base/types/expected.h"
  #include "base/values.h"
-@@ -20,6 +21,7 @@
+@@ -20,6 +22,7 @@
  #include "components/tab_groups/tab_group_color.h"  // nogncheck
  #include "components/tab_groups/tab_group_id.h"     // nogncheck
  #include "extensions/buildflags/buildflags.h"
@@ -629,7 +964,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  #include "extensions/common/mojom/context_type.mojom-forward.h"
  #include "ui/base/window_open_disposition.h"
  
-@@ -330,6 +332,17 @@ class ExtensionTabUtil {
+@@ -330,6 +333,30 @@ class ExtensionTabUtil {
    // Disables editing of the tab list for testing purposes. This will be reset
    // when the returned AutoReset<> goes out of scope.
    static base::AutoReset<bool> DisableTabListEditingForTesting();
@@ -641,9 +976,22 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
 +  static bool ShowTab(content::WebContents* contents);
 +  static void ShowTabsHiddenBy(content::BrowserContext* context,
 +                               const ExtensionId& extension_id);
++  static std::optional<ExtensionId> GetTabHiddenBy(
++      content::WebContents* contents);
++  enum class HideForExtensionResult { kHidden, kPending, kRefused };
++  static HideForExtensionResult HideTabForExtension(
++      content::WebContents* contents,
++      const ExtensionId& extension_id);
 +  static void SetTabShownByHost(content::WebContents* contents, bool shown);
 +  static base::CallbackListSubscription RegisterTabHiddenChangedCallback(
 +      base::RepeatingCallback<void(content::WebContents*)> callback);
++  static base::CallbackListSubscription RegisterPendingTabHideDroppedCallback(
++      base::RepeatingCallback<void(content::WebContents*)> callback);
++  static bool RequestTabActivation(content::WebContents* contents,
++                                   base::OnceClosure done);
++  static base::CallbackListSubscription RegisterTabActivationRequestedCallback(
++      base::RepeatingCallback<void(content::WebContents*, base::OnceClosure)>
++          callback);
  };
  
  }  // namespace extensions

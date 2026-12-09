@@ -96,6 +96,9 @@ pub enum TabCommand {
     },
     NoteInShownSlot,
     ShowHiddenByExtension,
+    HideForExtension {
+        extension: String,
+    },
     SetTemporary {
         temporary: bool,
     },
@@ -124,6 +127,9 @@ impl TabCommand {
             {
                 Err(EngineError::bad_argument("a frame call needs a frame"))
             }
+            Self::HideForExtension { extension } if extension.trim().is_empty() => Err(
+                EngineError::bad_argument("a hide for an extension names the extension"),
+            ),
             _ => Ok(()),
         }
     }
@@ -168,6 +174,7 @@ impl TabCommand {
             Self::NoteShown { .. } => "noteShown",
             Self::NoteInShownSlot => "noteInShownSlot",
             Self::ShowHiddenByExtension => "showHiddenByExtension",
+            Self::HideForExtension { .. } => "hideForExtension",
             Self::SetTemporary { .. } => "setTemporary",
             Self::SetTemporarySource { .. } => "setTemporarySource",
         }
@@ -445,12 +452,36 @@ mod tests {
             },
             TabCommand::SetTemporarySource { source: None },
             TabCommand::NoteInShownSlot,
+            TabCommand::HideForExtension {
+                extension: "abc".into(),
+            },
         ];
         for command in commands {
             assert_eq!(
                 serde_json::to_value(&command).unwrap()["op"],
                 json!(command.name())
             );
+        }
+    }
+
+    #[test]
+    fn a_hide_for_an_extension_is_the_hide_for_extension_route_naming_the_extension() {
+        let hide = TabCommand::HideForExtension {
+            extension: "abcdefghijklmnopabcdefghijklmnop".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&hide).unwrap(),
+            json!({"op": "hideForExtension", "extension": "abcdefghijklmnopabcdefghijklmnop"})
+        );
+        assert_eq!(hide.validate(), Ok(()));
+        for blank in ["", "  "] {
+            assert!(matches!(
+                TabCommand::HideForExtension {
+                    extension: blank.into()
+                }
+                .validate(),
+                Err(EngineError::BadArgument(_))
+            ));
         }
     }
 

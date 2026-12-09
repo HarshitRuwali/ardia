@@ -448,6 +448,10 @@ void TabBridge::EnsureHiddenObserved() {
       extensions::ExtensionTabUtil::RegisterTabHiddenChangedCallback(
           base::BindRepeating(&TabBridge::OnHiddenByExtensionChanged,
                               base::Unretained(this)));
+  pending_hide_dropped_subscription_ =
+      extensions::ExtensionTabUtil::RegisterPendingTabHideDroppedCallback(
+          base::BindRepeating(&TabBridge::OnHiddenByExtensionChanged,
+                              base::Unretained(this)));
 }
 
 void TabBridge::OnHiddenByExtensionChanged(content::WebContents* contents) {

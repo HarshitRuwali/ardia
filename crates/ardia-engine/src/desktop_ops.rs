@@ -623,6 +623,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .map(|_| ())
     }
 
+    pub(super) fn tab_op_answer(
+        &self,
+        tab: EngineTabId,
+        command: &TabCommand,
+    ) -> EngineResult<Value> {
+        self.now("tab.op", self.tab_target(tab, payload_of(command)?))
+    }
+
     pub(super) fn tab_action_op(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool> {
         let answer = self.now("tab.op", self.tab_target(tab, payload_of(&action)?))?;
         answer
@@ -1159,6 +1167,102 @@ mod tests {
                 .tab_command(s.tab, TabCommand::ShowHiddenByExtension)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn hiding_a_tab_again_for_an_extension_is_a_tab_op_with_its_answer() {
+        let s = setup(true);
+        assert!(s.engine.supports_hide_for_extension());
+        let key = key_of(&s);
+        answer(
+            &s.host,
+            "tab.op hideForExtension",
+            json!({ "hidden": true, "pending": false }),
+        );
+        assert_eq!(
+            s.engine.hide_for_extension(s.tab, "stg"),
+            Ok(ExtensionHide {
+                hidden: true,
+                pending: false
+            })
+        );
+        assert_eq!(
+            last(&s.host),
+            (
+                "tab.op".into(),
+                json!({ "op": "hideForExtension", "key": key, "extension": "stg" }),
+                WINDOW
+            )
+        );
+        answer(
+            &s.host,
+            "tab.op hideForExtension",
+            json!({ "hidden": false, "pending": false }),
+        );
+        assert_eq!(
+            s.engine.hide_for_extension(s.tab, "stg"),
+            Ok(ExtensionHide::default())
+        );
+        answer(
+            &s.host,
+            "tab.op hideForExtension",
+            json!({ "error": "unsupported" }),
+        );
+        assert!(matches!(
+            s.engine.tab_command(
+                s.tab,
+                TabCommand::HideForExtension {
+                    extension: "stg".into()
+                }
+            ),
+            Err(EngineError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn the_windows_host_hides_a_tab_again_for_an_extension_through_a_tab_call() {
+        let s = setup_host(Host {
+            windows: true,
+            ..Host::default()
+        });
+        assert!(s.engine.supports_hide_for_extension());
+        let key = key_of(&s);
+        answer(&s.host, "tab.call ", json!({ "hidden": "1", "pending": 0 }));
+        assert_eq!(
+            s.engine.hide_for_extension(s.tab, "stg"),
+            Ok(ExtensionHide {
+                hidden: true,
+                pending: false
+            })
+        );
+        assert_eq!(
+            last(&s.host),
+            (
+                "tab.call".into(),
+                json!({ "method": "hideForExtension", "key": key, "extension": "stg" }),
+                WINDOW
+            )
+        );
+    }
+
+    #[test]
+    fn a_v1_host_is_never_asked_to_hide_a_tab_again() {
+        let s = setup(false);
+        assert!(!s.engine.supports_hide_for_extension());
+        assert!(matches!(
+            s.engine.hide_for_extension(s.tab, "stg"),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(matches!(
+            s.engine.tab_command(
+                s.tab,
+                TabCommand::HideForExtension {
+                    extension: "stg".into()
+                }
+            ),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(s.host.calls.lock().is_empty(), "nothing went to the host");
     }
 
     #[test]

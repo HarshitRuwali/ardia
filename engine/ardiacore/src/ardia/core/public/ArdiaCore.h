@@ -418,8 +418,10 @@ ARDIACORE_EXPORT
 - (NSDictionary<NSString*, NSDictionary*>*)actionStatesForExtensions:(NSArray<NSString*>*)extensionIds;
 - (nullable NSString*)sidePanelURLForExtension:(NSString*)extensionId;
 @property(readonly) BOOL hiddenByExtension;
+@property(readonly, nullable) NSString* hiddenByExtensionId;
 - (void)setShownByHostForExtensions:(BOOL)shown;
 - (void)showHiddenByExtension;
+- (NSDictionary<NSString*, NSNumber*>*)hideForExtension:(NSString*)extensionId;
 @end
 
 typedef NS_ENUM(NSInteger, ArdiaCorePageScrollAck) {

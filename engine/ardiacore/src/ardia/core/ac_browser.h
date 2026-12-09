@@ -452,6 +452,7 @@ class TabBridge : public content::WebContentsObserver,
   raw_ptr<find_in_page::FindTabHelper> find_helper_ = nullptr;
   base::CallbackListSubscription audible_subscription_;
   base::CallbackListSubscription hidden_subscription_;
+  base::CallbackListSubscription pending_hide_dropped_subscription_;
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
 

@@ -403,6 +403,11 @@ bool Hosted() {
   return gHostInstalled.load(std::memory_order_acquire);
 }
 
+NSString *HidingExtension(ArdiaCoreTab *tab) {
+  if (!tab.hiddenByExtension || ![tab respondsToSelector:@selector(hiddenByExtensionId)]) return nil;
+  return tab.hiddenByExtensionId;
+}
+
 void Emit(NSDictionary *event) {
   if (!Hosted() || !gHost.event) return;
   @try {
@@ -1681,7 +1686,10 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 }
 
 - (void)tabDidChangeHiddenByExtension:(ArdiaCoreTab *)tab {
-  Emit(@{@"event" : @"hiddenByExtension", @"tab" : @(TabIdent(tab)), @"hidden" : @(tab.hiddenByExtension)});
+  NSMutableDictionary *event =
+      [@{@"event" : @"hiddenByExtension", @"tab" : @(TabIdent(tab)), @"hidden" : @(tab.hiddenByExtension)} mutableCopy];
+  if (NSString *extension = HidingExtension(tab)) event[@"extension"] = extension;
+  Emit(event);
 }
 
 - (void)tabDidChangeSecurity:(ArdiaCoreTab *)tab {
@@ -2665,6 +2673,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"mediaCaptureSourceId" : tab.mediaCaptureSourceId ?: NSNull.null,
     @"hasDevTools" : @(tab.devToolsView != nil),
     @"hiddenByExtension" : @(tab.hiddenByExtension),
+    @"extension" : HidingExtension(tab) ?: NSNull.null,
   };
 }
 
@@ -2839,6 +2848,11 @@ NSDictionary<NSString *, TabOp> *TabOps() {
       @"showHiddenByExtension" : ^id(ArdiaCoreTab *tab, NSDictionary *) {
         if ([tab respondsToSelector:@selector(showHiddenByExtension)]) [tab showHiddenByExtension];
         return nil;
+      },
+      @"hideForExtension" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
+        NSString *extension = Str(a, @"extension");
+        if (![tab respondsToSelector:@selector(hideForExtension:)]) return @{@"hidden" : @NO, @"pending" : @NO};
+        return [tab hideForExtension:extension];
       },
       @"noteInShownSlot" : ^id(ArdiaCoreTab *tab, NSDictionary *) {
         [tab noteInShownSlot];

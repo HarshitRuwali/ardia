@@ -108,16 +108,39 @@ void TabState::Send(std::string_view name, base::DictValue data) {
   Emit("tab", std::move(payload));
 }
 
+namespace {
+
+base::DictValue HiddenByExtensionData(content::WebContents* contents,
+                                      bool hidden) {
+  base::DictValue data;
+  data.Set("hidden", hidden);
+  if (std::optional<extensions::ExtensionId> extension =
+          extensions::ExtensionTabUtil::GetTabHiddenBy(contents);
+      hidden && extension) {
+    data.Set("extension", *extension);
+  }
+  return data;
+}
+
+}
+
 void TabState::SendHiddenByExtension() {
   if (key_.empty() || !web_contents()) {
     return;
   }
   if (std::optional<bool> hidden = hidden_report_.Change(
           extensions::ExtensionTabUtil::IsTabHidden(web_contents()))) {
-    base::DictValue data;
-    data.Set("hidden", *hidden);
-    Send("hiddenByExtension", std::move(data));
+    Send("hiddenByExtension", HiddenByExtensionData(web_contents(), *hidden));
   }
+}
+
+void TabState::SendHiddenByExtensionNow() {
+  if (key_.empty() || !web_contents()) {
+    return;
+  }
+  const bool hidden = extensions::ExtensionTabUtil::IsTabHidden(web_contents());
+  hidden_report_.Change(hidden);
+  Send("hiddenByExtension", HiddenByExtensionData(web_contents(), hidden));
 }
 
 void TabState::NoteNavigation() {

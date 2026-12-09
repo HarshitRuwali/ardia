@@ -276,6 +276,7 @@ pub enum EngineEvent {
     HiddenByExtensionChanged {
         tab: EngineTabId,
         hidden: bool,
+        extension: Option<String>,
     },
     Unresponsive {
         tab: EngineTabId,
