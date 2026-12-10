@@ -420,8 +420,8 @@ impl AppCoordinator {
         }
         self.bridge.lock().lifecycle.end_pass();
         self.note_shown_tabs(&state, ardia_state::store::now_ms());
-        self.rehide_restored_tabs(&state, &engine);
         self.open_background_tabs_for_extensions(&state, &engine);
+        self.rehide_restored_tabs(&state, &engine);
         self.show_hidden_tabs_in_view(&state, &engine);
         self.release_closed_hidden_pages();
         if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {

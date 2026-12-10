@@ -1,9 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-use ardia_engine::{BrowserEngine, EngineProfileId, EngineTabId, EngineWindowId};
+use ardia_engine::{BrowserEngine, EngineProfileId, EngineTabId, EngineWindowId, LazyTab};
 use ardia_state::model::PageKind;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::WindowKind;
@@ -79,7 +78,7 @@ impl AppCoordinator {
         state: &BrowserState,
         engine: &Arc<dyn BrowserEngine>,
     ) {
-        if !engine.supports_lazy_tabs() || !self.first_window_tabs_shown.load(Ordering::Acquire) {
+        if !engine.supports_lazy_tabs() {
             return;
         }
         let shown = crate::tab_lifecycle::shown_everywhere(state);
@@ -97,7 +96,9 @@ impl AppCoordinator {
                 else {
                     continue;
                 };
-                if !crate::extension_hides::restorable(self, listed)
+                let blank =
+                    crate::tab_lifecycle::is_blank_new_tab(listed) && !listed.is_incognito();
+                if !(blank || crate::extension_hides::restorable(self, listed))
                     || self.engine_tab(tab).is_some()
                 {
                     continue;
@@ -118,7 +119,12 @@ impl AppCoordinator {
                     self.mark_dirty();
                     return;
                 }
-                if self.open_in_background(listed, engine) {
+                let tried = if blank {
+                    self.open_blank_for_extensions(listed, engine)
+                } else {
+                    self.open_in_background(listed, engine)
+                };
+                if tried {
                     opened += 1;
                 }
             }
@@ -151,6 +157,44 @@ impl AppCoordinator {
         self.bridge.lock().background_opens.remove(tab);
         self.open_unloaded_for_extensions(tab, listed, engine, engine_window, profile, None);
         true
+    }
+
+    fn open_blank_for_extensions(&self, listed: &Tab, engine: &Arc<dyn BrowserEngine>) -> bool {
+        let tab = &listed.id;
+        let Some(engine_window) = self.engine_window(&listed.window_id) else {
+            return false;
+        };
+        let Some(profile) = self.resolve_profile(&listed.profile_id) else {
+            return false;
+        };
+        if self.engine_profile(&listed.profile_id) != Some(profile) {
+            return false;
+        }
+        self.bridge.lock().background_tried.insert(tab.clone());
+        let opened = engine.open_lazy_tab(
+            engine_window,
+            LazyTab {
+                url: ardia_state::tabs::BLANK_ADDRESS.to_owned(),
+                title: None,
+                state: None,
+                profile,
+            },
+        );
+        match opened {
+            Ok(engine_tab) => {
+                self.bind_tab_in(tab, engine_tab, &listed.window_id, Some(profile));
+                ardia_telemetry::counts::count(BACKGROUND_OPENED);
+                self.mark_dirty();
+            }
+            Err(problem) => log::info!("a restored New Tab couldn't be opened unloaded: {problem}"),
+        }
+        true
+    }
+
+    pub(crate) fn shows_new_tabs_to_extensions(&self, profile: &ProfileId) -> bool {
+        self.engine()
+            .is_some_and(|engine| engine.supports_lazy_tabs())
+            && self.profile_has_extensions(profile)
     }
 
     pub(crate) fn open_unloaded_for_extensions(
@@ -281,7 +325,7 @@ mod tests {
             Action::NewTab {
                 window: window.clone(),
                 tab: NewTab {
-                    url: Some(url.into()),
+                    url: Some(url.to_owned()).filter(|url| !url.is_empty()),
                     ..NewTab::default()
                 },
             },
@@ -296,11 +340,16 @@ mod tests {
         history: TabId,
         internal: TabId,
         asleep: TabId,
+        blank: TabId,
         front: TabId,
         extra: Vec<TabId>,
     }
 
     fn saved_session(extra: usize) -> Saved {
+        saved_session_in_front(extra, FRONT_URL)
+    }
+
+    fn saved_session_in_front(extra: usize, front_url: &str) -> Saved {
         let ids = IdGen::with_launch("saved");
         let mut state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), T0);
         let window = act(
@@ -319,6 +368,7 @@ mod tests {
         let history = open_tab(&mut state, &ids, &window, HISTORY_URL);
         let internal = open_tab(&mut state, &ids, &window, "ardia://bookmarks/");
         let asleep = open_tab(&mut state, &ids, &window, "https://asleep.example/");
+        let blank = open_tab(&mut state, &ids, &window, "");
         let extra = (0..extra)
             .map(|n| {
                 open_tab(
@@ -329,7 +379,7 @@ mod tests {
                 )
             })
             .collect();
-        let front = open_tab(&mut state, &ids, &window, FRONT_URL);
+        let front = open_tab(&mut state, &ids, &window, front_url);
         let Value::Object(doc) = state.to_session_value() else {
             panic!("a session is an object");
         };
@@ -344,6 +394,7 @@ mod tests {
             history,
             internal,
             asleep,
+            blank,
             front,
             extra,
         }
@@ -359,6 +410,15 @@ mod tests {
     fn launch(
         saved: Saved,
         data_dir: Option<&Path>,
+        before_start: impl FnOnce(&MockBrowserEngine),
+    ) -> Launch {
+        launch_with(saved, data_dir, false, before_start)
+    }
+
+    fn launch_with(
+        saved: Saved,
+        data_dir: Option<&Path>,
+        delays_new_tab_pages: bool,
         before_start: impl FnOnce(&MockBrowserEngine),
     ) -> Launch {
         let profiles = tempfile::tempdir().unwrap();
@@ -388,6 +448,7 @@ mod tests {
             engine.clone(),
             crate::coordinator::CoordinatorConfig {
                 scratch: true,
+                delays_new_tab_pages,
                 data_dir: data_dir.map(Path::to_path_buf),
                 ..Default::default()
             },
@@ -402,6 +463,23 @@ mod tests {
         };
         launched.settle();
         launched
+    }
+
+    fn blank_rows(saved: &Saved) -> usize {
+        saved
+            .state
+            .tabs
+            .values()
+            .filter(|tab| tab.url.is_empty() && tab.id != saved.front)
+            .count()
+    }
+
+    fn opened_by_extensions() -> BTreeSet<String> {
+        BTreeSet::from([
+            PLAIN_URL.to_owned(),
+            HISTORY_URL.to_owned(),
+            ardia_state::tabs::BLANK_ADDRESS.to_owned(),
+        ])
     }
 
     fn with_extension(engine: &MockBrowserEngine) {
@@ -480,8 +558,8 @@ mod tests {
         let l = launch(saved_session(0), None, with_extension);
         assert_eq!(
             l.lazy_urls(),
-            BTreeSet::from([PLAIN_URL.to_owned(), HISTORY_URL.to_owned()]),
-            "only the restorable background tabs, never the asleep or internal ones"
+            opened_by_extensions(),
+            "only the restorable background tabs and New Tabs, never the asleep or internal ones"
         );
         let history = l
             .lazy_opens()
@@ -507,10 +585,12 @@ mod tests {
         assert!(l.app.engine_tab(&l.saved.internal).is_none());
         assert!(l.app.engine_tab(&l.saved.asleep).is_none());
         assert!(l.app.engine_tab(&l.saved.front).is_some());
-        assert_eq!(opened(), 2);
+        assert!(l.app.engine_tab(&l.saved.blank).is_some());
+        let expected = 2 + blank_rows(&l.saved);
+        assert_eq!(opened(), expected as u64);
         l.app.reconcile();
         l.settle();
-        assert_eq!(l.lazy_opens().len(), 2, "each is opened once");
+        assert_eq!(l.lazy_opens().len(), expected, "each is opened once");
     }
 
     #[test]
@@ -520,6 +600,7 @@ mod tests {
         assert!(l.lazy_opens().is_empty());
         assert!(l.app.engine_tab(&l.saved.plain).is_none());
         assert!(l.app.engine_tab(&l.saved.history).is_none());
+        assert!(l.app.engine_tab(&l.saved.blank).is_none());
         assert_eq!(l.list_calls(), 1, "the extensions are listed once");
         l.app.reconcile();
         l.settle();
@@ -546,10 +627,7 @@ mod tests {
         with_extension(&l.engine);
         l.app.extensions_changed();
         l.settle();
-        assert_eq!(
-            l.lazy_urls(),
-            BTreeSet::from([PLAIN_URL.to_owned(), HISTORY_URL.to_owned()])
-        );
+        assert_eq!(l.lazy_urls(), opened_by_extensions());
     }
 
     #[test]
@@ -570,7 +648,7 @@ mod tests {
                 .contains(&MockCall::Tab(bound, TabCommand::LoadIfNeeded))
         );
         assert!(!l.engine.tab_info(bound).unwrap().discarded);
-        assert_eq!(l.lazy_opens().len(), 2);
+        assert_eq!(l.lazy_opens().len(), 2 + blank_rows(&l.saved));
     }
 
     #[test]
@@ -596,10 +674,7 @@ mod tests {
                 .iter()
                 .any(|held| held.kind.service_name() == Some("ac_extensions_list"))
         );
-        assert_eq!(
-            l.lazy_urls(),
-            BTreeSet::from([PLAIN_URL.to_owned(), HISTORY_URL.to_owned()])
-        );
+        assert_eq!(l.lazy_urls(), opened_by_extensions());
     }
 
     #[test]
@@ -636,7 +711,10 @@ mod tests {
             None,
             with_extension,
         );
-        assert_eq!(l.lazy_opens().len(), BACKGROUND_OPENS_PER_PASS + 8);
+        assert_eq!(
+            l.lazy_opens().len(),
+            l.saved.extra.len() + 2 + blank_rows(&l.saved)
+        );
         for tab in &l.saved.extra {
             assert!(l.app.engine_tab(tab).is_some());
         }
@@ -656,7 +734,7 @@ mod tests {
         assert!(l.lazy_opens().is_empty());
         assert_eq!(
             l.app.bridge.lock().background_tried.len(),
-            BACKGROUND_OPENS_PER_PASS + 8,
+            l.saved.extra.len() + 2 + blank_rows(&l.saved),
             "every restorable background tab was tried, past the first batch"
         );
         assert_eq!(l.history_reads(), 1);
@@ -667,6 +745,21 @@ mod tests {
         assert_eq!(l.history_reads(), 1, "a refused tab is not tried again");
         assert!(l.app.engine_tab(&l.saved.plain).is_none());
         assert!(l.app.engine_tab(&l.saved.history).is_none());
+    }
+
+    #[test]
+    fn a_selected_new_tab_reaches_the_engine_at_launch_only_when_an_extension_could_see_it() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let with = launch_with(saved_session_in_front(0, ""), None, true, with_extension);
+        assert!(
+            with.app.engine_tab(&with.saved.front).is_some(),
+            "the selected New Tab is a tab extensions can see"
+        );
+        let without = launch_with(saved_session_in_front(0, ""), None, true, |_| {});
+        assert!(
+            without.app.engine_tab(&without.saved.front).is_none(),
+            "with no extension the New Tab waits as before"
+        );
     }
 
     #[test]
