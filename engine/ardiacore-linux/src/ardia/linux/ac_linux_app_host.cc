@@ -2108,6 +2108,20 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return true;
   }
 
+  bool StaysWhereOpened(content::WebContents* contents, uint64_t parent) {
+    Browser* browser = BrowserOf(contents);
+    auto found = browser ? hosted_.find(browser) : hosted_.end();
+    if (found == hosted_.end() || found->second.parent != parent ||
+        found->second.profile !=
+            Profile::FromBrowserContext(contents->GetBrowserContext())) {
+      return false;
+    }
+    TabStripModel* model = browser->GetTabStripModel();
+    const int index = model->GetIndexOfWebContents(contents);
+    return index != TabStripModel::kNoTab && !model->GetOpenerOfTabAt(index) &&
+           !contents->GetFirstWebContentsInLiveOriginalOpenerChain();
+  }
+
   bool PlaceTabInParent(content::WebContents* contents,
                         uint64_t parent,
                         const std::string& key) {
@@ -2281,7 +2295,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
         reply.SendError("the offered tab belongs to another container");
         return;
       }
-      if (!PlaceTabInParent(offered, parent, key)) {
+      if (!StaysWhereOpened(offered, parent) &&
+          !PlaceTabInParent(offered, parent, key)) {
         reply.SendError("the offered tab could not move");
         return;
       }

@@ -216,6 +216,23 @@ class LinuxAppHostTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout, 'ok\n')
 
+    def test_a_tab_an_extension_opens_stays_in_the_window_it_was_opened_in(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        adopt = host[host.index('content::WebContents* offered = FindOffered(adopt);'):]
+        adopt = adopt[:adopt.index('offers_.erase(*adopt_id);')]
+        stays = adopt.index('!StaysWhereOpened(offered, parent) &&')
+        self.assertLess(stays, adopt.index('!PlaceTabInParent(offered, parent, key)'))
+        rule = host[host.index('bool StaysWhereOpened(content::WebContents* contents, uint64_t parent) {'):]
+        rule = rule[:rule.index('\n  }\n')]
+        for condition in (
+            'found == hosted_.end()',
+            'found->second.parent != parent',
+            'found->second.profile !=',
+            '!model->GetOpenerOfTabAt(index)',
+            '!contents->GetFirstWebContentsInLiveOriginalOpenerChain()',
+        ):
+            self.assertIn(condition, rule)
+
     def test_every_call_into_the_app_library_skips_cfi(self):
         helper = (LINUX / 'ac_linux_app_call.h').read_text()
         self.assertIn('clang::no_sanitize("cfi-icall")', helper)
