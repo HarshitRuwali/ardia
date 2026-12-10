@@ -63,7 +63,7 @@ fn can_open_unloaded(engine: &dyn BrowserEngine) -> bool {
     engine.supports_lazy_tabs() || engine.backend() == EngineBackend::Mac
 }
 
-fn restorable(app: &AppCoordinator, tab: &Tab) -> bool {
+pub(crate) fn restorable(app: &AppCoordinator, tab: &Tab) -> bool {
     !tab.url.is_empty()
         && !tab.is_incognito()
         && !ardia_ui::pages::is_internal(&tab.url)
@@ -180,6 +180,23 @@ impl AppCoordinator {
         profile: EngineProfileId,
         state: Option<&str>,
     ) -> Option<EngineTabId> {
+        let opened = self.open_unloaded(tab, listed, engine, engine_window, profile, state);
+        match opened {
+            Some(_) => ardia_telemetry::counts::count(OPENED_UNLOADED),
+            None => self.refuse_restored_hidden_tab(tab, engine.as_ref()),
+        }
+        opened
+    }
+
+    pub(crate) fn open_unloaded(
+        &self,
+        tab: &TabId,
+        listed: &Tab,
+        engine: &Arc<dyn BrowserEngine>,
+        engine_window: EngineWindowId,
+        profile: EngineProfileId,
+        state: Option<&str>,
+    ) -> Option<EngineTabId> {
         let opened = if !restorable(self, listed) {
             Ok(None)
         } else if engine.supports_lazy_tabs() {
@@ -203,17 +220,12 @@ impl AppCoordinator {
             Ok(Some(engine_tab)) => {
                 self.bind_tab_in(tab, engine_tab, &listed.window_id, Some(profile));
                 self.tag_for_restore(tab, engine_tab, &listed.profile_id, engine);
-                ardia_telemetry::counts::count(OPENED_UNLOADED);
                 self.mark_dirty();
                 Some(engine_tab)
             }
-            Ok(None) => {
-                self.refuse_restored_hidden_tab(tab, engine.as_ref());
-                None
-            }
+            Ok(None) => None,
             Err(problem) => {
-                log::info!("a restored hidden tab couldn't be opened unloaded: {problem}");
-                self.refuse_restored_hidden_tab(tab, engine.as_ref());
+                log::info!("a restored tab couldn't be opened unloaded: {problem}");
                 None
             }
         }

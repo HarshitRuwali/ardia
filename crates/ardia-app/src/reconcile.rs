@@ -421,6 +421,7 @@ impl AppCoordinator {
         self.bridge.lock().lifecycle.end_pass();
         self.note_shown_tabs(&state, ardia_state::store::now_ms());
         self.rehide_restored_tabs(&state, &engine);
+        self.open_background_tabs_for_extensions(&state, &engine);
         self.show_hidden_tabs_in_view(&state, &engine);
         self.release_closed_hidden_pages();
         if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {
@@ -2532,6 +2533,18 @@ impl AppCoordinator {
         if crate::extension_hides::opens_unloaded(&state, listed) {
             return self
                 .finish_unloaded_restore(tab, listed, &engine, engine_window, profile, state_text)
+                .is_some();
+        }
+        if self.takes_background_open(&state, tab) {
+            return self
+                .open_unloaded_for_extensions(
+                    tab,
+                    listed,
+                    &engine,
+                    engine_window,
+                    profile,
+                    state_text,
+                )
                 .is_some();
         }
         let into_empty_strip = self.strip_is_empty(&state, &listed.window_id, &listed.profile_id);
