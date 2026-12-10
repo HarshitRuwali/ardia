@@ -2506,7 +2506,7 @@ impl AppCoordinator {
     ) {
         let state_tab = state_tab.clone();
         self.bind_tab(&state_tab, tab, state_window);
-        if ardia_state::tabs::is_new_tab_address(&info.url) {
+        if self.takes_new_tab_offer(tab) || ardia_state::tabs::is_new_tab_address(&info.url) {
             self.arrive_on_engine_new_tab(&state_tab, &info);
         } else {
             let mut update = PageUpdate {

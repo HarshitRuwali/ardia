@@ -5440,73 +5440,85 @@ mod tests {
                 .iter()
                 .any(|args| args["adopt"] == "ardiacore:40")
         );
-        let before = tabs_in_window(&h);
-        h.engine_sends(
-            "tab.opened",
-            json!({
-                "adopt": "ardiacore:42", "url": "chrome://newtab/", "foreground": true,
-                "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
-            }),
-        );
-        assert_eq!(
-            h.calls_of("tab.discard"),
-            vec![json!({ "adopt": "ardiacore:42" })],
-            "Chromium's own New Tab page never becomes a tab"
-        );
-        let effects = h.app.take_effects();
+        let front = |h: &SlotApp| {
+            h.app
+                .store()
+                .snapshot()
+                .window(h.window.as_str())
+                .and_then(|w| w.active_tab().cloned())
+        };
+        let listed = |h: &SlotApp| {
+            h.app
+                .store()
+                .snapshot()
+                .window(h.window.as_str())
+                .map(|w| w.tab_ids.clone())
+                .unwrap_or_default()
+        };
+        for (id, url, foreground) in [
+            ("ardiacore:42", "chrome://newtab/", true),
+            ("ardiacore:43", "chrome://new-tab-page/", true),
+            ("ardiacore:44", "chrome://newtab/", false),
+        ] {
+            let before = tabs_in_window(&h);
+            let rows_before = listed(&h);
+            let front_before = front(&h);
+            h.engine_sends(
+                "tab.opened",
+                json!({
+                    "adopt": id, "url": url, "foreground": foreground,
+                    "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
+                }),
+            );
+            h.wait_until(|h| tabs_in_window(h) == before + 1);
+            assert_eq!(
+                tabs_in_window(&h),
+                before + 1,
+                "{url} offered by an extension stays a tab, so the id it was given still exists"
+            );
+            assert!(
+                h.calls_of("tab.create")
+                    .iter()
+                    .any(|args| args["adopt"] == id),
+                "{url} is moved into Ardia's tab, not closed"
+            );
+            assert!(
+                !h.calls_of("tab.discard").contains(&json!({ "adopt": id })),
+                "{url} is never discarded"
+            );
+            let effects = h.app.take_effects();
+            assert!(
+                !effects.iter().any(|effect| matches!(
+                    effect,
+                    ShellEffect::RunCommand { command, .. } if command == "newTab"
+                )),
+                "no second New Tab opens beside it: {effects:?}"
+            );
+            let added = listed(&h)
+                .into_iter()
+                .find(|tab| !rows_before.contains(tab))
+                .expect("the adopted tab is listed");
+            let shown_url = h
+                .app
+                .store()
+                .snapshot()
+                .tab(added.as_str())
+                .map(|tab| tab.url.clone())
+                .expect("the adopted tab has a row");
+            assert!(
+                ardia_state::tabs::is_new_tab_url(&shown_url),
+                "{url} is listed as Ardia's New Tab, not {shown_url}"
+            );
+            if foreground {
+                assert_ne!(front(&h), front_before, "{url} comes to the front");
+            } else {
+                assert_eq!(front(&h), front_before, "{url} opened behind stays behind");
+            }
+        }
         assert!(
-            effects.iter().any(|effect| matches!(
-                effect,
-                ShellEffect::RunCommand { window, command, .. }
-                    if window == &h.window && command == "newTab"
-            )),
-            "Ardia's New Tab runs in its place: {effects:?}"
+            h.app.bridge.lock().new_tab_offers.is_empty(),
+            "every adopted New Tab page was listed"
         );
-        assert_eq!(tabs_in_window(&h), before);
-        assert!(
-            !h.calls_of("tab.create")
-                .iter()
-                .any(|args| args["adopt"] == "ardiacore:42")
-        );
-
-        h.engine_sends(
-            "tab.opened",
-            json!({
-                "adopt": "ardiacore:43", "url": "chrome://new-tab-page/", "foreground": true,
-                "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
-            }),
-        );
-        assert!(
-            h.calls_of("tab.discard")
-                .contains(&json!({ "adopt": "ardiacore:43" }))
-        );
-        assert!(
-            h.app.take_effects().iter().any(|effect| matches!(
-                effect,
-                ShellEffect::RunCommand { command, .. } if command == "newTab"
-            )),
-            "chrome://new-tab-page is Chromium's New Tab page too"
-        );
-
-        h.engine_sends(
-            "tab.opened",
-            json!({
-                "adopt": "ardiacore:44", "url": "chrome://newtab/", "foreground": false,
-                "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
-            }),
-        );
-        assert!(
-            h.calls_of("tab.discard")
-                .contains(&json!({ "adopt": "ardiacore:44" }))
-        );
-        let effects = h.app.take_effects();
-        assert!(
-            !effects
-                .iter()
-                .any(|effect| matches!(effect, ShellEffect::RunCommand { .. })),
-            "a New Tab page Chromium opened behind never takes the window: {effects:?}"
-        );
-        assert_eq!(tabs_in_window(&h), before);
     }
 
     #[test]
