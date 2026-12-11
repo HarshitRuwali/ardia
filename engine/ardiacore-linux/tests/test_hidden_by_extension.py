@@ -58,6 +58,16 @@ class AppHostHiddenByExtensionTests(unittest.TestCase):
         ops = body(self.host, '  void DispatchTabOp(', '    if (op == "closeDevTools") {')
         self.assertIn('if (op == "showHiddenByExtension") {\n      extensions::ExtensionTabUtil::ShowTab(contents);\n      reply.SendDict(OkDict());', ops)
 
+    def test_the_app_reports_a_page_it_draws_on_and_off_screen_unless_the_host_shows_it(self):
+        ops = body(self.host, '  void DispatchTabOp(', '    if (op == "closeDevTools") {')
+        note = body(ops, 'if (op == "noteAppPageShown") {', '      return;')
+        self.assertIn('const bool placed = found != hosted_.end() && found->second.shown == key;', note)
+        self.assertIn('if (!placed) {\n        NoteTabShownByHost(contents, shown);', note)
+        self.assertIn('NoteActivationShown(\n              key, found != hosted_.end() ? found->second.parent : 0);', note)
+        self.assertIn('NoteActivationOffScreen(key);', note)
+        commands = (REPO / 'crates/ardia-engine/src/commands.rs').read_text()
+        self.assertIn('Self::NoteAppPageShown { .. } => "noteAppPageShown",', commands)
+
     def test_every_show_and_hide_of_a_page_goes_through_the_host_shown_note(self):
         hide = body(self.host, '  void HidePage(', '  void CreateTab(')
         self.assertIn('NoteTabShownByHost(shown, false);', hide)

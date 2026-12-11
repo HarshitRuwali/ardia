@@ -15,6 +15,7 @@ pub(crate) const EXTENSION_ACTIVATION: &str = "extension";
 pub(crate) const REHIDDEN_ON_RESTORE: &str = "tabs_rehidden_on_restore";
 pub(crate) const REHIDES_REFUSED: &str = "tab_rehides_refused";
 pub(crate) const OPENED_UNLOADED: &str = "hidden_tabs_opened_unloaded_on_restore";
+pub(crate) const APP_PAGE_REPORTS_FAILED: &str = "app_page_screen_reports_failed";
 
 enum Rehide {
     Hidden,
@@ -68,6 +69,24 @@ pub(crate) fn restorable(tab: &Tab) -> bool {
         && !tab.is_incognito()
         && tab.container_id.is_none()
         && !ardia_ui::pages::is_internal(&tab.url)
+}
+
+pub(crate) fn app_draws_page(tab: &Tab) -> bool {
+    tab.shows_new_tab() || ardia_ui::pages::is_internal(&tab.url)
+}
+
+fn tabs_on_screen(state: &BrowserState) -> HashSet<TabId> {
+    state
+        .window_order
+        .iter()
+        .filter_map(|id| state.window(id.as_str()))
+        .filter(|window| window.kind.has_tabs())
+        .flat_map(|window| crate::reconcile::shown_tabs(state, window))
+        .collect()
+}
+
+fn reports_app_pages(engine: &dyn BrowserEngine) -> bool {
+    engine.app_owns_windows() && engine.supports_show_hidden_by_extension()
 }
 
 impl AppCoordinator {
@@ -255,6 +274,101 @@ impl AppCoordinator {
             },
         });
         self.mark_dirty();
+    }
+
+    pub(crate) fn report_app_pages_off_screen(
+        &self,
+        state: &BrowserState,
+        engine: &Arc<dyn BrowserEngine>,
+    ) {
+        if !reports_app_pages(engine.as_ref()) {
+            self.bridge.lock().app_pages_on_screen.clear();
+            return;
+        }
+        let on_screen = tabs_on_screen(state);
+        let left: Vec<EngineTabId> = {
+            let mut guard = self.bridge.lock();
+            let bridge = &mut *guard;
+            let mut left = Vec::new();
+            bridge.app_pages_on_screen.retain(|tab, engine_tab| {
+                let same_engine_tab = bridge.tabs.by_left(tab) == Some(&*engine_tab);
+                let shown = on_screen.contains(tab) && same_engine_tab;
+                if !shown {
+                    left.push(*engine_tab);
+                }
+                shown
+            });
+            left
+        };
+        for engine_tab in left {
+            self.report_app_page(engine.as_ref(), engine_tab, false);
+        }
+    }
+
+    pub(crate) fn report_app_pages_on_screen(
+        &self,
+        state: &BrowserState,
+        engine: &Arc<dyn BrowserEngine>,
+    ) {
+        if !reports_app_pages(engine.as_ref()) {
+            return;
+        }
+        let mut arrived = Vec::new();
+        {
+            let mut guard = self.bridge.lock();
+            let bridge = &mut *guard;
+            for window in state
+                .window_order
+                .iter()
+                .filter_map(|id| state.window(id.as_str()))
+                .filter(|window| window.kind.has_tabs())
+            {
+                for tab in crate::reconcile::shown_tabs(state, window) {
+                    let Some(engine_tab) = bridge.tabs.by_left(&tab).copied() else {
+                        continue;
+                    };
+                    let page_placed = bridge
+                        .placed_slots
+                        .get(&window.id)
+                        .and_then(|slots| slots.get(&engine_tab))
+                        .is_some_and(crate::reconcile::SlotPlacement::is_visible);
+                    let drawn_by_app = state
+                        .tab(tab.as_str())
+                        .is_some_and(|listed| app_draws_page(listed));
+                    if page_placed {
+                        bridge.app_pages_on_screen.remove(&tab);
+                    } else if drawn_by_app
+                        && bridge.app_pages_on_screen.get(&tab) != Some(&engine_tab)
+                    {
+                        bridge.app_pages_on_screen.insert(tab.clone(), engine_tab);
+                        arrived.push((tab, engine_tab));
+                    }
+                }
+            }
+        }
+        for (tab, engine_tab) in arrived {
+            if !self.report_app_page(engine.as_ref(), engine_tab, true) {
+                self.bridge.lock().app_pages_on_screen.remove(&tab);
+            }
+        }
+    }
+
+    fn report_app_page(
+        &self,
+        engine: &dyn BrowserEngine,
+        engine_tab: EngineTabId,
+        shown: bool,
+    ) -> bool {
+        match engine.tab_command(engine_tab, TabCommand::NoteAppPageShown { shown }) {
+            Ok(()) => true,
+            Err(EngineError::Failed(message)) if message.contains("still opening") => false,
+            Err(problem) if problem.is_gone() => true,
+            Err(problem) => {
+                log::debug!("{engine_tab} couldn't be reported on screen ({shown}): {problem}");
+                ardia_telemetry::counts::count(APP_PAGE_REPORTS_FAILED);
+                true
+            }
+        }
     }
 
     pub(crate) fn is_awaiting_rehide(&self, tab: &TabId) -> bool {

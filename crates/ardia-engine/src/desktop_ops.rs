@@ -1186,6 +1186,38 @@ mod tests {
     }
 
     #[test]
+    fn a_page_the_app_draws_is_reported_on_screen_with_a_tab_op_on_linux_only() {
+        let s = setup(true);
+        let key = key_of(&s);
+        for shown in [true, false] {
+            s.engine
+                .tab_command(s.tab, TabCommand::NoteAppPageShown { shown })
+                .unwrap();
+            assert_eq!(
+                last(&s.host),
+                (
+                    "tab.op".into(),
+                    json!({ "op": "noteAppPageShown", "shown": shown, "key": key }),
+                    WINDOW
+                )
+            );
+        }
+        let s = setup_host(Host {
+            windows: true,
+            ..Host::default()
+        });
+        let before = s.host.calls.lock().len();
+        s.engine
+            .tab_command(s.tab, TabCommand::NoteAppPageShown { shown: true })
+            .unwrap();
+        assert_eq!(
+            s.host.calls.lock().len(),
+            before,
+            "Windows has no such tab op"
+        );
+    }
+
+    #[test]
     fn the_windows_host_shows_a_tab_hidden_by_an_extension_through_a_tab_call() {
         let s = setup_host(Host {
             windows: true,

@@ -3395,6 +3395,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             TabCommand::ResolvePasswordPrompt { .. } | TabCommand::ResolveAutofillPrompt { .. } => {
                 self.answer_tab_prompt(tab, &command, None)
             }
+            TabCommand::NoteAppPageShown { .. } if self.backend() != EngineBackend::Linux => Ok(()),
             TabCommand::ShowHiddenByExtension if !self.supports_show_hidden_by_extension() => Err(
                 EngineError::Unsupported("show a tab hidden by an extension with this host"),
             ),

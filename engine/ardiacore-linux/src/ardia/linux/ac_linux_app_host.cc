@@ -3288,6 +3288,23 @@ class LinuxAppHost : public BrowserCollectionObserver,
       reply.SendDict(OkDict());
       return;
     }
+    if (op == "noteAppPageShown") {
+      const bool shown = args.FindBool("shown").value_or(false);
+      Browser* browser = BrowserOf(contents);
+      auto found = browser ? hosted_.find(browser) : hosted_.end();
+      const bool placed = found != hosted_.end() && found->second.shown == key;
+      if (!placed) {
+        NoteTabShownByHost(contents, shown);
+        if (shown) {
+          NoteActivationShown(
+              key, found != hosted_.end() ? found->second.parent : 0);
+        } else {
+          NoteActivationOffScreen(key);
+        }
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
     if (op == "hideForExtension") {
       using HideResult = extensions::ExtensionTabUtil::HideForExtensionResult;
       const HideResult result =

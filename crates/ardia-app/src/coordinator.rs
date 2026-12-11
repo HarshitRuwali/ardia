@@ -302,6 +302,7 @@ pub struct Bridge {
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub(crate) unhides_sent: HashSet<TabId>,
+    pub(crate) app_pages_on_screen: HashMap<TabId, EngineTabId>,
     pub(crate) rehides_sent: HashMap<TabId, EngineTabId>,
     pub(crate) rehides_pending: HashSet<TabId>,
     pub(crate) extension_profiles: crate::tabs_for_extensions::ExtensionProfiles,

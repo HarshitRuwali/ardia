@@ -437,6 +437,7 @@ impl AppCoordinator {
         self.reconcile_webkit(&state);
         let state = self.store().snapshot();
         let mut primary_tabs = None;
+        self.report_app_pages_off_screen(&state, &engine);
         self.bridge.lock().lifecycle.begin_pass();
         for window in state
             .window_order
@@ -451,6 +452,7 @@ impl AppCoordinator {
             }
         }
         self.bridge.lock().lifecycle.end_pass();
+        self.report_app_pages_on_screen(&state, &engine);
         self.note_shown_tabs(&state, ardia_state::store::now_ms());
         self.open_background_tabs_for_extensions(&state, &engine);
         self.rehide_restored_tabs(&state, &engine);
@@ -5080,6 +5082,31 @@ mod tests {
         held_creates: Mutex<Vec<Done>>,
         next_tab: AtomicUsize,
         sink: Mutex<Option<Sink>>,
+        v2: bool,
+        on_screen: Mutex<HashMap<String, bool>>,
+    }
+
+    impl SlotTransport {
+        fn note_on_screen(&self, verb: &str, args: &Value) {
+            let Some(key) = args["key"].as_str() else {
+                return;
+            };
+            let shown = match (verb, args["op"].as_str()) {
+                ("tab.show", _) => args["visible"].as_bool(),
+                ("tab.op", Some("noteAppPageShown")) => args["shown"].as_bool(),
+                _ => None,
+            };
+            if let Some(shown) = shown {
+                self.on_screen.lock().insert(key.to_owned(), shown);
+            }
+        }
+
+        fn hide_answer(&self, args: &Value) -> Value {
+            let on_screen = args["key"]
+                .as_str()
+                .is_some_and(|key| self.on_screen.lock().get(key) == Some(&true));
+            json!({ "ok": true, "hidden": !on_screen, "pending": false })
+        }
     }
 
     struct SharedTransport(Arc<SlotTransport>);
@@ -5090,6 +5117,9 @@ mod tests {
         }
         fn has_host_calls(&self) -> bool {
             true
+        }
+        fn speaks_v2(&self) -> bool {
+            self.0.v2
         }
         fn host_call(&self, verb: &str, args: &Value, _window: u64, done: Done) {
             self.0.calls.lock().push((verb.to_owned(), args.clone()));
@@ -5105,8 +5135,12 @@ mod tests {
                     Some(error) => json!({ "error": error }),
                     None => json!({ "ok": true }),
                 },
+                "tab.op" if args["op"] == "hideForExtension" => self.0.hide_answer(args),
                 _ => json!({ "ok": true }),
             };
+            if reply.get("error").is_none() {
+                self.0.note_on_screen(verb, args);
+            }
             done(Ok(reply));
         }
         fn engine_call(&self, _: &ServiceName, _: &str, _: ServiceArgs) -> Reply<Value> {
@@ -5138,6 +5172,10 @@ mod tests {
 
     impl SlotApp {
         fn build(backend: EngineBackend, hold_creates: bool) -> Self {
+            Self::build_with(backend, hold_creates, false)
+        }
+
+        fn build_with(backend: EngineBackend, hold_creates: bool, v2: bool) -> Self {
             let transport = Arc::new(SlotTransport {
                 backend,
                 calls: Mutex::new(Vec::new()),
@@ -5146,6 +5184,8 @@ mod tests {
                 held_creates: Mutex::new(Vec::new()),
                 next_tab: AtomicUsize::new(0),
                 sink: Mutex::new(None),
+                v2,
+                on_screen: Mutex::new(HashMap::new()),
             });
             #[allow(clippy::arc_with_non_send_sync)]
             let engine: Arc<dyn BrowserEngine> =
@@ -6156,6 +6196,93 @@ mod tests {
             "a regular page's tab joins Little Ardia, never an Incognito window"
         );
         assert_eq!(h.app.window_for_new_tab_offer(&only_little), None);
+    }
+
+    #[test]
+    fn a_new_tab_the_app_draws_is_reported_on_screen_so_an_extension_cannot_hide_it() {
+        let h = SlotApp::build_with(EngineBackend::Linux, false, true);
+        h.slots(Vec::new());
+        let new_tab = h
+            .app
+            .dispatch_action(Action::NewTab {
+                window: h.window.clone(),
+                tab: ardia_state::actions::NewTab::default(),
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        h.app.page_slots(h.window.clone(), Vec::new(), Vec::new());
+        h.pump_all();
+        let engine_tab = h
+            .app
+            .engine_tab(&new_tab)
+            .expect("the New Tab has an engine tab");
+        let reports = |h: &SlotApp| -> Vec<(String, bool)> {
+            h.calls_of("tab.op")
+                .into_iter()
+                .filter(|args| args["op"] == "noteAppPageShown")
+                .map(|args| {
+                    (
+                        args["key"].as_str().unwrap().to_owned(),
+                        args["shown"].as_bool().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let shown = reports(&h);
+        assert_eq!(
+            shown.len(),
+            1,
+            "one report while the New Tab is on screen: {shown:?}"
+        );
+        assert!(shown[0].1);
+        let key = shown[0].0.clone();
+        assert!(
+            h.calls_of("tab.show")
+                .iter()
+                .all(|args| args["key"] != json!(key) || args["visible"] == json!(false)),
+            "the app draws the New Tab, so the host never puts it on screen"
+        );
+        let engine = h.app.engine().unwrap();
+        let extension = "abcdefghijklmnopabcdefghijklmnop";
+        assert!(
+            !engine
+                .hide_for_extension(engine_tab, extension)
+                .unwrap()
+                .hidden,
+            "the New Tab on screen is refused"
+        );
+        h.pump_all();
+        assert_eq!(
+            reports(&h).len(),
+            1,
+            "nothing changed, nothing is reported again"
+        );
+
+        h.app
+            .dispatch_action(Action::ActivateTab { tab: h.tab.clone() })
+            .unwrap();
+        h.pump_all();
+        assert_eq!(reports(&h), vec![(key.clone(), true), (key.clone(), false)]);
+        h.slots(Vec::new());
+        assert!(
+            engine
+                .hide_for_extension(engine_tab, extension)
+                .unwrap()
+                .hidden,
+            "the New Tab off screen can be hidden"
+        );
+
+        h.app
+            .dispatch_action(Action::ActivateTab { tab: new_tab })
+            .unwrap();
+        h.app.page_slots(h.window.clone(), Vec::new(), Vec::new());
+        h.pump_all();
+        assert_eq!(
+            reports(&h).last(),
+            Some(&(key, true)),
+            "back on screen, reported again"
+        );
     }
 
     #[test]

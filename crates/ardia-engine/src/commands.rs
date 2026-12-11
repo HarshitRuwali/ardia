@@ -95,6 +95,9 @@ pub enum TabCommand {
         shown: bool,
     },
     NoteInShownSlot,
+    NoteAppPageShown {
+        shown: bool,
+    },
     ShowHiddenByExtension,
     HideForExtension {
         extension: String,
@@ -173,6 +176,7 @@ impl TabCommand {
             Self::SetContentsBackgroundColor { .. } => "setContentsBackgroundColor",
             Self::NoteShown { .. } => "noteShown",
             Self::NoteInShownSlot => "noteInShownSlot",
+            Self::NoteAppPageShown { .. } => "noteAppPageShown",
             Self::ShowHiddenByExtension => "showHiddenByExtension",
             Self::HideForExtension { .. } => "hideForExtension",
             Self::SetTemporary { .. } => "setTemporary",
@@ -459,6 +463,7 @@ mod tests {
             },
             TabCommand::SetTemporarySource { source: None },
             TabCommand::NoteInShownSlot,
+            TabCommand::NoteAppPageShown { shown: true },
             TabCommand::HideForExtension {
                 extension: "abc".into(),
             },

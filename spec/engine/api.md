@@ -544,6 +544,7 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `actionStates` | `tab.op` | `ids` | a map from extension id to `ExtensionActionState`, as the Mac bridge answers | `extension_action_states` |
 | `sidePanelUrl` | `tab.op` | `extensionId` | URL or null | `side_panel_url` |
 | `hideForExtension` | `tab.op` | `extension` | `{ok, hidden, pending}` | `hide_for_extension` (see the hidden-tab notes under the `tab` topic) |
+| `noteAppPageShown` | `tab.op` | `shown` | `{ok}` | `tab_command` `NoteAppPageShown` (Linux only; see the hidden-tab notes under the `tab` topic) |
 | `askBeforeLeaving` | `tab.op` | none | `{leave}` | `ask_before_leaving` |
 | `enterPip` | `tab.op` | `clickTime` | `PipEntry` | `enter_pip` |
 | `coverPage` / `uncoverPage` | `tab.op` | `keepShape` / `cover, fade` (`cover` a decimal string) | `{covered, cover}` with `cover` a decimal string / `{ok}` | `cover_page`, `uncover_page` |
@@ -705,8 +706,12 @@ Tabs an extension hid with `chrome.tabs.hide` (`chromium-extension-tabs-hide.pat
 
 - The engine refuses to hide a tab that is on screen, and "on screen" is what the host reports, not page visibility.
   The Linux app host reports it with every `tab.show` (`visible: true` puts the tab on screen, `visible: false` takes
-  it off) and reports `false` when it binds a tab key, through `ExtensionTabUtil::SetTabShownByHost`. Putting a
-  hidden tab on screen shows it. The Windows host reports it the same way from its `tab.show` and hide. The Mac host reports it from the `noteShown` tab op (`TabCommand::NoteShown`, the
+  it off) and reports `false` when it binds a tab key, through `ExtensionTabUtil::SetTabShownByHost`. A page the app
+  draws itself (a blank New Tab, an `ardia://` page) is never put on screen with `tab.show`, so while such a tab is on
+  screen in an app window (selected, a split pane or Peek) and has an engine tab, the app reports it with
+  `tab.op noteAppPageShown {shown: true}` (`TabCommand::NoteAppPageShown`), and with `{shown: false}` once it leaves
+  the screen, before the reconcile pass puts the next tab on screen; the host ignores it for a tab its own `tab.show`
+  holds on screen, and it settles a `tabs.update` switch waiting on that tab. Putting a hidden tab on screen shows it. The Windows host reports it the same way from its `tab.show` and hide. The Mac host reports it from the `noteShown` tab op (`TabCommand::NoteShown`, the
   app's shown slots) through `ArdiaCoreTab` `setShownByHostForExtensions:`; ArdiaCore's own `NoteTabShownByHost`
   (whether the user can see the page) plays no part. A tab no host reports on falls back to Chrome's active tab.
 - The host sends `hiddenByExtension {hidden, extension}` once per change, `{hidden: true}` when it binds a key to a
