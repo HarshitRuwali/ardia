@@ -5598,15 +5598,15 @@ mod tests {
                     .into_iter()
                     .find(|tab| !rows_before.contains(tab))
                     .expect("the adopted tab is listed");
-                let shown_url = h
+                let (shown_url, shows_new_tab) = h
                     .app
                     .store()
                     .snapshot()
                     .tab(added.as_str())
-                    .map(|tab| tab.url.clone())
+                    .map(|tab| (tab.url.clone(), tab.shows_new_tab()))
                     .expect("the adopted tab has a row");
                 assert!(
-                    ardia_state::tabs::is_new_tab_url(&shown_url),
+                    shows_new_tab,
                     "{backend:?}: {url} is listed as Ardia's New Tab, not {shown_url}"
                 );
                 if foreground {
@@ -5684,7 +5684,7 @@ mod tests {
                         .store()
                         .snapshot()
                         .tab(tab.as_str())
-                        .is_some_and(|listed| ardia_state::tabs::is_new_tab_url(&listed.url))
+                        .is_some_and(|listed| listed.shows_new_tab())
             };
             assert!(
                 shows_new_tab(&h),
@@ -5725,6 +5725,74 @@ mod tests {
                 shows_new_tab(&h),
                 "{backend:?}: going back to Chromium's chrome://new-tab-page entry returns to Ardia's New Tab"
             );
+        }
+    }
+
+    #[test]
+    fn a_new_tab_an_extension_navigates_before_it_joins_keeps_its_page() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(backend, true);
+            let parent = (std::ptr::dangling_mut::<std::ffi::c_void>() as usize).to_string();
+            let listed = |h: &SlotApp| {
+                h.app
+                    .store()
+                    .snapshot()
+                    .window(h.window.as_str())
+                    .map(|w| w.tab_ids.clone())
+                    .unwrap_or_default()
+            };
+            let before = listed(&h);
+            h.engine_sends(
+                "tab.opened",
+                json!({
+                    "adopt": "ardiacore:62", "url": "chrome://newtab/", "foreground": true,
+                    "window": false, "profile": "", "opener": "", "parent": parent, "fromClick": false
+                }),
+            );
+            let held = h
+                .transport
+                .held_creates
+                .lock()
+                .pop()
+                .expect("the adoption waits on Chromium");
+            let key = h
+                .calls_of("tab.create")
+                .iter()
+                .find(|args| args["adopt"] == "ardiacore:62")
+                .and_then(|args| args["key"].as_str().map(str::to_owned))
+                .expect("the adoption names its key");
+            h.engine_sends(
+                "tab",
+                json!({
+                    "key": key, "name": "navigation",
+                    "data": {
+                        "url": "https://picked.test/", "committedUrl": "https://picked.test/",
+                        "title": "Picked"
+                    }
+                }),
+            );
+            held(Ok(json!({ "tab": 78 })));
+            h.pump_all();
+            h.wait_until(|h| listed(h).len() == before.len() + 1);
+            let tab = listed(&h)
+                .into_iter()
+                .find(|tab| !before.contains(tab))
+                .expect("the adopted tab is listed");
+            assert_eq!(
+                h.app
+                    .store()
+                    .snapshot()
+                    .tab(tab.as_str())
+                    .map(|listed| listed.url.clone()),
+                Some("https://picked.test/".to_owned()),
+                "{backend:?}: a New Tab the extension already navigated keeps its page"
+            );
+            assert!(
+                !h.app.shows_engine_new_tab(&tab),
+                "{backend:?}: it isn't taken over as Ardia's New Tab"
+            );
+            assert!(h.app.bridge.lock().new_tab_offers.is_empty());
         }
     }
 

@@ -2061,7 +2061,7 @@ impl AppCoordinator {
                 if routed {
                     return;
                 }
-                let by_page = opener.is_some();
+                let by_page = opener.is_some() && !is_chromium_new_tab_page(&info.url);
                 match self.list_engine_tab(
                     &state_window,
                     LinkSpace { profile, container },
@@ -2546,7 +2546,8 @@ impl AppCoordinator {
     ) {
         let state_tab = state_tab.clone();
         self.bind_tab(&state_tab, tab, state_window);
-        if self.takes_new_tab_offer(tab) || is_chromium_new_tab_page(&info.url) {
+        self.forget_new_tab_offer(tab);
+        if is_chromium_new_tab_page(&info.url) {
             self.arrive_on_engine_new_tab(&state_tab, &info);
         } else {
             let mut update = PageUpdate {

@@ -71,8 +71,8 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn takes_new_tab_offer(&self, tab: ardia_engine::EngineTabId) -> bool {
-        self.bridge.lock().new_tab_offers.remove(&tab)
+    pub(crate) fn forget_new_tab_offer(&self, tab: ardia_engine::EngineTabId) {
+        self.bridge.lock().new_tab_offers.remove(&tab);
     }
 
     pub(crate) fn take_tab_offer(&self, offer: TabOffer) {
