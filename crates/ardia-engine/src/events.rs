@@ -309,9 +309,7 @@ pub enum EngineEvent {
     ContinuedActivity {
         url: String,
     },
-    DockReopen {
-        has_visible_windows: bool,
-    },
+    DockReopen,
     WindowRequested,
     MenuCommand {
         command: String,

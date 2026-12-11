@@ -138,6 +138,7 @@ pub fn home(command: Command) -> CommandHome {
         | OpenFile
         | SavePage
         | InstallPageAsApp
+        | OpenInApp
         | PrintWithSystemDialog
         | Stop
         | MoveTabDown

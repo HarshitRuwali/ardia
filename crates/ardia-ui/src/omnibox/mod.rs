@@ -156,6 +156,7 @@ pub enum PanelMsg {
     Dictate,
     SiteControls,
     RowsHovered(bool),
+    Copying,
 }
 
 #[derive(Clone, Debug)]
@@ -268,6 +269,7 @@ pub struct CommandPanel {
     pointer_over_rows: bool,
     freed_rows_key: Option<String>,
     counted_held_key: Option<String>,
+    page_url_copied: bool,
 }
 
 fn show_hidden_tabs_action(
@@ -408,15 +410,6 @@ impl CommandPanel {
             (None, None) => {}
         }
     }
-
-    pub fn add_actions(&mut self, more: Vec<CommandAction>) {
-        if more.is_empty() {
-            return;
-        }
-        let mut all = (*self.actions).clone();
-        all.extend(more);
-        self.actions = Arc::new(all);
-    }
 }
 
 pub fn command_actions(
@@ -464,9 +457,9 @@ pub fn command_actions(
 
 pub fn placeholder(scope: Option<&SearchScope>, incognito: bool) -> String {
     match scope {
-        Some(scope) => format!("Search {}", scope.name),
-        None if incognito => "Search privately or enter address".to_owned(),
-        None => "Search or enter address".to_owned(),
+        Some(scope) => crate::i18n::tf("Search {name}", &[("name", scope.name.as_str())]),
+        None if incognito => crate::i18n::t("Search privately or enter address").to_owned(),
+        None => crate::i18n::t("Search or enter address").to_owned(),
     }
 }
 
@@ -542,6 +535,7 @@ impl CommandPanel {
             pointer_over_rows: false,
             freed_rows_key: None,
             counted_held_key: None,
+            page_url_copied: false,
         }
     }
 
@@ -551,6 +545,25 @@ impl CommandPanel {
 
     pub fn is_hero(&self) -> bool {
         self.open && self.variant.hero()
+    }
+
+    pub fn copies_page_url(&self, page_url: Option<&str>, cx: &gpui::App) -> bool {
+        let input = self.input.read(cx);
+        self.open
+            && !self.variant.hero()
+            && self.new_tab.is_none()
+            && !self.initial_text.is_empty()
+            && page_url == Some(self.initial_text.as_str())
+            && input.text() == self.initial_text
+            && input.selection() == (0..input.text().len())
+    }
+
+    pub fn note_page_url_copied(&mut self) {
+        self.page_url_copied = true;
+    }
+
+    pub fn take_page_url_copied(&mut self) -> bool {
+        std::mem::take(&mut self.page_url_copied)
     }
 
     pub fn typed(&self) -> &str {

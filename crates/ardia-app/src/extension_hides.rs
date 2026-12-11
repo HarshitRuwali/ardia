@@ -63,11 +63,11 @@ fn can_open_unloaded(engine: &dyn BrowserEngine) -> bool {
     engine.supports_lazy_tabs() || engine.backend() == EngineBackend::Mac
 }
 
-pub(crate) fn restorable(app: &AppCoordinator, tab: &Tab) -> bool {
+pub(crate) fn restorable(tab: &Tab) -> bool {
     !tab.url.is_empty()
         && !tab.is_incognito()
+        && tab.container_id.is_none()
         && !ardia_ui::pages::is_internal(&tab.url)
-        && app.plugin_page_title(&tab.url).is_none()
 }
 
 impl AppCoordinator {
@@ -148,7 +148,7 @@ impl AppCoordinator {
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
         };
-        if !can_open_unloaded(engine.as_ref()) || !restorable(self, listed) {
+        if !can_open_unloaded(engine.as_ref()) || !restorable(listed) {
             self.refuse_restored_hidden_tab(tab, engine.as_ref());
             return;
         }
@@ -197,7 +197,7 @@ impl AppCoordinator {
         profile: EngineProfileId,
         state: Option<&str>,
     ) -> Option<EngineTabId> {
-        let opened = if !restorable(self, listed) {
+        let opened = if !restorable(listed) {
             Ok(None)
         } else if engine.supports_lazy_tabs() {
             engine
@@ -212,7 +212,7 @@ impl AppCoordinator {
                 )
                 .map(Some)
         } else if let Some(state) = state.filter(|_| engine.backend() == EngineBackend::Mac) {
-            engine.restore_tab(engine_window, Some(state), profile, false)
+            engine.restore_tab(engine_window, Some(state), profile, false, None)
         } else {
             Ok(None)
         };
@@ -737,6 +737,27 @@ mod tests {
                 tab.profile_id = ardia_state::ProfileId::incognito(
                     &tab.window_id,
                     &ardia_state::ProfileId::default_profile(),
+                )
+            },
+            |_| {},
+        );
+        assert_refused(&r, &counts);
+        assert!(r.lazy_opens().is_empty());
+    }
+
+    #[test]
+    fn a_restored_hidden_tab_in_a_container_is_shown() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _sharing = crate::telemetry::test_client::start_isolated(true);
+        let counts = counts();
+        let r = restored(
+            EngineBackend::Mock,
+            None,
+            |tab| {
+                tab.container_id = Some(
+                    ardia_state::profiles::default_containers(&tab.profile_id)[1]
+                        .id
+                        .clone(),
                 )
             },
             |_| {},

@@ -96,9 +96,10 @@ impl AppCoordinator {
                 else {
                     continue;
                 };
-                let blank =
-                    crate::tab_lifecycle::is_blank_new_tab(listed) && !listed.is_incognito();
-                if !(blank || crate::extension_hides::restorable(self, listed))
+                let blank = crate::tab_lifecycle::is_blank_new_tab(listed)
+                    && !listed.is_incognito()
+                    && listed.container_id.is_none();
+                if !(blank || crate::extension_hides::restorable(listed))
                     || self.engine_tab(tab).is_some()
                 {
                     continue;
@@ -591,6 +592,27 @@ mod tests {
         l.app.reconcile();
         l.settle();
         assert_eq!(l.lazy_opens().len(), expected, "each is opened once");
+    }
+
+    #[test]
+    fn restored_tabs_in_a_container_are_never_opened_unloaded() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let mut saved = saved_session(0);
+        for tab in [saved.plain.clone(), saved.blank.clone()] {
+            let tabs = Arc::make_mut(&mut saved.state.tabs);
+            let listed = Arc::make_mut(tabs.get_mut(&tab).unwrap());
+            listed.container_id = Some(
+                ardia_state::profiles::default_containers(&listed.profile_id)[1]
+                    .id
+                    .clone(),
+            );
+        }
+        let l = launch(saved, None, with_extension);
+        assert!(!l.lazy_urls().contains(PLAIN_URL));
+        assert!(l.lazy_urls().contains(HISTORY_URL));
+        assert!(l.app.engine_tab(&l.saved.plain).is_none());
+        assert!(l.app.engine_tab(&l.saved.blank).is_none());
+        assert_eq!(l.lazy_opens().len(), 1 + blank_rows(&l.saved) - 1);
     }
 
     #[test]
