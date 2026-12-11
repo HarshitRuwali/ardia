@@ -2131,23 +2131,26 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return false;
     }
     auto current = hosted_.find(from);
+    const AppTabObserver* bound = AppTabObserver::FromWebContents(contents);
+    if (current != hosted_.end() && current->second.profile == profile &&
+        current->second.parent == parent &&
+        (current->second.owner_key == key || (bound && bound->key() == key))) {
+      return true;
+    }
     const bool owns_browser = current != hosted_.end() &&
                               current->second.profile == profile &&
                               current->second.owner_key == key;
-    if (owns_browser && (current->second.parent == parent ||
-                         from->GetTabStripModel()->count() == 1)) {
-      if (current->second.parent != parent) {
-        if (!current->second.shown.empty() &&
-            !current->second.app_owned_placement) {
-          HidePage(from, current->second, true);
-        } else if (current->second.parent != 0) {
-          auto wanted = keyboard_wanted_.find(current->second.parent);
-          if (wanted != keyboard_wanted_.end() && wanted->second == key) {
-            keyboard_wanted_.erase(wanted);
-          }
+    if (owns_browser && from->GetTabStripModel()->count() == 1) {
+      if (!current->second.shown.empty() &&
+          !current->second.app_owned_placement) {
+        HidePage(from, current->second, true);
+      } else if (current->second.parent != 0) {
+        auto wanted = keyboard_wanted_.find(current->second.parent);
+        if (wanted != keyboard_wanted_.end() && wanted->second == key) {
+          keyboard_wanted_.erase(wanted);
         }
-        current->second.parent = parent;
       }
+      current->second.parent = parent;
       return true;
     }
     Browser* target = NewPage(parent, profile);

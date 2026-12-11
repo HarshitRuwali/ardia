@@ -237,11 +237,20 @@ class LinuxAppHostTests(unittest.TestCase):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         place = host[host.index('bool PlaceTabInParent(content::WebContents* contents,'):]
         place = place[:place.index('\n  }\n')]
-        whole = place.index('if (owns_browser && (current->second.parent == parent ||')
-        self.assertIn('from->GetTabStripModel()->count() == 1)) {', place[whole:whole + 200])
+        whole = place.index('if (owns_browser && from->GetTabStripModel()->count() == 1) {')
         moved = place.index('if (!MoveTab(contents, from, target)) {')
         self.assertLess(whole, moved)
         self.assertIn('left->second.owner_key.clear();', place[moved:])
+
+    def test_a_bound_tab_already_in_the_window_it_is_placed_in_does_not_move(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        place = host[host.index('bool PlaceTabInParent(content::WebContents* contents,'):]
+        place = place[:place.index('\n  }\n')]
+        stays = place.index('current->second.parent == parent &&\n'
+                            '        (current->second.owner_key == key || (bound && bound->key() == key))) {\n'
+                            '      return true;')
+        self.assertLess(stays, place.index('Browser* target = NewPage(parent, profile);'))
+        self.assertIn('current->second.profile == profile &&', place[stays - 120:stays])
 
     def test_every_call_into_the_app_library_skips_cfi(self):
         helper = (LINUX / 'ac_linux_app_call.h').read_text()
