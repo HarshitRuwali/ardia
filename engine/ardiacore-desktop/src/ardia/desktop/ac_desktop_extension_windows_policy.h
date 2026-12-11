@@ -108,12 +108,23 @@ inline int BeforeTab(const std::vector<int>& window_tabs,
              : kNoTab;
 }
 
+inline std::vector<int> PreferredTabs(const std::vector<int>& shown_oldest_first,
+                                      int selected = kNoTab) {
+  std::vector<int> preferred;
+  if (selected != kNoTab) {
+    preferred.push_back(selected);
+  }
+  preferred.insert(preferred.end(), shown_oldest_first.rbegin(),
+                   shown_oldest_first.rend());
+  return preferred;
+}
+
 inline int ChooseActive(const std::vector<int>& ordered,
-                        const std::vector<int>& shown_oldest_first) {
-  for (auto shown = shown_oldest_first.rbegin(); shown != shown_oldest_first.rend();
-       ++shown) {
-    if (std::find(ordered.begin(), ordered.end(), *shown) != ordered.end()) {
-      return *shown;
+                        const std::vector<int>& shown_oldest_first,
+                        int selected = kNoTab) {
+  for (int tab : PreferredTabs(shown_oldest_first, selected)) {
+    if (std::find(ordered.begin(), ordered.end(), tab) != ordered.end()) {
+      return tab;
     }
   }
   return ordered.empty() ? kNoTab : ordered.front();

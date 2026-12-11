@@ -222,6 +222,8 @@ pub enum WindowCommand {
         state: ExtensionWindowState,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         done: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active: Option<EngineTabId>,
     },
     ExtensionWindowClosing,
     ExtensionRequestFailed {
@@ -479,10 +481,22 @@ mod tests {
             focused: true,
             state: ExtensionWindowState::Fullscreen,
             done: Vec::new(),
+            active: None,
         };
         assert_eq!(
             serde_json::to_value(&extension_window).unwrap(),
             json!({"op": "extensionWindow", "tabs": [4, 2], "focused": true, "state": "fullscreen"})
+        );
+        let with_active = WindowCommand::ExtensionWindow {
+            tabs: vec![tab(4), tab(2)],
+            focused: false,
+            state: ExtensionWindowState::Normal,
+            done: Vec::new(),
+            active: Some(tab(2)),
+        };
+        assert_eq!(
+            serde_json::to_value(&with_active).unwrap(),
+            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": false, "state": "normal", "active": 2})
         );
         let failed = WindowCommand::ExtensionRequestFailed {
             request: "r7".into(),

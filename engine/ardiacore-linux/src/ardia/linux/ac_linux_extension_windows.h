@@ -82,6 +82,7 @@ class ExtensionWindows : public extensions::ardia_app_windows::Host {
     std::vector<std::string> keys;
     bool focused = false;
     std::string state;
+    std::string active;
   };
 
   void Push(uint64_t app_window, std::vector<std::string> done = {});

@@ -96,6 +96,41 @@ void TheShownTabIsActiveElseTheFirst() {
   EXPECT(windows::ChooseActive({}, {3}) == kNoTab);
 }
 
+void TheAppsSelectedTabIsActiveWhenListed() {
+  EXPECT(windows::ChooseActive({1, 2, 3}, {3}, 2) == 2);
+  EXPECT(windows::ChooseActive({1, 2, 3}, {}, 3) == 3);
+  EXPECT(windows::ChooseActive({1, 2, 3}, {1, 3}, 2) == 2);
+  EXPECT(windows::ChooseActive({1, 3}, {3}, 2) == 3);
+  EXPECT(windows::ChooseActive({1, 3}, {}, 2) == 1);
+  EXPECT(windows::ChooseActive({1, 2, 3}, {3}, kNoTab) == 3);
+  EXPECT(windows::ChooseActive({}, {3}, 3) == kNoTab);
+  EXPECT((windows::PreferredTabs({1, 3}, 2) == std::vector<int>{2, 3, 1}));
+  EXPECT((windows::PreferredTabs({1, 3}) == std::vector<int>{3, 1}));
+  EXPECT(windows::PreferredTabs({}).empty());
+}
+
+void SelectingAnAppDrawnTabActivatesItWhileTheShownOneStays() {
+  const std::vector<int> tabs = {1, 2};
+  const std::vector<int> shown = {1};
+  Snapshot before;
+  before.windows.push_back(
+      {.id = 5, .tabs = tabs, .active = windows::ChooseActive(tabs, shown, 1)});
+  Snapshot after;
+  after.windows.push_back(
+      {.id = 5, .tabs = tabs, .active = windows::ChooseActive(tabs, shown, 2)});
+  EXPECT((windows::Diff(before, after) ==
+          std::vector<Event>{
+              {.change = Change::kActivated, .window = 5, .tab = 2, .previous_tab = 1},
+              {.change = Change::kHighlighted, .window = 5, .tab = 2}}));
+  Snapshot back;
+  back.windows.push_back(
+      {.id = 5, .tabs = tabs, .active = windows::ChooseActive(tabs, shown, 1)});
+  EXPECT((windows::Diff(after, back) ==
+          std::vector<Event>{
+              {.change = Change::kActivated, .window = 5, .tab = 1, .previous_tab = 2},
+              {.change = Change::kHighlighted, .window = 5, .tab = 1}}));
+}
+
 Snapshot One(int window, std::vector<int> tabs, int active, int focused = kNoWindow) {
   Snapshot snapshot;
   snapshot.windows.push_back({.id = window, .tabs = std::move(tabs), .active = active});
@@ -207,6 +242,8 @@ int main() {
   ProfilesSplitAnAppWindowKeepingTheListOrder();
   DuplicatesInAListCountOnce();
   TheShownTabIsActiveElseTheFirst();
+  TheAppsSelectedTabIsActiveWhenListed();
+  SelectingAnAppDrawnTabActivatesItWhileTheShownOneStays();
   NothingChangedSaysNothing();
   ANewWindowComesFirstAndItsActiveTabIsAnnounced();
   CreatedAndClosedTabsMoveNothing();

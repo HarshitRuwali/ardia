@@ -16,6 +16,7 @@ struct ExtensionWindow {
     tabs: Vec<EngineTabId>,
     focused: bool,
     state: ExtensionWindowState,
+    active: Option<EngineTabId>,
 }
 
 struct PendingDone {
@@ -224,6 +225,9 @@ impl AppCoordinator {
                             .get(id)
                             .copied()
                             .unwrap_or_else(|| saved_look(window)),
+                        active: window
+                            .active_tab()
+                            .and_then(|tab| bridge.tabs.by_left(tab).copied()),
                     };
                     let done: Vec<String> = bridge
                         .extension_windows
@@ -251,6 +255,7 @@ impl AppCoordinator {
                     focused: wanted.focused,
                     state: wanted.state,
                     done: done.clone(),
+                    active: wanted.active,
                 },
             );
             match sent {

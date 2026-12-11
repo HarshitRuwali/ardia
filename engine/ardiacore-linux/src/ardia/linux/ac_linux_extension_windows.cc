@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "ardia/desktop/ac_desktop_extension_windows_policy.h"
 #include "ardia/linux/ac_linux_x11_host.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/profiles/profile.h"
@@ -90,6 +91,9 @@ std::optional<base::DictValue> ExtensionWindows::HandleWindowOp(
   }
   report.focused = args.FindBool("focused").value_or(false);
   report.state = KnownState(args.FindString("state"));
+  if (const std::string* active = args.FindString("active")) {
+    report.active = *active;
+  }
   if (report.focused) {
     for (auto& [other, earlier] : reports_) {
       if (other != app_window) {
@@ -131,8 +135,9 @@ void ExtensionWindows::TabHidden(content::WebContents* contents) {
 
 void ExtensionWindows::KeyBound(const std::string& key) {
   for (const auto& [app_window, report] : reports_) {
-    if (std::find(report.keys.begin(), report.keys.end(), key) !=
-        report.keys.end()) {
+    if (report.active == key ||
+        std::find(report.keys.begin(), report.keys.end(), key) !=
+            report.keys.end()) {
       Push(app_window);
     }
   }
@@ -281,8 +286,15 @@ void ExtensionWindows::Push(uint64_t app_window,
       ids.push_back(extensions::ExtensionTabUtil::GetTabId(contents));
     }
   }
+  int active = ardia::desktop_extension_windows::kNoTab;
+  if (!found->second.active.empty()) {
+    if (content::WebContents* contents =
+            delegate_->TabWithKey(found->second.active)) {
+      active = extensions::ExtensionTabUtil::GetTabId(contents);
+    }
+  }
   app_windows::SetAppWindow(app_window, std::move(ids), found->second.focused,
-                            found->second.state, std::move(done));
+                            found->second.state, active, std::move(done));
 }
 
 }

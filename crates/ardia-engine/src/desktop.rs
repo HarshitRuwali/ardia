@@ -3053,18 +3053,22 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 focused,
                 state: look,
                 done,
+                active,
             } => {
                 self.shared.state.lock().window(window)?;
                 if !self.host_presents_extension_windows() {
                     return Ok(());
                 }
-                let keys: Vec<String> = {
+                let (keys, active_key): (Vec<String>, Option<String>) = {
                     let state = self.shared.state.lock();
-                    tabs.iter()
-                        .filter_map(|tab| state.tabs.get(tab).map(|entry| entry.key.clone()))
-                        .collect()
+                    let key_of =
+                        |tab: &EngineTabId| state.tabs.get(tab).map(|entry| entry.key.clone());
+                    (
+                        tabs.iter().filter_map(key_of).collect(),
+                        active.as_ref().and_then(key_of),
+                    )
                 };
-                let mut payload = json!({ "op": "extensionWindow", "tabs": keys, "focused": focused, "state": look });
+                let mut payload = json!({ "op": "extensionWindow", "tabs": keys, "focused": focused, "state": look, "active": active_key });
                 if !done.is_empty() {
                     payload["done"] = json!(done);
                 }
@@ -4232,6 +4236,7 @@ mod tests {
                     focused: true,
                     state: crate::ExtensionWindowState::Maximized,
                     done: Vec::new(),
+                    active: Some(second),
                 },
             )
             .unwrap();
@@ -4243,6 +4248,7 @@ mod tests {
                     focused: false,
                     state: crate::ExtensionWindowState::Normal,
                     done: vec!["r1".into(), "r2".into()],
+                    active: None,
                 },
             )
             .unwrap();
@@ -4262,11 +4268,11 @@ mod tests {
             window_ops(&host),
             vec![
                 (
-                    json!({ "op": "extensionWindow", "tabs": [key_of(&engine, second), key_of(&engine, first)], "focused": true, "state": "maximized" }),
+                    json!({ "op": "extensionWindow", "tabs": [key_of(&engine, second), key_of(&engine, first)], "focused": true, "state": "maximized", "active": key_of(&engine, second) }),
                     0x5000
                 ),
                 (
-                    json!({ "op": "extensionWindow", "tabs": [key_of(&engine, first)], "focused": false, "state": "normal", "done": ["r1", "r2"] }),
+                    json!({ "op": "extensionWindow", "tabs": [key_of(&engine, first)], "focused": false, "state": "normal", "active": null, "done": ["r1", "r2"] }),
                     0x5000
                 ),
                 (json!({ "op": "extensionWindowClosing" }), 0x5000),
@@ -4419,6 +4425,7 @@ mod tests {
                     focused: false,
                     state: crate::ExtensionWindowState::Normal,
                     done: Vec::new(),
+                    active: Some(tab),
                 },
             )
             .unwrap();

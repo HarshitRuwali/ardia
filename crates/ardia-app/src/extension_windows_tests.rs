@@ -188,6 +188,102 @@ fn each_window_is_described_in_sidebar_order_with_pinned_tabs_first() {
     assert_eq!(without_b.len(), tabs.len() - 1);
 }
 
+pub(crate) fn last_active(
+    engine: &MockBrowserEngine,
+    window: EngineWindowId,
+) -> Option<EngineTabId> {
+    engine
+        .calls()
+        .iter()
+        .rev()
+        .find_map(|call| match call {
+            MockCall::Window(sent_to, WindowCommand::ExtensionWindow { active, .. })
+                if *sent_to == window =>
+            {
+                Some(*active)
+            }
+            _ => None,
+        })
+        .expect("the window was described")
+}
+
+fn new_blank_tab(app: &AppCoordinator, window: &WindowId) -> TabId {
+    let tab = app
+        .dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab::default(),
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    settle(app);
+    tab
+}
+
+#[test]
+fn selecting_a_native_new_tab_sends_it_as_active() {
+    let (app, engine, window) = world(true);
+    let engine_window = app.engine_window(&window).unwrap();
+    let page = new_tab(&app, &window, "https://a.test/");
+    act(&app, Action::ActivateTab { tab: page.clone() });
+    assert_eq!(
+        last_active(&engine, engine_window),
+        Some(engine_tab(&app, &page))
+    );
+    let blank = new_blank_tab(&app, &window);
+    act(&app, Action::ActivateTab { tab: blank.clone() });
+    let state = app.store().snapshot();
+    assert!(
+        ardia_state::tabs::is_new_tab_url(&state.tab(blank.as_str()).unwrap().url),
+        "the tab is a New Tab"
+    );
+    assert_eq!(
+        state.window(window.as_str()).unwrap().active_tab(),
+        Some(&blank)
+    );
+    assert_eq!(
+        last_active(&engine, engine_window),
+        Some(engine_tab(&app, &blank))
+    );
+}
+
+#[test]
+fn switching_away_sends_the_newly_selected_tab() {
+    let (app, engine, window) = world(true);
+    let engine_window = app.engine_window(&window).unwrap();
+    let blank = new_blank_tab(&app, &window);
+    let page = new_tab(&app, &window, "https://a.test/");
+    act(&app, Action::ActivateTab { tab: blank.clone() });
+    assert_eq!(
+        last_active(&engine, engine_window),
+        Some(engine_tab(&app, &blank))
+    );
+    let since = engine.calls().len();
+    act(&app, Action::ActivateTab { tab: page.clone() });
+    let sent = sent_since(&engine, since);
+    assert_eq!(sent.len(), 1, "only the selection changed: {sent:?}");
+    assert_eq!(sent[0].1, sidebar_engine_tabs(&app, &window));
+    assert_eq!(
+        last_active(&engine, engine_window),
+        Some(engine_tab(&app, &page))
+    );
+}
+
+#[test]
+fn a_selected_tab_with_no_engine_tab_sends_null() {
+    let (app, engine, window) = world(true);
+    let engine_window = app.engine_window(&window).unwrap();
+    let page = new_tab(&app, &window, "https://a.test/");
+    act(&app, Action::ActivateTab { tab: page.clone() });
+    assert_eq!(
+        last_active(&engine, engine_window),
+        Some(engine_tab(&app, &page))
+    );
+    app.unbind_tab(&page);
+    app.sync_extension_windows_now();
+    assert_eq!(last_active(&engine, engine_window), None);
+}
+
 #[test]
 fn nothing_is_sent_again_while_nothing_changed() {
     let (app, engine, window) = world(true);
