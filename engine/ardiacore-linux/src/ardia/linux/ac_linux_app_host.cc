@@ -2210,6 +2210,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted.shaped = true;
   }
 
+  void NoteShownTabLeft(Browser* browser, content::WebContents* shown) {
+    NoteTabShownByHost(shown, false);
+    shown->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
+    performance_manager::PageLiveStateDecorator::SetIsActiveTab(shown, false);
+    if (ExclusiveAccessManager* manager = ExclusiveAccessManager::From(browser)) {
+      manager->OnTabDeactivated(shown);
+    }
+  }
+
   void HidePage(Browser* browser, HostedBrowser& hosted, bool reparent_to_root) {
     if (hosted.parent != 0) {
       auto wanted = keyboard_wanted_.find(hosted.parent);
@@ -2218,12 +2227,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     if (content::WebContents* shown = FindTab(hosted.shown)) {
-      NoteTabShownByHost(shown, false);
-      shown->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
-      performance_manager::PageLiveStateDecorator::SetIsActiveTab(shown, false);
-      if (ExclusiveAccessManager* manager = ExclusiveAccessManager::From(browser)) {
-        manager->OnTabDeactivated(shown);
-      }
+      NoteShownTabLeft(browser, shown);
     }
     hosted.shown.clear();
     ++hosted.focus_generation;
@@ -2523,6 +2527,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
               parent, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(
                           WaylandPageSurfaceOf(browser))))) {
         SetWaylandPageKeyboard(browser, true);
+      }
+    }
+    if (!hosted.shown.empty() && hosted.shown != key) {
+      content::WebContents* previous = FindTab(hosted.shown);
+      if (previous && previous != contents && BrowserOf(previous) == browser) {
+        NoteShownTabLeft(browser, previous);
       }
     }
     hosted.shown = key;

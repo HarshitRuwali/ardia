@@ -242,6 +242,17 @@ class LinuxAppHostTests(unittest.TestCase):
         self.assertLess(whole, moved)
         self.assertIn('left->second.owner_key.clear();', place[moved:])
 
+    def test_showing_a_tab_that_shares_a_browser_leaves_the_tab_shown_before_it_hidden(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        show = host[host.index('base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {'):]
+        show = show[:show.index('base::DictValue CloseTab(')]
+        left = show.index('if (!hosted.shown.empty() && hosted.shown != key) {')
+        self.assertIn('previous && previous != contents && BrowserOf(previous) == browser', show[left:left + 300])
+        self.assertIn('NoteShownTabLeft(browser, previous);', show[left:left + 300])
+        self.assertLess(show.index('model->ActivateTabAt(index);'), left)
+        self.assertLess(left, show.index('hosted.shown = key;'))
+        self.assertLess(show.index('hosted.shown = key;'), show.index('NoteTabShownByHost(contents, true);'))
+
     def test_a_bound_tab_already_in_the_window_it_is_placed_in_does_not_move(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         place = host[host.index('bool PlaceTabInParent(content::WebContents* contents,'):]
@@ -419,9 +430,12 @@ Log("stop_fn_(now)", 'x', 1'000);
 
     def test_a_hidden_page_stops_rendering_but_its_window_stays_mapped_for_gpui(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        left = host[host.index('void NoteShownTabLeft('):host.index('void HidePage(')]
+        self.assertIn('NoteTabShownByHost(shown, false);\n    shown->UpdateWebContentsVisibility(content::Visibility::HIDDEN);', left)
         hide = host[host.index('void HidePage('):host.index('void CreateTab(')]
-        self.assertIn('NoteTabShownByHost(shown, false);\n      shown->UpdateWebContentsVisibility(content::Visibility::HIDDEN);', hide)
+        self.assertIn('if (content::WebContents* shown = FindTab(hosted.shown)) {\n      NoteShownTabLeft(browser, shown);', hide)
         self.assertNotIn('->Hide()', hide)
+        self.assertNotIn('->Hide()', left)
         rehide = host[host.index('void AppTabObserver::OnVisibilityChanged('):host.index('void AppTabObserver::OnRecentlyAudibleChanged(')]
         self.assertIn('ShownByHost(web_contents()) != false) {\n    return;', rehide)
         self.assertIn('PostTask(', rehide)
