@@ -233,6 +233,16 @@ class LinuxAppHostTests(unittest.TestCase):
         ):
             self.assertIn(condition, rule)
 
+    def test_moving_a_tab_to_another_window_leaves_the_tabs_that_share_its_browser(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        place = host[host.index('bool PlaceTabInParent(content::WebContents* contents,'):]
+        place = place[:place.index('\n  }\n')]
+        whole = place.index('if (owns_browser && (current->second.parent == parent ||')
+        self.assertIn('from->GetTabStripModel()->count() == 1)) {', place[whole:whole + 200])
+        moved = place.index('if (!MoveTab(contents, from, target)) {')
+        self.assertLess(whole, moved)
+        self.assertIn('left->second.owner_key.clear();', place[moved:])
+
     def test_every_call_into_the_app_library_skips_cfi(self):
         helper = (LINUX / 'ac_linux_app_call.h').read_text()
         self.assertIn('clang::no_sanitize("cfi-icall")', helper)

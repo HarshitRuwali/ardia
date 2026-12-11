@@ -2131,8 +2131,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return false;
     }
     auto current = hosted_.find(from);
-    if (current != hosted_.end() && current->second.profile == profile &&
-        current->second.owner_key == key) {
+    const bool owns_browser = current != hosted_.end() &&
+                              current->second.profile == profile &&
+                              current->second.owner_key == key;
+    if (owns_browser && (current->second.parent == parent ||
+                         from->GetTabStripModel()->count() == 1)) {
       if (current->second.parent != parent) {
         if (!current->second.shown.empty() &&
             !current->second.app_owned_placement) {
@@ -2155,6 +2158,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
       hosted_.erase(target);
       target->GetWindow()->Close();
       return false;
+    }
+    if (owns_browser) {
+      auto left = hosted_.find(from);
+      if (left != hosted_.end() && left->second.owner_key == key) {
+        left->second.owner_key.clear();
+      }
     }
     hosted_[target].owner_key = key;
     return true;
