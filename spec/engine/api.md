@@ -751,7 +751,9 @@ Tabs an extension hid with `chrome.tabs.hide` (`chromium-extension-tabs-hide.pat
   neither a URL nor a state that decodes answers `{error: "a lazy tab needs a saved state or a url"}`. The page loads
   when `tab.show` puts it on screen (the host calls `LoadIfNecessary` after the show), or on Linux on
   `tab.op loadIfNeeded` (the Windows host has no `loadIfNeeded`).
-  Extensions see it in `tabs.query` with `status: "unloaded"`, and it can be hidden for an extension, since an
+  Extensions see it in `tabs.query` with `status: "unloaded"` and `discarded: true` (as Firefox reports a tab it
+  restored without loading; `tabs.query({discarded: true})` matches it, `ExtensionTabUtil::IsRestoredUnloaded`), and
+  `tabs.onUpdated` fires `{discarded: false}` when it starts loading. It can be hidden for an extension, since an
   unloaded tab that isn't on screen is eligible. The app finds out from `host.info` `capabilities` containing
   `ArdiaShell.lazyTabs`; an older host lists no `capabilities`. The Mac has no lazy `tab.create`: an asleep restored
   tab has no engine tab there until the app wakes it with `restoreTab`.

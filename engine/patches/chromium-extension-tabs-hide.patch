@@ -49,6 +49,12 @@ tabs.update answers at once, as before. The permission id
 is 999, below Helium's 1000, because the permission enum feeds an enumeration histogram whose largest value must
 stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past Helium's.
 
+A tab restored without loading reports discarded: true and status "unloaded", as Firefox reports a tab it restored
+without loading, and tabs.query({discarded: true}) matches it. That is a tab whose last committed entry is still a
+restored one and whose NavigationController still needs a reload: chrome::AddRestoredTab with kDeferUntilActivation
+(the Linux app's lazy tab.create), and a session-restored tab still waiting to load. When it starts loading,
+tabs.onUpdated fires with changeInfo.discarded false.
+
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
 @@ -5334,6 +5334,9 @@
@@ -83,7 +89,17 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
    if (query_info_.group_id.has_value()) {
      std::optional<tab_groups::TabGroupId> group = candidate_tab->GetGroup();
      if (query_info_.group_id.value() == -1) {
-@@ -1516,9 +1522,38 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+@@ -788,7 +794,8 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+ 
+   if (!MatchesBool(query_info_.discarded,
+                    tab_lifecycle_unit_external->GetTabState() ==
+-                       ::mojom::LifecycleUnitState::DISCARDED)) {
++                           ::mojom::LifecycleUnitState::DISCARDED ||
++                       ExtensionTabUtil::IsRestoredUnloaded(web_contents))) {
+     return false;
+   }
+ 
+@@ -1516,9 +1523,38 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
  #endif
    }
  
@@ -122,7 +138,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
                                               content::WebContents*& contents,
                                               std::string& error) {
-@@ -2319,6 +2354,92 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
+@@ -2319,6 +2355,92 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
    return true;
  }
  
@@ -254,15 +270,58 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
    ~TabsCreateSplitFunction() override;
 --- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
-@@ -38,6 +38,7 @@ constexpr char kAudibleKey[] = "audible";
+@@ -36,8 +36,10 @@ namespace {
+ 
+ constexpr char kAudibleKey[] = "audible";
  constexpr char kAutoDiscardableKey[] = "autoDiscardable";
++constexpr char kDiscardedKey[] = "discarded";
  constexpr char kFromIndexKey[] = "fromIndex";
  constexpr char kGroupIdKey[] = "groupId";
 +constexpr char kHiddenKey[] = "hidden";
  constexpr char kMutedInfoKey[] = "mutedInfo";
  constexpr char kNewPositionKey[] = "newPosition";
  constexpr char kNewWindowIdKey[] = "newWindowId";
-@@ -228,6 +229,10 @@ TabsEventRouter::TabsEventRouter(Profile* profile) : profile_(profile) {
+@@ -133,6 +135,7 @@ TabsEventRouter::TabEntry::TabEntry(TabsEventRouter& router,
+       audible_helper->RegisterRecentlyAudibleChangedCallback(
+           base::BindRepeating(&TabEntry::OnRecentlyAudibleStateChanged,
+                               weak_factory_.GetWeakPtr()));
++  restored_unloaded_ = ExtensionTabUtil::IsRestoredUnloaded(&contents);
+ }
+ 
+ TabsEventRouter::TabEntry::~TabEntry() = default;
+@@ -143,6 +146,9 @@ void TabsEventRouter::TabEntry::NavigationEntryCommitted(
+   complete_waiting_on_load_ = true;
+   std::set<std::string> changed_property_names;
+   changed_property_names.insert(tabs_constants::kStatusKey);
++  if (LeftRestoredUnloaded()) {
++    changed_property_names.insert(kDiscardedKey);
++  }
+   if (web_contents()->GetURL() != url_) {
+     url_ = web_contents()->GetURL();
+     changed_property_names.insert(tabs_constants::kUrlKey);
+@@ -151,6 +157,21 @@ void TabsEventRouter::TabEntry::NavigationEntryCommitted(
+   router_->TabUpdated(this, std::move(changed_property_names));
+ }
+ 
++void TabsEventRouter::TabEntry::DidStartLoading() {
++  if (LeftRestoredUnloaded()) {
++    router_->TabUpdated(this, {kDiscardedKey});
++  }
++}
++
++bool TabsEventRouter::TabEntry::LeftRestoredUnloaded() {
++  if (!restored_unloaded_ ||
++      ExtensionTabUtil::IsRestoredUnloaded(web_contents())) {
++    return false;
++  }
++  restored_unloaded_ = false;
++  return true;
++}
++
+ void TabsEventRouter::TabEntry::DidStopLoading() {
+   // The tab may go in & out of loading (for instance if iframes navigate).
+   // We only want to respond to the first change from loading to !loading after
+@@ -228,6 +249,10 @@ TabsEventRouter::TabsEventRouter(Profile* profile) : profile_(profile) {
    // are fully instantiated before those methods are called.
    platform_delegate_.emplace(*this, *profile);
  
@@ -273,7 +332,7 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
    initialized_ = true;
  }
  
-@@ -700,6 +705,12 @@ void TabsEventRouter::FaviconUrlUpdated(content::WebContents* contents) {
+@@ -700,6 +725,12 @@ void TabsEventRouter::FaviconUrlUpdated(content::WebContents* contents) {
    DispatchTabUpdatedEvent(contents, std::move(changed_property_names));
  }
  
@@ -296,7 +355,33 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  #include "base/memory/raw_ptr.h"
  #include "base/memory/raw_ref.h"
  #include "base/memory/scoped_refptr.h"
-@@ -245,6 +246,10 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+@@ -97,6 +98,7 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+     void NavigationEntryCommitted(
+         const content::LoadCommittedDetails& load_details) override;
+     void DidStopLoading() override;
++    void DidStartLoading() override;
+     void TitleWasSet(content::NavigationEntry* entry) override;
+     void DidUpdateAudioMutingState(bool muted) override;
+     void WebContentsDestroyed() override;
+@@ -117,6 +119,8 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+     void OnGroupChanged(tabs::TabInterface* tab,
+                         std::optional<tab_groups::TabGroupId> new_group);
+ 
++    bool LeftRestoredUnloaded();
++
+     // Whether we are waiting to fire the 'complete' status change. This will
+     // occur the first time the WebContents stops loading after the
+     // NavigationEntryCommitted() method was called. The tab may go back into
+@@ -124,6 +128,8 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
+     // changes.
+     bool complete_waiting_on_load_ = false;
+ 
++    bool restored_unloaded_ = false;
++
+     GURL url_;
+ 
+     // Callback subscription to be notified as the "pinned" state changes.
+@@ -245,6 +251,10 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
    void OnIsAutoDiscardableChanged(
        const performance_manager::PageNode* page_node) override;
  
@@ -752,12 +837,39 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  
    tab_object.group_id = -1;
    if (tab_interface) {
-@@ -1338,4 +1733,188 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
+@@ -426,12 +821,10 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   auto* tab_lifecycle_unit_external =
+       resource_coordinator::TabLifecycleUnitExternal::FromWebContents(contents);
+ 
+-  // Note that while a discarded tab *must* have an unloaded status, its
+-  // possible for an unloaded tab to not be discarded (session restored tabs
+-  // whose loads have been deferred, for example).
+-  tab_object.discarded = tab_lifecycle_unit_external &&
+-                         tab_lifecycle_unit_external->GetTabState() ==
+-                             ::mojom::LifecycleUnitState::DISCARDED;
++  tab_object.discarded = (tab_lifecycle_unit_external &&
++                          tab_lifecycle_unit_external->GetTabState() ==
++                              ::mojom::LifecycleUnitState::DISCARDED) ||
++                         IsRestoredUnloaded(contents);
+   DCHECK(!tab_object.discarded ||
+          tab_object.status == api::tabs::TabStatus::kUnloaded);
+   tab_object.auto_discardable =
+@@ -1338,4 +1731,198 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
    return base::AutoReset<bool>(&g_disable_tab_list_editing_for_testing, true);
  }
  
 +bool ExtensionTabUtil::IsTabHidden(content::WebContents* contents) {
 +  return contents && TabHiddenState::FromWebContents(contents);
++}
++
++bool ExtensionTabUtil::IsRestoredUnloaded(content::WebContents* contents) {
++  if (!contents) {
++    return false;
++  }
++  content::NavigationController& controller = contents->GetController();
++  content::NavigationEntry* entry = controller.GetLastCommittedEntry();
++  return entry && entry->IsRestored() && controller.NeedsReload() &&
++         GetLoadingStatus(contents) == api::tabs::TabStatus::kUnloaded;
 +}
 +
 +bool ExtensionTabUtil::CanHideTab(content::WebContents* contents) {
@@ -964,12 +1076,13 @@ stay under 1001; the histogram ids are in Ardia's own range (20000-20001), past 
  #include "extensions/common/mojom/context_type.mojom-forward.h"
  #include "ui/base/window_open_disposition.h"
  
-@@ -330,6 +333,30 @@ class ExtensionTabUtil {
+@@ -330,6 +333,31 @@ class ExtensionTabUtil {
    // Disables editing of the tab list for testing purposes. This will be reset
    // when the returned AutoReset<> goes out of scope.
    static base::AutoReset<bool> DisableTabListEditingForTesting();
 +
 +  static bool IsTabHidden(content::WebContents* contents);
++  static bool IsRestoredUnloaded(content::WebContents* contents);
 +  static bool CanHideTab(content::WebContents* contents);
 +  static bool HideTab(content::WebContents* contents,
 +                      const ExtensionId& extension_id);
