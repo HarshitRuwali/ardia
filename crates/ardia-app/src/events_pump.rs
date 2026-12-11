@@ -2396,6 +2396,7 @@ impl AppCoordinator {
                 container: container.clone(),
                 background: opened_behind(disposition) || splits,
                 opens_split: splits,
+                by_page,
                 ..NewTab::default()
             },
         });

@@ -44,6 +44,7 @@ fn hidden_tabs_row(browser: &Browser) -> Option<String> {
     crate::omnibox::command_actions(
         &state,
         Some(browser.window.as_str()),
+        false,
         browser.host.shows_hidden_tabs(),
     )
     .into_iter()
@@ -81,7 +82,7 @@ fn the_command_bar_offers_show_hidden_tabs_with_a_count_only_while_tabs_are_hidd
         hidden_tabs_row(&browser).as_deref(),
         Some("Show Hidden Tabs (2)")
     );
-    let catalog_only = crate::omnibox::command_actions(&browser.state(), None, true);
+    let catalog_only = crate::omnibox::command_actions(&browser.state(), None, false, true);
     assert!(
         !catalog_only
             .iter()

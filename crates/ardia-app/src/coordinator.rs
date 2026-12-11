@@ -297,6 +297,7 @@ pub struct Bridge {
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
+    pub(crate) adaptive_dark_sent: Option<crate::adaptive_dark::Plan>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
@@ -4971,6 +4972,9 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        if let Some(frame) = crate::webkit::page::page_frame(tab_id) {
+            return Some(frame);
+        }
         if self.backend != EngineBackend::Mac {
             return None;
         }

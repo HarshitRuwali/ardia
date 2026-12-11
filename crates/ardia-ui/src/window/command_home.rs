@@ -98,6 +98,8 @@ pub fn home(command: Command) -> CommandHome {
         | ToggleMute
         | TogglePageEngine
         | ToggleReader
+        | ToggleAdaptiveDarkMode
+        | ToggleAdaptiveDarkModeForSite
         | Downloads
         | MergeAllWindows
         | SwitchProfile
