@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::scale::px;
+use crate::sidebar::motion_clock;
 use ardia_state::actions::{Action, GroupPatch};
 use ardia_state::settings::ContainerIndicator;
 use ardia_state::tabs::Tab;
@@ -466,7 +467,7 @@ fn note_switch_press(window: &str, tab: &TabId, point: gpui::Point<gpui::Pixels>
         *press.borrow_mut() = Some(SwitchPress {
             window: window.to_owned(),
             tab: tab.clone(),
-            at: std::time::Instant::now(),
+            at: motion_clock::now(),
             point,
         })
     });
@@ -486,7 +487,7 @@ pub fn switched_by_press_within(
             );
             press.window == window
                 && &press.tab == tab
-                && press.at.elapsed() < within
+                && motion_clock::since(press.at) < within
                 && dx.hypot(dy) < TAB_CLICK_SLOP
         })
     })
@@ -540,11 +541,16 @@ fn press_handlers_in(
         let pick_window = c.window.id.clone();
         move |event: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
             if let gpui::ClickEvent::Mouse(click) = event {
-                if !crate::sidebar::tab_row::plain_press(&click.down) {
+                let clicks = crate::click_chain::click(
+                    &crate::sidebar::tab_row::tab_press_target(&id),
+                    event,
+                    window,
+                );
+                if !crate::sidebar::tab_row::plain_press(&click.down, clicks) {
                     return;
                 }
                 note_switch_press(&window_key, &id, click.up.position);
-                crate::sidebar::strip_counts::note_pick(&pick_window, std::time::Instant::now());
+                crate::sidebar::strip_counts::note_pick(&pick_window, motion_clock::now());
             }
             emit.send(
                 Msg::PickTab {
@@ -585,7 +591,12 @@ fn press_handlers_in(
     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
         cx.stop_propagation();
         crate::sidebar::strip_hover::chip_pressed(&press_window, &press_tab, window, cx);
-        if defer_pick && crate::sidebar::tab_row::plain_press(event) {
+        let clicks = crate::click_chain::down(
+            &crate::sidebar::tab_row::tab_press_target(&press_tab),
+            event,
+            window,
+        );
+        if defer_pick && crate::sidebar::tab_row::plain_press(event, clicks) {
             return;
         }
         if press_switches
@@ -593,7 +604,7 @@ fn press_handlers_in(
             && !event.modifiers.shift
         {
             note_switch_press(&press_window, &press_tab, event.position);
-            crate::sidebar::strip_counts::note_pick(&pick_window, std::time::Instant::now());
+            crate::sidebar::strip_counts::note_pick(&pick_window, motion_clock::now());
         }
         if event.modifiers.alt
             && event.modifiers.shift
@@ -3137,10 +3148,7 @@ fn strip_body(c: &Chrome, frame: StripFrame) -> AnyElement {
         .size_full()
         .relative()
         .child(body)
-        .children(crate::sidebar::strip_hover::overlay(
-            &c.surface(),
-            strip_bottom,
-        ))
+        .children(crate::sidebar::strip_hover::overlay(c, strip_bottom))
         .into_any_element()
 }
 
@@ -3984,10 +3992,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 };
                 if strip_scrolls_toward(&strip, strip_wheel_along(event.delta)) {
                     crate::sidebar::strip_hover::interrupt(snap_window.as_str(), window);
-                    crate::sidebar::strip_counts::note_scrolled(
-                        &snap_window,
-                        std::time::Instant::now(),
-                    );
+                    crate::sidebar::strip_counts::note_scrolled(&snap_window, motion_clock::now());
                 }
                 if strip_scrolls_toward(&strip, dx) {
                     return;
@@ -4230,6 +4235,10 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
                 crate::window::caption_buttons::Spot::Strip,
                 full_screen,
             ),
+        ) + crate::window::caption_buttons::leading_overhang(
+            platform,
+            crate::window::caption_buttons::Spot::Strip,
+            full_screen,
         )
     };
     let downloads = crate::sidebar::header::has_downloads(c);

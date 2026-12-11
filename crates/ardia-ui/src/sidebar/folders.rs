@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use ardia_state::model::{TabPin, TileFolder};
 use ardia_state::tabs::Tab;
-use ardia_state::{Action, TabId, WindowId};
+use ardia_state::{TabId, WindowId};
 use ardia_theme::layout::sidebar;
 use gpui::{
     AnyElement, App, FontWeight, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
@@ -19,6 +19,7 @@ use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::{Icon, icon};
 use crate::scale::{points, px};
 use crate::sidebar::drag_motion::{ROOM_OMEGA, Slide};
+use crate::sidebar::motion_clock;
 use crate::sidebar::tab_row::row_id;
 use crate::window::chrome::Chrome;
 
@@ -213,7 +214,7 @@ pub fn toggle_folder_panel(window: WindowId, folder: String, active: Option<TabI
             window,
             folder,
             active,
-            since: Instant::now(),
+            since: motion_clock::now(),
         });
         !same
     })
@@ -540,7 +541,7 @@ impl RenderOnce for FolderPanelSlot {
         let (top_inset, bottom_inset) = self.insets;
         let redraw = crate::window::panes::redraw_here();
         let window_id = self.window.clone();
-        let now = Instant::now();
+        let now = motion_clock::now();
         div()
             .absolute()
             .top_0()
@@ -575,18 +576,6 @@ impl RenderOnce for FolderPanelSlot {
                     })
             }))
     }
-}
-
-pub fn dissolve_folder(members: &[Arc<Tab>]) -> Vec<Msg> {
-    members
-        .iter()
-        .map(|tab| {
-            Msg::Store(Action::SetPin {
-                tab: tab.id.clone(),
-                pin: Some(TabPin::TILE),
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]

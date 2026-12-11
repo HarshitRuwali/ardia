@@ -679,10 +679,6 @@ pub fn toast_opacity_now(
     toast_pose_now(toast, hold, now, false, leave_start).opacity
 }
 
-pub fn toast_moving(toast: &Toast, now: i64, leave_start: Option<i64>) -> bool {
-    toast_moving_late(toast, 0, now, leave_start)
-}
-
 pub fn toast_moving_late(toast: &Toast, late: i64, now: i64, leave_start: Option<i64>) -> bool {
     let age = (now - toast.created_at - late) as f32;
     age < toast_motion::ARRIVE_MS
@@ -761,10 +757,6 @@ fn chips(c: &Chrome, toast: &Toast, focusable: bool) -> Vec<AnyElement> {
                 .into_any_element()
         })
         .collect()
-}
-
-pub fn icon_age(toast: &Toast, now: i64) -> Duration {
-    Duration::from_millis((now - toast.created_at).max(0) as u64)
 }
 
 pub fn capsule_chars(room: Option<f32>) -> usize {
@@ -1327,6 +1319,31 @@ impl ToastStack {
     }
 }
 
+pub fn stack_top(
+    layout: &crate::window::layout::ChromeLayout,
+    page: Rect,
+    shown: &[&Toast],
+) -> f32 {
+    let widest = shown
+        .iter()
+        .map(|toast| crate::primitives::sheets::toast_width(Some(page.w), has_two_buttons(toast)))
+        .fold(0.0, f32::max);
+    let edge = crate::window::caption_buttons::page_top_clear_of_corner(
+        layout,
+        page.x + (page.w - widest) / 2.0,
+        widest,
+        page.y,
+    );
+    let gap = if edge > page.y {
+        panel::POPOVER_MARGIN
+            .max(toast_motion::ARRIVE_DROP)
+            .max(toast_motion::LEAVE_RISE)
+    } else {
+        panel::POPOVER_MARGIN
+    };
+    edge + gap
+}
+
 pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> {
     let shown: Vec<&Toast> = shown_toasts(c.state, c.window).collect();
     if shown.is_empty() {
@@ -1336,6 +1353,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
     let still = motion_clock::still();
     let now = motion_clock::now();
     let now_ms = stack.frame_ms();
+    let top = stack_top(c.layout, page, &shown);
     Some(
         div()
             .id("toasts")
@@ -1343,7 +1361,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
             .absolute()
             .left(px(page.x))
             .w(px(page.w))
-            .top(px(page.y + panel::POPOVER_MARGIN))
+            .top(px(top))
             .flex()
             .flex_col()
             .items_center()

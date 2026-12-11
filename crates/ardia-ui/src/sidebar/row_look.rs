@@ -22,16 +22,13 @@ pub const CLOSE_BOX: f32 = 22.0;
 pub const CLOSE_GLYPH: f32 = 13.0;
 pub const SPACE_XXS: f32 = 2.0;
 pub const SPACE_XS: f32 = 4.0;
-pub const SPACE_S: f32 = 6.0;
 pub const SPACE_M: f32 = 8.0;
-pub const SPACE_ML: f32 = 10.0;
 pub const TILE_STATUS_SPEAKER: f32 = 9.5;
 pub const TILE_STATUS_PIP: f32 = 8.0;
 pub const TILE_STATUS_BOX: (f32, f32) = (14.0, 12.0);
 pub const TILE_STATUS_INSET: (f32, f32) = (5.0, 4.0);
 pub const TILE_STATUS_RADIUS: f32 = 4.0;
 pub const TILE_SELECTION_STROKE: f32 = 3.0;
-pub const TILE_RIM: f32 = 1.0;
 pub const SELECTED_ROW_SHADOW_Y: f32 = 0.5;
 
 fn rgba(r: u8, g: u8, b: u8, a: f32) -> Hsla {
@@ -444,10 +441,9 @@ pub fn plain_tooltip(tab: &Tab) -> String {
     }
 }
 
-thread_local! {
-    static HOVERED: std::cell::RefCell<
-        std::collections::HashMap<String, (String, crate::window::panes::Redraw)>,
-    > = std::cell::RefCell::new(std::collections::HashMap::new());
+crate::window::forget::window_state! {
+    static HOVERED: std::collections::HashMap<String, (String, crate::window::panes::Redraw)>;
+    static FADES: std::collections::HashMap<(String, String), crate::primitives::tokens::Tween>;
 }
 
 pub fn set_hovered(
@@ -479,38 +475,6 @@ pub fn set_hovered(
     if changed {
         redraw.run(window, cx);
     }
-}
-
-thread_local! {
-    static FADES: std::cell::RefCell<std::collections::HashMap<(String, String), crate::primitives::tokens::Tween>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-pub(crate) fn forget_window(window: &str) {
-    HOVERED.with(|cell| crate::window::forget::drop_window_keys(&mut cell.borrow_mut(), window));
-    FADES.with(|cell| {
-        cell.borrow_mut()
-            .retain(|(owner, _), _| !crate::window::forget::owns(owner, window))
-    });
-}
-
-#[cfg(test)]
-pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![
-        (
-            "row_look::HOVERED",
-            HOVERED.with(|cell| crate::window::forget::count_window_keys(&cell.borrow(), window)),
-        ),
-        (
-            "row_look::FADES",
-            FADES.with(|cell| {
-                cell.borrow()
-                    .keys()
-                    .filter(|(owner, _)| crate::window::forget::owns(owner, window))
-                    .count()
-            }),
-        ),
-    ]
 }
 
 pub fn hover_fade(window_key: &str, item: &str) -> (f32, bool) {
@@ -549,16 +513,9 @@ pub fn mix(rest: Option<Hsla>, hover: Hsla, level: f32) -> Hsla {
     .into()
 }
 
-pub fn drop_hover_fade(window_key: &str, item: &str) {
-    FADES.with(|cell| {
-        cell.borrow_mut()
-            .remove(&(window_key.to_owned(), item.to_owned()))
-    });
-}
-
 pub fn clear_hovered(window_key: &str) {
     HOVERED.with(|cell| {
-        crate::window::forget::drop_window_keys(&mut cell.borrow_mut(), window_key);
+        crate::window::forget::forget_in(&mut *cell.borrow_mut(), window_key);
     });
 }
 
