@@ -71,6 +71,11 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn stays_on_engine_new_tab(&self, tab: &ardia_state::TabId, url: &str) -> bool {
+        ardia_state::tabs::is_new_tab_address(url)
+            || (self.shows_engine_new_tab(tab) && is_chromium_new_tab_page(url))
+    }
+
     pub(crate) fn takes_new_tab_offer(&self, tab: ardia_engine::EngineTabId) -> bool {
         self.bridge.lock().new_tab_offers.remove(&tab)
     }

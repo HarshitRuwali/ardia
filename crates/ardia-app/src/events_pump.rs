@@ -548,7 +548,7 @@ impl AppCoordinator {
         };
         let on_new_tab = self.shows_engine_new_tab(&tab);
         match event {
-            EngineEvent::UrlChanged { url, .. } if ardia_state::tabs::is_new_tab_address(url) => {
+            EngineEvent::UrlChanged { url, .. } if self.stays_on_engine_new_tab(&tab, url) => {
                 self.flush_pages(batch);
                 let info = self
                     .engine()
@@ -570,7 +570,7 @@ impl AppCoordinator {
                     .engine()
                     .and_then(|engine| engine.tab_info(engine_tab).ok())
                     .unwrap_or_default();
-                if ardia_state::tabs::is_new_tab_address(&info.url) {
+                if self.stays_on_engine_new_tab(&tab, &info.url) {
                     self.flush_pages(batch);
                     self.arrive_on_engine_new_tab(&tab, &info);
                 }
@@ -3268,7 +3268,7 @@ impl AppCoordinator {
             if info.discarded {
                 self.mark_slept(&tab);
             }
-            let engine_new_tab = ardia_state::tabs::is_new_tab_address(&info.url);
+            let engine_new_tab = self.stays_on_engine_new_tab(&tab, &info.url);
             let left_new_tab = !engine_new_tab && self.bridge.lock().engine_new_tabs.remove(&tab);
             let app_page = !left_new_tab && self.internal_page_of(&tab).is_some();
             if engine_new_tab {

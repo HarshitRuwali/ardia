@@ -5440,85 +5440,218 @@ mod tests {
                 .iter()
                 .any(|args| args["adopt"] == "ardiacore:40")
         );
-        let front = |h: &SlotApp| {
-            h.app
-                .store()
-                .snapshot()
-                .window(h.window.as_str())
-                .and_then(|w| w.active_tab().cloned())
-        };
-        let listed = |h: &SlotApp| {
-            h.app
-                .store()
-                .snapshot()
-                .window(h.window.as_str())
-                .map(|w| w.tab_ids.clone())
-                .unwrap_or_default()
-        };
-        for (id, url, foreground) in [
-            ("ardiacore:42", "chrome://newtab/", true),
-            ("ardiacore:43", "chrome://new-tab-page/", true),
-            ("ardiacore:44", "chrome://newtab/", false),
-        ] {
-            let before = tabs_in_window(&h);
-            let rows_before = listed(&h);
-            let front_before = front(&h);
+    }
+
+    #[test]
+    fn a_new_tab_an_extension_opens_is_adopted_as_ardias_new_tab_on_linux_and_windows() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let _telemetry = crate::telemetry::test_client::start_isolated(true);
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            let opener = h.calls_of("tab.create")[0]["key"]
+                .as_str()
+                .expect("the first tab has a key")
+                .to_owned();
+            let (rerouted, adopted) = match backend {
+                EngineBackend::Windows => (
+                    "windows_chromium_new_tabs_rerouted",
+                    "windows_engine_tabs_adopted",
+                ),
+                _ => (
+                    "linux_chromium_new_tabs_rerouted",
+                    "linux_engine_tabs_adopted",
+                ),
+            };
+            let _ = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+            let tabs_in_window = |h: &SlotApp| {
+                h.app
+                    .store()
+                    .snapshot()
+                    .window(h.window.as_str())
+                    .map_or(0, |w| w.tab_ids.len())
+            };
+            let front = |h: &SlotApp| {
+                h.app
+                    .store()
+                    .snapshot()
+                    .window(h.window.as_str())
+                    .and_then(|w| w.active_tab().cloned())
+            };
+            let listed = |h: &SlotApp| {
+                h.app
+                    .store()
+                    .snapshot()
+                    .window(h.window.as_str())
+                    .map(|w| w.tab_ids.clone())
+                    .unwrap_or_default()
+            };
+            for (id, url, foreground) in [
+                ("ardiacore:42", "chrome://newtab/", true),
+                ("ardiacore:43", "chrome://new-tab-page/", true),
+                ("ardiacore:44", "chrome://newtab/", false),
+            ] {
+                let before = tabs_in_window(&h);
+                let rows_before = listed(&h);
+                let front_before = front(&h);
+                h.engine_sends(
+                    "tab.opened",
+                    json!({
+                        "adopt": id, "url": url, "foreground": foreground,
+                        "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
+                    }),
+                );
+                h.wait_until(|h| tabs_in_window(h) == before + 1);
+                assert_eq!(
+                    tabs_in_window(&h),
+                    before + 1,
+                    "{backend:?}: {url} offered by an extension stays a tab, so the id it was given still exists"
+                );
+                assert!(
+                    h.calls_of("tab.create")
+                        .iter()
+                        .any(|args| args["adopt"] == id),
+                    "{backend:?}: {url} is moved into Ardia's tab, not closed"
+                );
+                assert!(
+                    !h.calls_of("tab.discard").contains(&json!({ "adopt": id })),
+                    "{backend:?}: {url} is never discarded"
+                );
+                let effects = h.app.take_effects();
+                assert!(
+                    !effects.iter().any(|effect| matches!(
+                        effect,
+                        ShellEffect::RunCommand { command, .. } if command == "newTab"
+                    )),
+                    "{backend:?}: no second New Tab opens beside it: {effects:?}"
+                );
+                let added = listed(&h)
+                    .into_iter()
+                    .find(|tab| !rows_before.contains(tab))
+                    .expect("the adopted tab is listed");
+                let shown_url = h
+                    .app
+                    .store()
+                    .snapshot()
+                    .tab(added.as_str())
+                    .map(|tab| tab.url.clone())
+                    .expect("the adopted tab has a row");
+                assert!(
+                    ardia_state::tabs::is_new_tab_url(&shown_url),
+                    "{backend:?}: {url} is listed as Ardia's New Tab, not {shown_url}"
+                );
+                if foreground {
+                    assert_ne!(
+                        front(&h),
+                        front_before,
+                        "{backend:?}: {url} comes to the front"
+                    );
+                } else {
+                    assert_eq!(
+                        front(&h),
+                        front_before,
+                        "{backend:?}: {url} opened behind stays behind"
+                    );
+                }
+            }
+            assert!(
+                h.app.bridge.lock().new_tab_offers.is_empty(),
+                "{backend:?}: every adopted New Tab page was listed"
+            );
+            let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+            assert_eq!(
+                counts.get(rerouted).and_then(Value::as_u64),
+                Some(3),
+                "{backend:?}: each adopted New Tab counts once as rerouted"
+            );
+            assert_eq!(
+                counts.get(adopted).and_then(Value::as_u64),
+                None,
+                "{backend:?}: a New Tab is not also counted as an ordinary adopted tab"
+            );
+        }
+    }
+
+    #[test]
+    fn an_adopted_new_tab_stays_ardias_new_tab_under_every_chromium_spelling_and_a_resync() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            let opener = h.calls_of("tab.create")[0]["key"]
+                .as_str()
+                .expect("the first tab has a key")
+                .to_owned();
+            let listed = |h: &SlotApp| {
+                h.app
+                    .store()
+                    .snapshot()
+                    .window(h.window.as_str())
+                    .map(|w| w.tab_ids.clone())
+                    .unwrap_or_default()
+            };
+            let before = listed(&h);
             h.engine_sends(
                 "tab.opened",
                 json!({
-                    "adopt": id, "url": url, "foreground": foreground,
+                    "adopt": "ardiacore:45", "url": "chrome://newtab/", "foreground": false,
                     "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
                 }),
             );
-            h.wait_until(|h| tabs_in_window(h) == before + 1);
-            assert_eq!(
-                tabs_in_window(&h),
-                before + 1,
-                "{url} offered by an extension stays a tab, so the id it was given still exists"
-            );
-            assert!(
-                h.calls_of("tab.create")
-                    .iter()
-                    .any(|args| args["adopt"] == id),
-                "{url} is moved into Ardia's tab, not closed"
-            );
-            assert!(
-                !h.calls_of("tab.discard").contains(&json!({ "adopt": id })),
-                "{url} is never discarded"
-            );
-            let effects = h.app.take_effects();
-            assert!(
-                !effects.iter().any(|effect| matches!(
-                    effect,
-                    ShellEffect::RunCommand { command, .. } if command == "newTab"
-                )),
-                "no second New Tab opens beside it: {effects:?}"
-            );
-            let added = listed(&h)
+            h.wait_until(|h| listed(h).len() == before.len() + 1);
+            let tab = listed(&h)
                 .into_iter()
-                .find(|tab| !rows_before.contains(tab))
+                .find(|tab| !before.contains(tab))
                 .expect("the adopted tab is listed");
-            let shown_url = h
-                .app
-                .store()
-                .snapshot()
-                .tab(added.as_str())
-                .map(|tab| tab.url.clone())
-                .expect("the adopted tab has a row");
+            let key = h
+                .calls_of("tab.create")
+                .iter()
+                .find(|args| args["adopt"] == "ardiacore:45")
+                .and_then(|args| args["key"].as_str().map(str::to_owned))
+                .expect("the adoption names its key");
+            let shows_new_tab = |h: &SlotApp| {
+                h.app.shows_engine_new_tab(&tab)
+                    && h.app
+                        .store()
+                        .snapshot()
+                        .tab(tab.as_str())
+                        .is_some_and(|listed| ardia_state::tabs::is_new_tab_url(&listed.url))
+            };
             assert!(
-                ardia_state::tabs::is_new_tab_url(&shown_url),
-                "{url} is listed as Ardia's New Tab, not {shown_url}"
+                shows_new_tab(&h),
+                "{backend:?}: the adopted tab lands as Ardia's New Tab"
             );
-            if foreground {
-                assert_ne!(front(&h), front_before, "{url} comes to the front");
-            } else {
-                assert_eq!(front(&h), front_before, "{url} opened behind stays behind");
-            }
+            let navigation = |url: &str| {
+                json!({
+                    "key": key, "name": "navigation",
+                    "data": { "url": url, "committedUrl": url, "title": "New Tab" }
+                })
+            };
+            h.engine_sends("tab", navigation("chrome://new-tab-page/"));
+            assert!(
+                shows_new_tab(&h),
+                "{backend:?}: Chromium naming its New Tab page chrome://new-tab-page keeps Ardia's New Tab"
+            );
+            h.app.resync();
+            h.pump_all();
+            assert!(
+                shows_new_tab(&h),
+                "{backend:?}: a resync while Chromium says chrome://new-tab-page keeps Ardia's New Tab"
+            );
+            h.engine_sends("tab", navigation("https://left.test/"));
+            assert!(
+                !h.app.shows_engine_new_tab(&tab),
+                "{backend:?}: a real page still leaves the New Tab"
+            );
+            assert_eq!(
+                h.app
+                    .store()
+                    .snapshot()
+                    .tab(tab.as_str())
+                    .map(|listed| listed.url.clone()),
+                Some("https://left.test/".to_owned())
+            );
         }
-        assert!(
-            h.app.bridge.lock().new_tab_offers.is_empty(),
-            "every adopted New Tab page was listed"
-        );
     }
 
     #[test]
