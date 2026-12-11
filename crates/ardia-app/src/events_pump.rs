@@ -18,6 +18,7 @@ use parking_lot::Mutex;
 use crate::coordinator::{AppCoordinator, Owner, ShellEffect};
 use crate::favicons;
 use crate::maps::ProfileOwner;
+use crate::tab_offers::is_chromium_new_tab_page;
 use ardia_ui::UiHost;
 
 pub const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
@@ -548,7 +549,7 @@ impl AppCoordinator {
         };
         let on_new_tab = self.shows_engine_new_tab(&tab);
         match event {
-            EngineEvent::UrlChanged { url, .. } if self.stays_on_engine_new_tab(&tab, url) => {
+            EngineEvent::UrlChanged { url, .. } if is_chromium_new_tab_page(url) => {
                 self.flush_pages(batch);
                 let info = self
                     .engine()
@@ -570,14 +571,14 @@ impl AppCoordinator {
                     .engine()
                     .and_then(|engine| engine.tab_info(engine_tab).ok())
                     .unwrap_or_default();
-                if self.stays_on_engine_new_tab(&tab, &info.url) {
+                if is_chromium_new_tab_page(&info.url) {
                     self.flush_pages(batch);
                     self.arrive_on_engine_new_tab(&tab, &info);
                 }
                 false
             }
             EngineEvent::ShownTitleChanged { url, .. } => {
-                on_new_tab || ardia_state::tabs::is_new_tab_address(url)
+                on_new_tab || is_chromium_new_tab_page(url)
             }
             EngineEvent::TitleChanged { .. }
             | EngineEvent::FaviconChanged { .. }
@@ -2506,7 +2507,7 @@ impl AppCoordinator {
     ) {
         let state_tab = state_tab.clone();
         self.bind_tab(&state_tab, tab, state_window);
-        if self.takes_new_tab_offer(tab) || ardia_state::tabs::is_new_tab_address(&info.url) {
+        if self.takes_new_tab_offer(tab) || is_chromium_new_tab_page(&info.url) {
             self.arrive_on_engine_new_tab(&state_tab, &info);
         } else {
             let mut update = PageUpdate {
@@ -3268,7 +3269,7 @@ impl AppCoordinator {
             if info.discarded {
                 self.mark_slept(&tab);
             }
-            let engine_new_tab = self.stays_on_engine_new_tab(&tab, &info.url);
+            let engine_new_tab = is_chromium_new_tab_page(&info.url);
             let left_new_tab = !engine_new_tab && self.bridge.lock().engine_new_tabs.remove(&tab);
             let app_page = !left_new_tab && self.internal_page_of(&tab).is_some();
             if engine_new_tab {

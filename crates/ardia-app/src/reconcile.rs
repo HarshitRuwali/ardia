@@ -5651,6 +5651,11 @@ mod tests {
                     .map(|listed| listed.url.clone()),
                 Some("https://left.test/".to_owned())
             );
+            h.engine_sends("tab", navigation("chrome://new-tab-page/"));
+            assert!(
+                shows_new_tab(&h),
+                "{backend:?}: going back to Chromium's chrome://new-tab-page entry returns to Ardia's New Tab"
+            );
         }
     }
 
