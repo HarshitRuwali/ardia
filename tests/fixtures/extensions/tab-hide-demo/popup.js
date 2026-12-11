@@ -13,16 +13,16 @@ function row(tab) {
   title.textContent = tab.title || tab.url || `Tab ${tab.id}`;
   const badge = document.createElement("span");
   badge.className = "badge";
-  badge.textContent = tab.active ? "active" : tab.pinned ? "pinned" : tab.hidden ? "hidden" : "";
+  badge.textContent = tab.pinned ? "pinned" : tab.hidden ? "hidden" : "";
   const toggle = document.createElement("button");
   toggle.textContent = tab.hidden ? "Show" : "Hide";
   toggle.addEventListener("click", async () => {
     if (tab.hidden) {
       await chrome.tabs.show(tab.id);
-      say(`Shown: tab ${tab.id}`);
+      say(`Shown: ${tab.title}`);
     } else {
       const hidden = await chrome.tabs.hide(tab.id);
-      say(hidden.length ? `Hidden: tab ${tab.id}` : `Tab ${tab.id} can't be hidden (active, pinned, on screen or sharing)`);
+      say(hidden.length ? `Hidden: ${tab.title}` : `${tab.title} can't be hidden (on screen, pinned or sharing)`);
     }
   });
   item.append(title, badge, toggle);
@@ -30,26 +30,28 @@ function row(tab) {
 }
 
 async function render() {
-  const tabs = await chrome.tabs.query({ currentWindow: true });
+  const tabs = await chrome.tabs.query({ windowType: "normal" });
   list.replaceChildren(...tabs.map(row));
-  const hidden = await chrome.tabs.query({ currentWindow: true, hidden: true });
+  const hidden = tabs.filter((tab) => tab.hidden);
   if (!status.textContent) say(`${tabs.length} tabs, ${hidden.length} hidden`);
 }
 
 document.getElementById("hide-others").addEventListener("click", async () => {
-  const others = await chrome.tabs.query({ currentWindow: true, active: false, hidden: false });
+  const others = await chrome.tabs.query({ windowType: "normal", hidden: false });
   const hidden = await chrome.tabs.hide(others.map((tab) => tab.id));
-  say(`Hid ${hidden.length} of ${others.length} tabs`);
+  say(`Hid ${hidden.length} of ${others.length} tabs; tabs on screen stay`);
 });
 
 document.getElementById("show-all").addEventListener("click", async () => {
-  const hidden = await chrome.tabs.query({ hidden: true });
+  const hidden = await chrome.tabs.query({ windowType: "normal", hidden: true });
   await chrome.tabs.show(hidden.map((tab) => tab.id));
   say(`Showed ${hidden.length} tabs`);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if ("hidden" in changeInfo) render();
+  if ("hidden" in changeInfo || "title" in changeInfo) render();
 });
+chrome.tabs.onCreated.addListener(render);
+chrome.tabs.onRemoved.addListener(render);
 
 render();
