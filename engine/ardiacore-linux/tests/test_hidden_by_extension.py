@@ -196,7 +196,8 @@ class LazyTabTests(unittest.TestCase):
         self.assertIn('history.selected, std::string(), std::nullopt, false, false,', self.lazy)
         self.assertIn('kLazyTabsCapability[] = "ArdiaShell.lazyTabs";', self.lazy)
         create = body(self.host, '  void CreateTab(base::DictValue args', '  void FinishCreateTab(')
-        self.assertIn('if (args.FindBool("lazy").value_or(false)) {\n      lazy = linux_app::LazyTabHistoryFrom(args);', create)
+        lazy_branch = create[create.index('if (args.FindBool("lazy").value_or(false)) {'):]
+        self.assertLess(lazy_branch.index('reply.SendError("a lazy tab can\'t open in a container");'), lazy_branch.index('lazy = linux_app::LazyTabHistoryFrom(args);'))
         self.assertIn('reply.SendError("a lazy tab needs a saved state or a url");', create)
         finish = body(self.host, '  void FinishCreateTab(', '  base::DictValue ShowTab(')
         self.assertLess(finish.index('base::AutoReset<bool> creating(&creating_tab_, true);'), finish.index('contents = linux_app::AddLazyTab(browser, *lazy);'))
