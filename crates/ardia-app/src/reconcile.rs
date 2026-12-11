@@ -5796,6 +5796,141 @@ mod tests {
         }
     }
 
+    fn adopt_offer_into(h: &SlotApp, id: &str, url: &str, from_page: bool) -> (TabId, String) {
+        let opener = if from_page {
+            h.calls_of("tab.create")[0]["key"]
+                .as_str()
+                .expect("the first tab has a key")
+                .to_owned()
+        } else {
+            String::new()
+        };
+        let listed = |h: &SlotApp| {
+            h.app
+                .store()
+                .snapshot()
+                .window(h.window.as_str())
+                .map(|w| w.tab_ids.clone())
+                .unwrap_or_default()
+        };
+        let before = listed(h);
+        h.engine_sends(
+            "tab.opened",
+            json!({
+                "adopt": id, "url": url, "foreground": false,
+                "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
+            }),
+        );
+        h.wait_until(|h| listed(h).len() == before.len() + 1);
+        let tab = listed(h)
+            .into_iter()
+            .find(|tab| !before.contains(tab))
+            .expect("the adopted tab is listed");
+        let key = h
+            .calls_of("tab.create")
+            .iter()
+            .find(|args| args["adopt"] == id)
+            .and_then(|args| args["key"].as_str().map(str::to_owned))
+            .expect("the adoption names its key");
+        (tab, key)
+    }
+
+    #[test]
+    fn back_from_an_internal_page_never_reveals_chromiums_new_tab_page() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            let (tab, _) = adopt_offer_into(&h, "ardiacore:63", "chrome://new-tab-page/", true);
+            assert!(h.app.shows_engine_new_tab(&tab));
+            h.app.show_internal_page(
+                &tab,
+                &ardia_ui::InternalPage::History {
+                    query: String::new(),
+                },
+            );
+            let can_go_back = |h: &SlotApp| {
+                h.app
+                    .store()
+                    .snapshot()
+                    .tab(tab.as_str())
+                    .is_some_and(|listed| listed.live.can_go_back)
+            };
+            assert!(
+                !can_go_back(&h),
+                "{backend:?}: Chromium's New Tab page isn't a page under History"
+            );
+            h.app.back_from_internal_page(&tab);
+            let shown = h
+                .app
+                .store()
+                .snapshot()
+                .tab(tab.as_str())
+                .map(|listed| listed.url.clone())
+                .unwrap_or_default();
+            assert_ne!(
+                shown, "chrome://new-tab-page/",
+                "{backend:?}: Back never lists Chromium's own New Tab page"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_tab_event_the_tab_already_left_never_loads_the_new_tab_home() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            h.app
+                .dispatch_action(Action::UpdateSettings {
+                    patch: ardia_state::settings::SettingsPatch::new()
+                        .set("newTabOpens", "page")
+                        .set("newTabUrl", "https://home.example/"),
+                    from_sync: false,
+                })
+                .expect("saved");
+            h.pump_all();
+            let (tab, key) = adopt_offer_into(&h, "ardiacore:64", "", false);
+            assert!(!h.app.shows_engine_new_tab(&tab));
+            let sink = h
+                .transport
+                .sink
+                .lock()
+                .clone()
+                .expect("the engine took a sink");
+            for url in ["chrome://new-tab-page/", "https://picked.test/"] {
+                let navigation = json!({
+                    "key": key, "name": "navigation",
+                    "data": { "url": url, "committedUrl": url, "title": "" }
+                });
+                sink(
+                    "tab",
+                    ardia_engine::desktop::HostPayload::Json(&navigation.to_string()),
+                );
+            }
+            h.pump_all();
+            let home_loads = h
+                .transport
+                .calls
+                .lock()
+                .iter()
+                .filter(|(_, args)| args.to_string().contains("home.example"))
+                .count();
+            assert_eq!(
+                home_loads, 0,
+                "{backend:?}: a New Tab the tab already left doesn't load the New Tab home over its page"
+            );
+            assert_eq!(
+                h.app
+                    .store()
+                    .snapshot()
+                    .tab(tab.as_str())
+                    .map(|listed| listed.url.clone()),
+                Some("https://picked.test/".to_owned())
+            );
+        }
+    }
+
     #[test]
     fn an_adopted_tab_counts_only_once_chromium_has_moved_it() {
         let _scope = crate::control_scope::ControlScope::isolated();

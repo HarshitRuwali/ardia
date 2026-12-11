@@ -619,7 +619,8 @@ impl AppCoordinator {
     }
 
     fn arrive_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
-        let fresh = !self.shows_engine_new_tab(tab)
+        let fresh = is_chromium_new_tab_page(&info.url)
+            && !self.shows_engine_new_tab(tab)
             && self
                 .store
                 .snapshot()

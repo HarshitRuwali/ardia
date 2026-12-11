@@ -17,7 +17,7 @@ pub struct EnginePage {
 }
 
 fn is_blank(url: &str) -> bool {
-    url == "about:blank" || ardia_state::tabs::is_new_tab_url(url)
+    url.is_empty() || url == "about:blank" || crate::tab_offers::is_chromium_new_tab_page(url)
 }
 
 impl AppCoordinator {
