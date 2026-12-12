@@ -325,6 +325,114 @@ fn write_sync_json(dir: &Path, doc: Value) {
     std::fs::write(dir.join("sync.json"), doc.to_string()).unwrap();
 }
 
+fn group_icon(fill: &str) -> String {
+    use base64::Engine as _;
+    let svg = format!(
+        "<svg width=\"128\" height=\"128\" xmlns=\"http://www.w3.org/2000/svg\"><circle fill=\"{fill}\" cx=\"64\" cy=\"64\" r=\"64\"/></svg>"
+    );
+    format!(
+        "data:image/svg+xml;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(svg)
+    )
+}
+
+fn toolbar_icon_of(h: &Harness, window: &WindowId, tab: &TabId) -> Option<String> {
+    h.app.extensions(window);
+    h.app.pump();
+    let profile = h
+        .app
+        .store()
+        .snapshot()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let feed = ardia_ui::content::toolbar_extensions::feed_from_host(&*h.app, window, Some(tab));
+    let action = feed
+        .actions_of(&profile)
+        .iter()
+        .find(|action| action.id == "alpha")
+        .cloned()
+        .expect("alpha's button");
+    let listed = h.app.extensions(window).find("alpha").unwrap().icon.clone();
+    assert_eq!(listed, action.icon, "the menu and the button draw one icon");
+    let icon = action.icon?;
+    Some(match icon.format {
+        gpui::ImageFormat::Svg => {
+            let svg = std::str::from_utf8(&icon.bytes).unwrap();
+            ["#e33", "#3a3"]
+                .into_iter()
+                .find(|fill| svg.contains(&format!("fill=\"{fill}\"")))
+                .unwrap_or("another svg")
+                .to_owned()
+        }
+        other => format!("{other:?}"),
+    })
+}
+
+#[test]
+fn an_extension_svg_icon_follows_the_tab_it_was_set_for() {
+    let h = Harness::new(CoordinatorConfig::default(), extensions_engine);
+    let window = h.window();
+    let first = h.active();
+    let first_engine = h.app.engine_tab(&first).expect("an engine tab");
+    h.engine
+        .set_extension_action_svg(first_engine, "alpha", Some(&group_icon("#e33")));
+    h.loaded_extensions(&window);
+    assert_eq!(
+        toolbar_icon_of(&h, &window, &first).as_deref(),
+        Some("#e33")
+    );
+
+    let second = h.new_tab(NewTab {
+        url: Some("https://other.example/".into()),
+        ..NewTab::default()
+    });
+    assert_eq!(h.active(), second);
+    assert_eq!(
+        toolbar_icon_of(&h, &window, &second).as_deref(),
+        Some("Png"),
+        "a tab without an svg keeps the extension's png"
+    );
+
+    let second_engine = h.app.engine_tab(&second).expect("an engine tab");
+    h.engine
+        .set_extension_action_svg(second_engine, "alpha", Some(&group_icon("#3a3")));
+    h.emit_service("extensions.action", json!({}));
+    assert_eq!(
+        toolbar_icon_of(&h, &window, &second).as_deref(),
+        Some("#3a3")
+    );
+
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: first.clone() })
+        .unwrap();
+    h.app.pump();
+    assert_eq!(h.active(), first);
+    assert_eq!(
+        toolbar_icon_of(&h, &window, &first).as_deref(),
+        Some("#e33")
+    );
+
+    h.engine.set_extension_action_svg(
+        first_engine,
+        "alpha",
+        Some("data:image/svg+xml;base64,PHN2Zw=="),
+    );
+    h.emit_service("extensions.action", json!({}));
+    h.pump_until(|app| {
+        app.extensions(&window)
+            .find("alpha")
+            .and_then(|item| item.icon.as_ref())
+            .is_some_and(|icon| icon.format == gpui::ImageFormat::Png)
+    });
+    assert_eq!(
+        toolbar_icon_of(&h, &window, &first).as_deref(),
+        Some("Png"),
+        "an svg that does not parse falls back to the png"
+    );
+}
+
 #[test]
 fn extensions_list_icons_pin_settings_and_snapshot_caching() {
     let h = Harness::new(CoordinatorConfig::default(), extensions_engine);

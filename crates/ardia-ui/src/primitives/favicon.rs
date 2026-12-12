@@ -439,6 +439,187 @@ pub fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
     })
 }
 
+pub const MAX_SVG_ICON_BYTES: usize = 256 * 1024;
+pub const SVG_ICON_SIDE: u32 = 64;
+pub const SVG_ICONS_KEPT: usize = 256;
+
+pub fn svg_icon_of_data_uri(uri: &str) -> Option<Arc<Image>> {
+    if uri.len() > MAX_SVG_ICON_BYTES * 2 {
+        return None;
+    }
+    let (meta, payload) = uri.strip_prefix("data:")?.split_once(',')?;
+    if format_of(meta.split(';').next()?)? != ImageFormat::Svg {
+        return None;
+    }
+    let bytes = data_uri_payload(meta, payload)?;
+    if bytes.len() > MAX_SVG_ICON_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let tree = flat_svg_tree(ink_context_paint(text, "#000").as_bytes())?;
+    let size = tree.size();
+    let (width, height) = (size.width(), size.height());
+    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let document = usvg::roxmltree::Document::parse_with_options(
+        text,
+        usvg::roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: MAX_SVG_NODES,
+            ..usvg::roxmltree::ParsingOptions::default()
+        },
+    )
+    .ok()?;
+    let root = text.get(document.root_element().range())?;
+    let side = SVG_ICON_SIDE;
+    let boxed = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side}\" height=\"{side}\" viewBox=\"0 0 {width} {height}\">{root}</svg>"
+    );
+    Some(Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        boxed.into_bytes(),
+    )))
+}
+
+fn svg_icons() -> &'static parking_lot::Mutex<BoundedLru<u64, Option<Arc<Image>>>> {
+    static ICONS: std::sync::OnceLock<parking_lot::Mutex<BoundedLru<u64, Option<Arc<Image>>>>> =
+        std::sync::OnceLock::new();
+    ICONS.get_or_init(|| {
+        parking_lot::Mutex::new(BoundedLru::with_max_bytes(
+            SVG_ICONS_KEPT,
+            MAX_DECODED_BYTES,
+        ))
+    })
+}
+
+pub fn cached_svg_icon(uri: &str, on_decode: impl FnOnce(bool)) -> Option<Arc<Image>> {
+    let mut hasher = DefaultHasher::new();
+    uri.hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some(found) = svg_icons().lock().get(&key) {
+        return found.clone();
+    }
+    let decoded = svg_icon_of_data_uri(uri);
+    on_decode(decoded.is_some());
+    let bytes = decoded_entry_bytes(&decoded);
+    svg_icons().lock().insert_sized(key, decoded.clone(), bytes);
+    decoded
+}
+
+const CONTEXT_PAINTS: [(&str, [&str; 2], bool); 4] = [
+    (
+        "context-fill-opacity",
+        ["fill-opacity", "stroke-opacity"],
+        true,
+    ),
+    (
+        "context-stroke-opacity",
+        ["fill-opacity", "stroke-opacity"],
+        true,
+    ),
+    ("context-fill", ["fill", "stroke"], false),
+    ("context-stroke", ["fill", "stroke"], false),
+];
+
+fn ends_value(after: &str) -> bool {
+    after
+        .chars()
+        .next()
+        .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
+fn value_of_property(before: &str, name: &str) -> bool {
+    let before = before.trim_end_matches(|c: char| c.is_ascii_whitespace());
+    let named = match before.strip_suffix(['"', '\'']) {
+        Some(quoted) => quoted
+            .trim_end_matches(|c: char| c.is_ascii_whitespace())
+            .strip_suffix('='),
+        None => before.strip_suffix(':'),
+    };
+    let Some(named) = named else {
+        return false;
+    };
+    let Some(head) = named
+        .trim_end_matches(|c: char| c.is_ascii_whitespace())
+        .strip_suffix(name)
+    else {
+        return false;
+    };
+    head.chars()
+        .next_back()
+        .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ';' | '{'))
+}
+
+pub fn ink_context_paint(svg: &str, ink: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some(found) = svg[from..].find("context-") {
+        let at = from + found;
+        from = at + "context-".len();
+        let tail = &svg[at..];
+        let Some((value, names, opacity)) = CONTEXT_PAINTS
+            .iter()
+            .find(|(value, _, _)| tail.starts_with(value) && ends_value(&tail[value.len()..]))
+        else {
+            continue;
+        };
+        if !names.iter().any(|name| value_of_property(&svg[..at], name)) {
+            continue;
+        }
+        out.push_str(&svg[copied..at]);
+        out.push_str(if *opacity { "1" } else { ink });
+        copied = at + value.len();
+        from = copied;
+    }
+    out.push_str(&svg[copied..]);
+    out
+}
+
+pub fn svg_ink(color: gpui::Hsla) -> String {
+    let [r, g, b, a] = ink_rgba(color);
+    format!("rgba({r},{g},{b},{:.3})", f32::from(a) / 255.0)
+}
+
+type InkedSvgIcons = BoundedLru<(u64, [u8; 4]), Arc<Image>>;
+
+fn inked_svg_icons() -> &'static parking_lot::Mutex<InkedSvgIcons> {
+    static ICONS: std::sync::OnceLock<parking_lot::Mutex<InkedSvgIcons>> =
+        std::sync::OnceLock::new();
+    ICONS.get_or_init(|| {
+        parking_lot::Mutex::new(BoundedLru::with_max_bytes(
+            SVG_ICONS_KEPT,
+            MAX_DECODED_BYTES,
+        ))
+    })
+}
+
+pub fn inked_svg_icon(image: &Arc<Image>, ink: gpui::Hsla) -> Arc<Image> {
+    if image.format != ImageFormat::Svg {
+        return Arc::clone(image);
+    }
+    let key = (image.id, ink_rgba(ink));
+    if let Some(found) = inked_svg_icons().lock().get(&key) {
+        return Arc::clone(found);
+    }
+    let inked = std::str::from_utf8(&image.bytes)
+        .ok()
+        .filter(|svg| svg.contains("context-"))
+        .map(|svg| ink_context_paint(svg, &svg_ink(ink)))
+        .filter(|inked| inked.as_bytes() != image.bytes.as_slice())
+        .map_or_else(
+            || Arc::clone(image),
+            |inked| Arc::new(Image::from_bytes(ImageFormat::Svg, inked.into_bytes())),
+        );
+    let bytes = std::mem::size_of::<(u64, [u8; 4])>() + inked.bytes.len();
+    inked_svg_icons()
+        .lock()
+        .insert_sized(key, Arc::clone(&inked), bytes);
+    inked
+}
+
 fn looks_like_emoji(text: &str) -> bool {
     let Some(first) = text.chars().next() else {
         return false;
@@ -1601,5 +1782,166 @@ mod tests {
             &oldest_redecoded,
             first_image.as_ref().unwrap()
         ));
+    }
+
+    fn svg_icon_pixels(image: &Image) -> resvg::tiny_skia::Pixmap {
+        assert_eq!(image.format, ImageFormat::Svg);
+        let tree = usvg::Tree::from_data(&image.bytes, &usvg::Options::default())
+            .expect("the boxed svg parses");
+        assert_eq!(
+            (tree.size().width(), tree.size().height()),
+            (SVG_ICON_SIDE as f32, SVG_ICON_SIDE as f32)
+        );
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(SVG_ICON_SIDE, SVG_ICON_SIDE).unwrap();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
+        pixmap
+    }
+
+    fn base64_svg(svg: &str) -> String {
+        format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg)
+        )
+    }
+
+    #[test]
+    fn an_svg_icon_stays_vector_and_fills_a_fixed_box_whatever_its_own_size() {
+        let wide = "<?xml version='1.0' encoding='UTF-8'?>\n<!-- group icon -->\n<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000'><rect width='4000' height='2000' fill='#e33'/></svg>";
+        let image = svg_icon_of_data_uri(&base64_svg(wide)).expect("an svg icon");
+        let pixels = svg_icon_pixels(&image);
+        let at = |x: u32, y: u32| pixels.pixel(x, y).unwrap();
+        let center = at(SVG_ICON_SIDE / 2, SVG_ICON_SIDE / 2);
+        assert!(
+            center.red() > 200 && center.green() < 90 && center.alpha() == 255,
+            "{center:?}"
+        );
+        assert_eq!(
+            at(SVG_ICON_SIDE / 2, 2).alpha(),
+            0,
+            "letterboxed, not stretched"
+        );
+        let square = svg_icon_of_data_uri(&svg_uri(SVG)).expect("a percent-encoded svg icon");
+        assert!(svg_icon_pixels(&square).pixel(32, 32).unwrap().alpha() == 255);
+    }
+
+    #[test]
+    fn svg_icons_that_are_not_svg_too_big_or_unsafe_are_refused() {
+        assert!(svg_icon_of_data_uri(DOT).is_none());
+        assert!(svg_icon_of_data_uri("https://example.com/icon.svg").is_none());
+        assert!(
+            svg_icon_of_data_uri(&base64_svg("<svg xmlns='http://www.w3.org/2000/svg'><rect"))
+                .is_none()
+        );
+        let refused = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><foreignObject width='16' height='16'/></svg>";
+        assert!(svg_icon_of_data_uri(&base64_svg(refused)).is_none());
+        let padding = "x".repeat(MAX_SVG_ICON_BYTES);
+        let oversized = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><desc>{padding}</desc><rect width='16' height='16'/></svg>"
+        );
+        assert!(svg_icon_of_data_uri(&base64_svg(&oversized)).is_none());
+        let just_fits = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><desc>{}</desc><rect width='16' height='16'/></svg>",
+            &padding[..MAX_SVG_ICON_BYTES - 200]
+        );
+        assert!(svg_icon_of_data_uri(&base64_svg(&just_fits)).is_some());
+    }
+
+    #[test]
+    fn an_svg_icon_decodes_once_per_distinct_value() {
+        let uri = base64_svg(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='7' fill='#123'/></svg>",
+        );
+        let decodes = std::cell::Cell::new(0);
+        let first = cached_svg_icon(&uri, |drawn| {
+            assert!(drawn);
+            decodes.set(decodes.get() + 1);
+        })
+        .expect("drawn");
+        let second = cached_svg_icon(&uri, |_| decodes.set(decodes.get() + 1)).expect("cached");
+        assert!(Arc::ptr_eq(&first, &second));
+        let bad = base64_svg("<svg");
+        let refusals = std::cell::Cell::new(0);
+        for _ in 0..3 {
+            assert!(
+                cached_svg_icon(&bad, |drawn| {
+                    assert!(!drawn);
+                    refusals.set(refusals.get() + 1);
+                })
+                .is_none()
+            );
+        }
+        assert_eq!((decodes.get(), refusals.get()), (1, 1));
+    }
+
+    const MAIN_SQUARES: &str = "<svg width=\"128\" height=\"128\" xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\"><g fill=\"context-fill\" fill-opacity=\"context-fill-opacity\"><rect height=\"32\" width=\"32\"/><rect height=\"32\" width=\"32\" x=\"96\" y=\"96\"/></g><rect height=\"32\" width=\"32\" x=\"48\" y=\"48\" fill=\"#e33\"/></svg>";
+
+    fn appearance_icon_ink(appearance: gpui::WindowAppearance) -> gpui::Hsla {
+        let state = ardia_state::BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(
+                ardia_state::persistence::session::LoadOptions::default(),
+            ),
+            0,
+        );
+        crate::look::Look::new(&state, "missing", appearance).p.icon
+    }
+
+    fn drawn_rgba(image: &Image, x: u32, y: u32) -> [u8; 4] {
+        let pixel = svg_icon_pixels(image).pixel(x, y).unwrap().demultiply();
+        [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
+    }
+
+    fn close(a: [u8; 4], b: [u8; 4]) -> bool {
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
+    }
+
+    #[test]
+    fn context_paint_takes_the_toolbar_icon_colour_of_each_appearance() {
+        let icon = svg_icon_of_data_uri(&base64_svg(MAIN_SQUARES)).expect("an svg icon");
+        let light = appearance_icon_ink(gpui::WindowAppearance::Light);
+        let dark = appearance_icon_ink(gpui::WindowAppearance::Dark);
+        assert_ne!(ink_rgba(light), ink_rgba(dark));
+        let mut drawn = Vec::new();
+        for ink in [light, dark] {
+            let inked = inked_svg_icon(&icon, ink);
+            let svg = std::str::from_utf8(&inked.bytes).unwrap();
+            assert!(!svg.contains("context-"), "{svg}");
+            assert!(svg.contains("fill-opacity=\"1\""), "{svg}");
+            let corner = drawn_rgba(&inked, 8, 8);
+            assert!(
+                close(corner, ink_rgba(ink)),
+                "{corner:?} vs {:?}",
+                ink_rgba(ink)
+            );
+            let group = drawn_rgba(&inked, 32, 32);
+            assert!(close(group, [0xee, 0x33, 0x33, 255]), "{group:?}");
+            assert!(Arc::ptr_eq(&inked, &inked_svg_icon(&icon, ink)));
+            drawn.push(inked);
+        }
+        assert!(!Arc::ptr_eq(&drawn[0], &drawn[1]));
+        assert_ne!(drawn_rgba(&drawn[0], 8, 8), drawn_rgba(&drawn[1], 8, 8));
+    }
+
+    #[test]
+    fn an_svg_without_context_paint_is_drawn_as_it_came() {
+        let plain = svg_icon_of_data_uri(&base64_svg(SVG)).expect("an svg icon");
+        let png = decode_data_uri(DOT).expect("a png");
+        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+            let ink = appearance_icon_ink(appearance);
+            assert!(Arc::ptr_eq(&inked_svg_icon(&plain, ink), &plain));
+            assert!(Arc::ptr_eq(&inked_svg_icon(&png, ink), &png));
+        }
+        let untouched = "<svg><desc>context-fill context-stroke</desc><rect id=\"context-fill\" data-fill=\"context-fill\" class='fill:context-fillx'/></svg>";
+        assert_eq!(ink_context_paint(untouched, "red"), untouched);
+        assert_eq!(
+            ink_context_paint(
+                "<rect fill = 'context-stroke' style=\"stroke: context-stroke;fill-opacity:context-fill-opacity\" stroke-opacity=\"context-stroke-opacity\"/>",
+                "red"
+            ),
+            "<rect fill = 'red' style=\"stroke: red;fill-opacity:1\" stroke-opacity=\"1\"/>"
+        );
     }
 }

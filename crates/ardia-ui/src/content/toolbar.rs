@@ -1172,7 +1172,7 @@ fn action_button(
     let shift = crate::content::toolbar_extensions::slot_shift(&c.window.id, index, pitch, count);
     let dim = if action.enabled { 1.0 } else { 0.45 };
     let glyph = match &action.icon {
-        Some(image) => img(Arc::clone(image))
+        Some(image) => img(crate::primitives::favicon::inked_svg_icon(image, ink.icon))
             .size(px(toolbar::EXTENSION_ICON))
             .object_fit(ObjectFit::Contain)
             .opacity(dim)

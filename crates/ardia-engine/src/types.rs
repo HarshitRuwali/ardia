@@ -841,6 +841,7 @@ pub struct ExtensionActionState {
     pub badge_color: Option<String>,
     pub badge_text_color: Option<String>,
     pub icon: Option<String>,
+    pub icon_svg: Option<String>,
     pub popup: Option<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,

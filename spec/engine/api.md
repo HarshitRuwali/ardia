@@ -541,7 +541,7 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `passwordPrompt` / `autofillPrompt` | `tab.op` | none | the prompt or null | `password_prompt`, `autofill_prompt` |
 | `sleepIfUnused` / `wakeIfSleeping` | `tab.op` | `seconds` / none | `{keptBy}` / bool | `sleep_if_unused`, `wake_if_sleeping` |
 | `executeExtensionAction` | `tab.op` | `extensionId` | outcome string | `execute_extension_action` |
-| `actionStates` | `tab.op` | `ids` | a map from extension id to `ExtensionActionState`, as the Mac bridge answers | `extension_action_states` |
+| `actionStates` | `tab.op` | `ids` | a map from extension id to `ExtensionActionState`, as the Mac bridge answers; a state may carry `iconSvg`, the svg `action.setIcon` gave this tab or its window as a `data:image/svg+xml;base64,` URL, which the app draws in place of the PNG `icon` (an svg over 256 KB or one that does not parse falls back to `icon`) | `extension_action_states` |
 | `sidePanelUrl` | `tab.op` | `extensionId` | URL or null | `side_panel_url` |
 | `askBeforeLeaving` | `tab.op` | none | `{leave}` | `ask_before_leaving` |
 | `enterPip` | `tab.op` | `clickTime` | `PipEntry` | `enter_pip` |

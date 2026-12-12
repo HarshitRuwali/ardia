@@ -132,6 +132,7 @@ struct MockState {
     held_native_display_picks: Vec<Responder<Option<String>>>,
     tracing: bool,
     extension_popups: BTreeMap<String, String>,
+    extension_action_svgs: HashMap<(EngineTabId, String), String>,
     side_panels_on_action_click: HashSet<String>,
     no_extension_views: bool,
     tabs_without_side_panels: HashSet<EngineTabId>,
@@ -654,6 +655,20 @@ impl MockBrowserEngine {
                 .extension_popups
                 .insert(extension_id.to_owned(), url.to_owned()),
             None => state.extension_popups.remove(extension_id),
+        };
+    }
+
+    pub fn set_extension_action_svg(
+        &self,
+        tab: EngineTabId,
+        extension_id: &str,
+        svg: Option<&str>,
+    ) {
+        let mut state = self.state.lock();
+        let key = (tab, extension_id.to_owned());
+        match svg {
+            Some(svg) => state.extension_action_svgs.insert(key, svg.to_owned()),
+            None => state.extension_action_svgs.remove(&key),
         };
     }
 
@@ -2454,6 +2469,7 @@ impl BrowserEngine for MockBrowserEngine {
                         enabled: true,
                         title: id.clone(),
                         popup: state.extension_popups.get(id).cloned().map(Value::String),
+                        icon_svg: state.extension_action_svgs.get(&(tab, id.clone())).cloned(),
                         ..ExtensionActionState::default()
                     },
                 )

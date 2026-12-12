@@ -864,7 +864,7 @@ pub fn extension_tile(c: &Chrome, cell: ExtensionCell, on_click: Click) -> AnyEl
         .tooltip(tooltip(name, &p))
         .map(|this| match icon {
             Some(image) => this.child(
-                img(image)
+                img(crate::primitives::favicon::inked_svg_icon(&image, p.icon))
                     .size(px(18.))
                     .when(dimmed, |i| i.opacity(UNAVAILABLE_OPACITY)),
             ),

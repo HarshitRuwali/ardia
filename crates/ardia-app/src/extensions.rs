@@ -5,7 +5,7 @@ use ardia_engine::{EngineTabId, ExtensionActionStates, ExtensionViewKind, Servic
 use ardia_state::extension_rules::ExtensionInstallSource;
 use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ExtensionPopupView, HostTopics};
-use ardia_ui::primitives::favicon::decode_data_uri;
+use ardia_ui::primitives::favicon::{cached_svg_icon, decode_data_uri};
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
@@ -677,6 +677,19 @@ fn image_of(url: &str) -> Option<Arc<gpui::Image>> {
         .flatten()
 }
 
+fn svg_icon_of(url: &str) -> Option<Arc<gpui::Image>> {
+    if url.is_empty() {
+        return None;
+    }
+    cached_svg_icon(url, |drawn| {
+        ardia_telemetry::counts::count(if drawn {
+            "extension_svg_icons_drawn"
+        } else {
+            "extension_svg_icons_refused"
+        });
+    })
+}
+
 pub fn parse_list(reply: &Value, private: bool) -> Vec<ExtensionItem> {
     let rows = reply
         .get("extensions")
@@ -691,7 +704,9 @@ pub fn parse_list(reply: &Value, private: bool) -> Vec<ExtensionItem> {
                 return None;
             }
             let action_icon = text(row, "actionIcon");
-            let icon = image_of(&action_icon).or_else(|| image_of(&text(row, "icon")));
+            let icon = svg_icon_of(&text(row, "iconSvg"))
+                .or_else(|| image_of(&action_icon))
+                .or_else(|| image_of(&text(row, "icon")));
             Some(ExtensionItem {
                 name: Some(text(row, "name"))
                     .filter(|name| !name.is_empty())
@@ -739,7 +754,12 @@ pub fn with_action_states(
                 item.badge_color = state.badge_color.clone();
                 item.badge_text_color = state.badge_text_color.clone();
                 item.action_enabled = state.enabled;
-                if let Some(icon) = state.icon.as_deref().and_then(image_of) {
+                if let Some(icon) = state
+                    .icon_svg
+                    .as_deref()
+                    .and_then(svg_icon_of)
+                    .or_else(|| state.icon.as_deref().and_then(image_of))
+                {
                     item.icon = Some(icon);
                 }
             }
@@ -3709,6 +3729,97 @@ mod tests {
         );
         states.get_mut("a").unwrap().popup = Some(json!("javascript:alert(1)"));
         assert_eq!(popup_url(&states, "a"), None);
+    }
+
+    const PNG_DOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    fn svg_data_url(svg: &str) -> String {
+        use base64::Engine as _;
+        format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg)
+        )
+    }
+
+    fn group_svg(fill: &str) -> String {
+        format!(
+            "<svg width=\"128\" height=\"128\" xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\"><circle fill=\"{fill}\" cx=\"64\" cy=\"64\" r=\"64\"/></svg>"
+        )
+    }
+
+    fn merged_icon(icon: Option<&str>, icon_svg: Option<&str>) -> Option<Arc<gpui::Image>> {
+        let items = vec![ExtensionItem {
+            id: "stg".into(),
+            name: "Simple Tab Groups".into(),
+            ..ExtensionItem::default()
+        }];
+        let mut states = ExtensionActionStates::new();
+        states.insert(
+            "stg".into(),
+            ardia_engine::ExtensionActionState {
+                icon: icon.map(str::to_owned),
+                icon_svg: icon_svg.map(str::to_owned),
+                ..Default::default()
+            },
+        );
+        with_action_states(&items, &states).remove(0).icon
+    }
+
+    #[test]
+    fn an_action_svg_icon_is_drawn_as_svg_in_place_of_the_png() {
+        let svg = svg_data_url(&group_svg("#e33"));
+        let icon = merged_icon(Some(PNG_DOT), Some(&svg)).expect("an icon");
+        assert_eq!(icon.format, gpui::ImageFormat::Svg);
+        let boxed = std::str::from_utf8(&icon.bytes).unwrap();
+        assert!(boxed.contains("fill=\"#e33\""), "{boxed}");
+        let again = merged_icon(Some(PNG_DOT), Some(&svg)).unwrap();
+        assert!(
+            Arc::ptr_eq(&icon, &again),
+            "the same svg is decoded once and shared"
+        );
+    }
+
+    #[test]
+    fn a_bad_or_oversized_action_svg_falls_back_to_the_png() {
+        let oversized = svg_data_url(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><desc>{}</desc><rect width=\"16\" height=\"16\"/></svg>",
+            "x".repeat(ardia_ui::primitives::favicon::MAX_SVG_ICON_BYTES)
+        ));
+        for bad in [
+            svg_data_url("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect"),
+            svg_data_url("not markup at all"),
+            "data:image/svg+xml;base64,@@@@".to_owned(),
+            oversized,
+        ] {
+            let icon = merged_icon(Some(PNG_DOT), Some(&bad)).expect("the png");
+            assert_eq!(
+                icon.format,
+                gpui::ImageFormat::Png,
+                "{}",
+                bad.chars().take(60).collect::<String>()
+            );
+        }
+        let without_png = merged_icon(None, Some("data:image/svg+xml;base64,@@@@"));
+        assert_eq!(without_png, None);
+    }
+
+    #[test]
+    fn an_action_state_without_svg_keeps_its_png_icon() {
+        let icon = merged_icon(Some(PNG_DOT), None).expect("the png");
+        assert_eq!(icon.format, gpui::ImageFormat::Png);
+        assert_eq!(merged_icon(None, None), None);
+        let reply = json!([{"id": "stg", "name": "STG", "actionIcon": PNG_DOT,
+            "iconSvg": svg_data_url(&group_svg("#3a3"))}]);
+        let listed = parse_list(&reply, false);
+        assert_eq!(
+            listed[0].icon.as_ref().map(|icon| icon.format),
+            Some(gpui::ImageFormat::Svg)
+        );
+        let plain = parse_list(&json!([{"id": "stg", "actionIcon": PNG_DOT}]), false);
+        assert_eq!(
+            plain[0].icon.as_ref().map(|icon| icon.format),
+            Some(gpui::ImageFormat::Png)
+        );
     }
 
     #[test]
