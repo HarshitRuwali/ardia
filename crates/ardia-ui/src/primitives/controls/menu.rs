@@ -15,6 +15,7 @@ use super::*;
 pub struct MenuRow {
     id: ElementId,
     glyph: Option<Icon>,
+    leading: Option<gpui::AnyElement>,
     title: SharedString,
     trailing: Option<SharedString>,
     destructive: bool,
@@ -46,6 +47,7 @@ impl MenuRow {
         MenuRow {
             id: id.into(),
             glyph: None,
+            leading: None,
             title: title.into(),
             trailing: None,
             destructive: false,
@@ -66,6 +68,11 @@ impl MenuRow {
 
     pub fn icon(mut self, glyph: Icon) -> Self {
         self.glyph = Some(glyph);
+        self
+    }
+
+    pub fn leading(mut self, element: gpui::AnyElement) -> Self {
+        self.leading = Some(element);
         self
     }
 
@@ -120,7 +127,10 @@ impl RenderOnce for MenuRow {
             p.text
         };
         let selector = self.id.to_string();
-        let slot = menu_row_reserves_icon_slot(self.glyph.is_some(), self.checked);
+        let slot = menu_row_reserves_icon_slot(
+            self.glyph.is_some() || self.leading.is_some(),
+            self.checked,
+        );
         let title = self.title.clone();
         div().px(px(panel::ROW_INSET)).child(
             keyboard_only(div().id(self.id), &focus)
@@ -165,6 +175,7 @@ impl RenderOnce for MenuRow {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .when_some(self.leading, |this, leading| this.child(leading))
                             .when_some(self.glyph, |this, glyph| {
                                 this.child(icon(
                                     glyph,

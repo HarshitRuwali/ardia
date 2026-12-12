@@ -5,6 +5,7 @@ pub mod downloads;
 pub mod extension_dialogs;
 pub mod extension_menus;
 pub mod extensions;
+pub mod hidden_tabs_notice;
 pub mod menu_items;
 pub mod panel;
 pub mod pin_prompts;

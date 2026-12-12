@@ -2294,5 +2294,8 @@
  "Adaptive Dark Mode for This Site": "为此网站使用自适应深色模式",
  "Toggle Adaptive Dark Mode": "开启/关闭自适应深色模式",
  "Toggle Adaptive Dark Mode for This Site": "为此网站开启/关闭自适应深色模式",
- "Adapts light websites to dark when Ardia is in dark mode. Sites with their own dark mode or that ask to stay light stay untouched.": "Ardia 处于深色模式时，将浅色网站调整为深色。自带深色模式或要求保持浅色的网站不受影响。"
+ "Adapts light websites to dark when Ardia is in dark mode. Sites with their own dark mode or that ask to stay light stay untouched.": "Ardia 处于深色模式时，将浅色网站调整为深色。自带深色模式或要求保持浅色的网站不受影响。",
+ "Hidden Tabs": "隐藏的标签页",
+ "Disable Extension": "停用扩展程序",
+ "Keep Tabs Hidden": "保持隐藏"
 }

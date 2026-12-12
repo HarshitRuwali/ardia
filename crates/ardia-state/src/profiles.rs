@@ -5,6 +5,7 @@ use ardia_theme::{ProfileColor, ProfileLook, ProfileTheme};
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -256,8 +257,38 @@ pub struct Profile {
     pub password_manager: Option<String>,
     #[serde(default, deserialize_with = "lenient_containers")]
     pub containers: Vec<Container>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "lenient_notices"
+    )]
+    pub hidden_tabs_notices: BTreeMap<String, HiddenTabsNotice>,
     #[serde(flatten)]
     pub extra: Fields,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HiddenTabsNotice {
+    Shown,
+    Kept,
+}
+
+fn lenient_notices<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, HiddenTabsNotice>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| !id.trim().is_empty())
+        .filter_map(|(id, notice)| {
+            HiddenTabsNotice::deserialize(notice)
+                .ok()
+                .map(|notice| (id.clone(), notice))
+        })
+        .collect())
 }
 
 impl Profile {
@@ -286,8 +317,13 @@ impl Profile {
             sync_tabs: false,
             password_manager: None,
             containers,
+            hidden_tabs_notices: BTreeMap::new(),
             extra: Fields::new(),
         }
+    }
+
+    pub fn hidden_tabs_notice(&self, extension: &str) -> Option<HiddenTabsNotice> {
+        self.hidden_tabs_notices.get(extension).copied()
     }
 
     pub fn container(&self, id: &ContainerId) -> Option<&Container> {

@@ -21,6 +21,7 @@ use crate::window::chrome::Chrome;
 pub const MENU_WIDTH: f32 = 240.0;
 const SUBMENU_OVERLAP: f32 = 4.0;
 const SWATCH: f32 = 8.0;
+const MENU_FAVICON: f32 = 16.0;
 const HEADER_HEIGHT: f32 = 24.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +35,7 @@ pub struct MenuItem {
     pub checked: bool,
     pub destructive: bool,
     pub swatch: Option<Hsla>,
+    pub favicon: Option<crate::primitives::favicon::Favicon>,
     pub verbatim: bool,
     pub msgs: Vec<Msg>,
     pub alternate: Option<Box<MenuItem>>,
@@ -51,10 +53,16 @@ impl MenuItem {
             checked: false,
             destructive: false,
             swatch: None,
+            favicon: None,
             verbatim: false,
             msgs: Vec::new(),
             alternate: None,
         }
+    }
+
+    pub fn favicon(mut self, favicon: crate::primitives::favicon::Favicon) -> Self {
+        self.favicon = Some(favicon);
+        self
     }
 
     pub fn verbatim(mut self) -> Self {
@@ -471,6 +479,9 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
                 state,
                 window,
                 cfg!(target_os = "macos") && !window.profile_id.is_incognito(),
+                menu_items::hidden_tabs_menu(state, window, c.host.shows_hidden_tabs(), |tab| {
+                    c.favicon(tab)
+                }),
             ),
             menu_items::SIDEBAR_SYMBOLS,
         ),
@@ -2038,6 +2049,12 @@ fn item_row(
     .disabled(!pickable);
     if let Some(glyph) = item.icon {
         row = row.icon(glyph);
+    } else if let Some(favicon) = &item.favicon {
+        row = row.leading(crate::primitives::favicon::render_favicon(
+            favicon,
+            MENU_FAVICON,
+            p,
+        ));
     }
     if let Some(shortcut) = &item.shortcut {
         row = row.trailing(shortcut.clone());

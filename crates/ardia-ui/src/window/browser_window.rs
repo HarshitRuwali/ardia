@@ -1044,6 +1044,7 @@ impl BrowserWindowView {
         if !changed && !topics.contains(Topics::ALL) {
             return;
         }
+        crate::popovers::hidden_tabs_notice::offer(self.host.as_ref(), &self.window_id);
         self.note_extension_page_focus(previous_page, window, cx);
         if let Some(Popover::Custom(name)) = &browser.chrome.popover
             && let Some(command) = name.strip_prefix("command:").map(str::to_owned)
@@ -1769,6 +1770,10 @@ impl BrowserWindowView {
                 );
                 match crate::popovers::toast::reveal_target(&command) {
                     Some(path) => self.host.reveal_path(path.to_owned()),
+                    None if crate::popovers::hidden_tabs_notice::answer(
+                        self.host.as_ref(),
+                        &command,
+                    ) => {}
                     None if self.host.toast_command(&command) => {}
                     None => self.run_command(&command, window, cx),
                 }

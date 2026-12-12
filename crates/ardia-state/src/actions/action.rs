@@ -43,6 +43,7 @@ pub struct ProfilePatch {
     pub share_top_apps: Option<bool>,
     pub sync_tabs: Option<bool>,
     pub password_manager: Option<Option<String>>,
+    pub hidden_tabs_notice: Option<(String, crate::profiles::HiddenTabsNotice)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

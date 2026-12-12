@@ -102,6 +102,9 @@ impl Tx<'_> {
         if let Some(manager) = patch.password_manager {
             profile.password_manager = manager;
         }
+        if let Some((extension, notice)) = patch.hidden_tabs_notice {
+            profile.hidden_tabs_notices.insert(extension, notice);
+        }
         self.out.changes.note(Topics::PROFILES, false);
         push_unique(&mut self.out.changes.profiles, id);
         Ok(())

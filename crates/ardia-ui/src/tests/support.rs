@@ -94,7 +94,6 @@ impl Browser {
         Self::show(cx, host, window)
     }
 
-    #[cfg(target_os = "macos")]
     pub fn reopened(self, cx: &mut TestAppContext) -> Browser {
         let doc = match self.state().to_session_value() {
             serde_json::Value::Object(doc) => doc,

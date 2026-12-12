@@ -54,6 +54,7 @@ pub enum Msg {
     Store(Action),
     Stores(Vec<Action>),
     SleepFromMenu(Vec<TabId>),
+    ShowHiddenTab(TabId),
     SwitchToTab(TabId),
     SplitEmpty {
         tab: TabId,
@@ -278,6 +279,7 @@ impl Msg {
                 }
             }
             Msg::SleepFromMenu(tabs) => host.sleep_tabs_from_menu(tabs),
+            Msg::ShowHiddenTab(tab) => host.show_hidden_tabs(vec![tab]),
             Msg::SwitchToTab(tab) => crate::switch_tab::switch_to_tab(host, tab),
             Msg::Navigate { tab, input } => match window {
                 Some(window) => host.navigate(window.clone(), tab, input),

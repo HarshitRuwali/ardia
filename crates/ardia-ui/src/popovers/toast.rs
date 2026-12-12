@@ -85,6 +85,9 @@ pub fn toast_buttons(action: &str) -> Vec<(&'static str, String)> {
             ("Not Now", GPU_LATER_ACTION.to_owned()),
         ];
     }
+    if let Some(buttons) = crate::popovers::hidden_tabs_notice::buttons(action) {
+        return buttons;
+    }
     match action.strip_prefix(BUSY_TAB_ACTION) {
         Some(warning) => vec![
             ("Keep Running", format!("{BUSY_TAB_KEEP}{warning}")),
@@ -623,7 +626,10 @@ pub fn title_lines(toast: &Toast) -> Option<usize> {
     let action = toast.action.as_deref()?;
     if action.starts_with(BUSY_TAB_ACTION) {
         Some(BUSY_TAB_TITLE_LINES)
-    } else if is_password_app_action(action) || action == GPU_RELAUNCH_ACTION {
+    } else if is_password_app_action(action)
+        || action == GPU_RELAUNCH_ACTION
+        || crate::popovers::hidden_tabs_notice::is_notice(action)
+    {
         Some(1)
     } else {
         None

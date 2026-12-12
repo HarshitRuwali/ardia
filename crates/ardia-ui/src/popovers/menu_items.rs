@@ -1915,13 +1915,53 @@ pub fn browser_layout_items(state: &BrowserState, window: &BrowserWindow) -> Vec
 }
 
 pub fn sidebar_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> {
-    sidebar_menu_with(state, window, false)
+    sidebar_menu_with(state, window, false, None)
+}
+
+pub const HIDDEN_TABS_MENU: &str = "hiddenTabs";
+pub const HIDDEN_TAB_PICKS: &str = "hidden_tabs_list_picks";
+
+pub fn hidden_tab_key(tab: &TabId) -> String {
+    format!("hiddenTab:{tab}")
+}
+
+pub fn hidden_tabs_menu(
+    state: &BrowserState,
+    window: &BrowserWindow,
+    shows_hidden_tabs: bool,
+    favicon: impl Fn(&ardia_state::tabs::Tab) -> crate::primitives::favicon::Favicon,
+) -> Option<MenuEntry> {
+    if !shows_hidden_tabs {
+        return None;
+    }
+    let items: Vec<MenuEntry> = state
+        .hidden_tabs_in(window.id.as_str())
+        .iter()
+        .filter_map(|id| state.tab(id.as_str()))
+        .map(|tab| {
+            MenuItem::new(
+                hidden_tab_key(&tab.id),
+                crate::window::chrome::display_title(tab),
+            )
+            .verbatim()
+            .favicon(favicon(tab))
+            .msg(Msg::Count(HIDDEN_TAB_PICKS))
+            .msg(Msg::ShowHiddenTab(tab.id.clone()))
+            .msg(Msg::SwitchToTab(tab.id.clone()))
+            .entry()
+        })
+        .collect();
+    (!items.is_empty()).then(|| {
+        let title = format!("{} ({})", crate::i18n::t("Hidden Tabs"), items.len());
+        MenuEntry::submenu(HIDDEN_TABS_MENU, title, Some(Icon::EyeSlash), items).verbatim()
+    })
 }
 
 pub fn sidebar_menu_with(
     state: &BrowserState,
     window: &BrowserWindow,
     can_add_shared: bool,
+    hidden_tabs: Option<MenuEntry>,
 ) -> Vec<MenuEntry> {
     let active = state.active_tab(window.id.as_str()).is_some();
     sections(vec![
@@ -1949,7 +1989,10 @@ pub fn sidebar_menu_with(
                     window: Some(window.id.clone()),
                 }))
                 .entry(),
-        ],
+        ]
+        .into_iter()
+        .chain(hidden_tabs)
+        .collect(),
         new_tab_container_entries(state, &window.id, &window.profile_id),
         vec![
             MenuItem::new("newGroup", "New Group")
