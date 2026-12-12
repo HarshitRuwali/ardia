@@ -457,7 +457,7 @@ pub fn svg_icon_of_data_uri(uri: &str) -> Option<Arc<Image>> {
     }
     let text = std::str::from_utf8(&bytes).ok()?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let tree = flat_svg_tree(ink_context_paint(text, "#000").as_bytes())?;
+    let tree = flat_svg_tree(ink_context_paint(text, "#000", false).as_bytes())?;
     let size = tree.size();
     let (width, height) = (size.width(), size.height());
     if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
@@ -552,30 +552,87 @@ fn value_of_property(before: &str, name: &str) -> bool {
         .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ';' | '{'))
 }
 
-pub fn ink_context_paint(svg: &str, ink: &str) -> String {
+const LIGHT_DARK: &str = "light-dark(";
+
+fn light_dark_choices(args: &str) -> Option<(&str, &str, usize)> {
+    let mut depth = 0usize;
+    let mut comma = None;
+    for (at, c) in args.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                let comma = comma?;
+                let light = args[..comma].trim();
+                let dark = args[comma + 1..at].trim();
+                return (!light.is_empty() && !dark.is_empty()).then_some((light, dark, at + 1));
+            }
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                if comma.replace(at).is_some() {
+                    return None;
+                }
+            }
+            '"' | '\'' | '<' | '>' | ';' | '{' | '}' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn paint_at<'a>(svg: &'a str, at: usize, ink: &'a str, dark: bool) -> Option<(usize, &'a str)> {
+    let tail = &svg[at..];
+    if let Some(args) = tail.strip_prefix(LIGHT_DARK) {
+        if !["fill", "stroke"]
+            .iter()
+            .any(|name| value_of_property(&svg[..at], name))
+        {
+            return None;
+        }
+        let (light, dark_choice, used) = light_dark_choices(args)?;
+        return Some((
+            LIGHT_DARK.len() + used,
+            if dark { dark_choice } else { light },
+        ));
+    }
+    let (value, names, opacity) = CONTEXT_PAINTS
+        .iter()
+        .find(|(value, _, _)| tail.starts_with(value) && ends_value(&tail[value.len()..]))?;
+    names
+        .iter()
+        .any(|name| value_of_property(&svg[..at], name))
+        .then_some((value.len(), if *opacity { "1" } else { ink }))
+}
+
+fn next_paint_word(svg: &str, from: usize) -> Option<usize> {
+    let tail = &svg[from..];
+    [tail.find("context-"), tail.find(LIGHT_DARK)]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|found| from + found)
+}
+
+pub fn ink_context_paint(svg: &str, ink: &str, dark: bool) -> String {
     let mut out = String::with_capacity(svg.len());
     let mut copied = 0;
     let mut from = 0;
-    while let Some(found) = svg[from..].find("context-") {
-        let at = from + found;
-        from = at + "context-".len();
-        let tail = &svg[at..];
-        let Some((value, names, opacity)) = CONTEXT_PAINTS
-            .iter()
-            .find(|(value, _, _)| tail.starts_with(value) && ends_value(&tail[value.len()..]))
-        else {
+    while let Some(at) = next_paint_word(svg, from) {
+        from = at + 1;
+        let Some((used, paint)) = paint_at(svg, at, ink, dark) else {
             continue;
         };
-        if !names.iter().any(|name| value_of_property(&svg[..at], name)) {
-            continue;
-        }
         out.push_str(&svg[copied..at]);
-        out.push_str(if *opacity { "1" } else { ink });
-        copied = at + value.len();
+        out.push_str(paint);
+        copied = at + used;
         from = copied;
     }
     out.push_str(&svg[copied..]);
     out
+}
+
+pub fn ink_is_on_dark(ink: gpui::Hsla) -> bool {
+    let rgba = ink.to_rgb();
+    ardia_theme::RgbaColor::new(rgba.r, rgba.g, rgba.b, 1.0).is_light()
 }
 
 pub fn svg_ink(color: gpui::Hsla) -> String {
@@ -606,8 +663,8 @@ pub fn inked_svg_icon(image: &Arc<Image>, ink: gpui::Hsla) -> Arc<Image> {
     }
     let inked = std::str::from_utf8(&image.bytes)
         .ok()
-        .filter(|svg| svg.contains("context-"))
-        .map(|svg| ink_context_paint(svg, &svg_ink(ink)))
+        .filter(|svg| svg.contains("context-") || svg.contains(LIGHT_DARK))
+        .map(|svg| ink_context_paint(svg, &svg_ink(ink), ink_is_on_dark(ink)))
         .filter(|inked| inked.as_bytes() != image.bytes.as_slice())
         .map_or_else(
             || Arc::clone(image),
@@ -1935,13 +1992,63 @@ mod tests {
             assert!(Arc::ptr_eq(&inked_svg_icon(&png, ink), &png));
         }
         let untouched = "<svg><desc>context-fill context-stroke</desc><rect id=\"context-fill\" data-fill=\"context-fill\" class='fill:context-fillx'/></svg>";
-        assert_eq!(ink_context_paint(untouched, "red"), untouched);
+        assert_eq!(ink_context_paint(untouched, "red", false), untouched);
         assert_eq!(
             ink_context_paint(
                 "<rect fill = 'context-stroke' style=\"stroke: context-stroke;fill-opacity:context-fill-opacity\" stroke-opacity=\"context-stroke-opacity\"/>",
-                "red"
+                "red",
+                true
             ),
             "<rect fill = 'red' style=\"stroke: red;fill-opacity:1\" stroke-opacity=\"1\"/>"
         );
+    }
+
+    const STG_BUILT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" style="color-scheme: light dark;" fill="light-dark(#5b5b66,#fbfbfe)">
+    <rect height="32" width="32" />
+    <rect height="32" width="32" x="48" />
+    <rect height="32" width="32" x="96" y="48" />
+    <rect height="32" width="32" y="48" />
+    <rect height="32" width="32" x="48" y="48" />
+    <rect height="32" width="32" x="96" />
+    <rect height="32" width="32" y="96" />
+    <rect height="32" width="32" x="48" y="96" />
+    <rect height="32" width="32" x="96" y="96" />
+    <polygon points="16,128 128,16 128,128" fill="transparent" />
+</svg>
+"#;
+
+    #[test]
+    fn light_dark_paint_follows_the_toolbar_appearance() {
+        let icon = svg_icon_of_data_uri(&base64_svg(STG_BUILT_ICON)).expect("an svg icon");
+        for (appearance, square) in [
+            (gpui::WindowAppearance::Light, [0x5b, 0x5b, 0x66, 255]),
+            (gpui::WindowAppearance::Dark, [0xfb, 0xfb, 0xfe, 255]),
+        ] {
+            let inked = inked_svg_icon(&icon, appearance_icon_ink(appearance));
+            let svg = std::str::from_utf8(&inked.bytes).unwrap();
+            assert!(!svg.contains("light-dark"), "{svg}");
+            let drawn = drawn_rgba(&inked, 8, 8);
+            assert!(close(drawn, square), "{appearance:?}: {drawn:?}");
+        }
+    }
+
+    #[test]
+    fn light_dark_is_resolved_only_as_a_fill_or_stroke_value() {
+        let untouched = "<svg><desc>light-dark(#000,#fff)</desc><rect id=\"light-dark(a,b)\" data-fill=\"light-dark(red,blue)\" fill=\"light-dark(red)\" stroke=\"light-dark(red,blue,green)\"/></svg>";
+        assert_eq!(ink_context_paint(untouched, "red", true), untouched);
+        let painted = "<rect fill=\"light-dark(#5b5b66,#fbfbfe)\" style=\"stroke: light-dark( rgb(1, 2, 3) , rgba(4,5,6,0.5) );fill:light-dark(black,white)\" stroke='light-dark(navy, ivory)'/>";
+        assert_eq!(
+            ink_context_paint(painted, "red", false),
+            "<rect fill=\"#5b5b66\" style=\"stroke: rgb(1, 2, 3);fill:black\" stroke='navy'/>"
+        );
+        assert_eq!(
+            ink_context_paint(painted, "red", true),
+            "<rect fill=\"#fbfbfe\" style=\"stroke: rgba(4,5,6,0.5);fill:white\" stroke='ivory'/>"
+        );
+        let plain = svg_icon_of_data_uri(&base64_svg(SVG)).expect("an svg icon");
+        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+            let ink = appearance_icon_ink(appearance);
+            assert!(Arc::ptr_eq(&inked_svg_icon(&plain, ink), &plain));
+        }
     }
 }
