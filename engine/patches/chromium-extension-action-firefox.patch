@@ -1,0 +1,707 @@
+Firefox's per-window toolbar action and svg icons for Chrome's action and browserAction APIs, so extensions written
+for Firefox's browserAction work unchanged (Simple Tab Groups draws each window's current group as that window's
+toolbar icon, title and badge).
+
+setIcon, setTitle, setBadgeText, setBadgeBackgroundColor, setBadgeTextColor and setPopup take windowId beside tabId,
+and so do the getters' details: one of them or neither, or the call fails with "Only one of tabId and windowId can be
+specified." windowId may be windows.WINDOW_ID_CURRENT; a window the extension can't see fails with the usual "No
+window with id" error. A value set for a window applies to each of its tabs: a tab's own value comes first, then its
+window's, then the default. A getter with windowId returns that window's value, else the default. The renderer's
+SetIconCommon passes windowId on with the bitmaps, as it does tabId. ExtensionAction
+keeps window values in the same per-property maps under negative keys (-2 - windowId, from
+ardia/desktop/ac_desktop_action_scope_policy.h) and looks up a tab's window only for a property that holds a window
+value (ExtensionTabUtil::GetWindowIdOfTab, which is the Ardia window on the Linux app). Window ids are never reused,
+so a closed window's values are unreachable at once; they are freed by the next window-scoped call. Tab values still
+reset on navigation and when the tab closes.
+
+setIcon with an svg path (an extension file ending in .svg, or a data:image/svg+xml URL, at most 256 KB) fetches the
+markup in the extension's process and sends it to the browser instead of rasterizing it, which a service worker
+can't do for svg; for a dictionary of paths that are all svg, the largest size wins. ExtensionAction keeps the markup
+per scope beside its bitmap, and GetIconSvg gives a tab's effective svg: the nearest scope holding an icon decides,
+and setting a bitmap for a scope clears its svg. Chromium's own bitmap for that scope is left as it was, so
+Chromium's toolbar keeps the last bitmap; the Linux app host reports the svg as iconSvg for the app to draw.
+
+Everything else is unchanged: an extension that never passes windowId or an svg path sees Chrome's behaviour. The
+patch is Linux only because it finds windows through the Linux app's window registry (ardia_app_windows).
+
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/extensions/api/extension_action/extension_action_api.h"
+ #include "ardia/core/ac_hooks.h"  // nogncheck
++#include "ardia/desktop/ac_desktop_action_scope_policy.h"  // nogncheck
++#include "build/build_config.h"
++#if BUILDFLAG(IS_LINUX)
++#include "chrome/browser/extensions/ardia_app_windows.h"
++#endif
+ 
+ #include <stddef.h>
+ 
+@@ -15,14 +20,17 @@
+ 
+ #include "base/check.h"
+ #include "base/check_op.h"
++#include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
++#include "chrome/browser/extensions/api/tabs/windows_util.h"
+ #include "chrome/browser/extensions/browser_window_util.h"
+ #include "chrome/browser/extensions/extension_action_dispatcher.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/extensions/window_controller.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -89,6 +97,8 @@ constexpr char kOpenPopupInactiveWindow[] =
+     "true.";
+ constexpr char kSetBadgeMaximumSizeError[] =
+     "Badge text size is %u bytes which exceeds the limit of %u bytes.";
++constexpr char kTabAndWindowError[] =
++    "Only one of tabId and windowId can be specified.";
+ 
+ bool g_report_error_for_invisible_icon = false;
+ 
+@@ -115,6 +125,20 @@ bool ParseColor(const base::Value& color_value, SkColor& color) {
+   return true;
+ }
+ 
++int WindowIdOfTabForAction(content::BrowserContext* context, int tab_id) {
++#if BUILDFLAG(IS_LINUX)
++  if (std::optional<int> window = ardia_app_windows::WindowOfTab(tab_id)) {
++    return *window;
++  }
++#endif
++  content::WebContents* contents = nullptr;
++  if (!ExtensionTabUtil::GetTabById(tab_id, context, true, &contents) ||
++      !contents) {
++    return ardia::desktop_action_scope::kNoWindow;
++  }
++  return ExtensionTabUtil::GetWindowIdOfTab(contents);
++}
++
+ // Returns the browser that is active in the given `profile`, optionally
+ // also checking the incognito profile.
+ BrowserWindowInterface* FindActiveBrowserWindow(Profile& profile,
+@@ -212,6 +236,38 @@ ExtensionFunction::ResponseAction ExtensionActionFunction::Run() {
+   // Populates the tab_id_ and details_ members.
+   EXTENSION_FUNCTION_VALIDATE(ExtractDataFromArguments());
+ 
++  if (window_id_) {
++    if (tab_id_ != ExtensionAction::kDefaultTabId) {
++      return RespondNow(Error(kTabAndWindowError));
++    }
++    EXTENSION_FUNCTION_VALIDATE(extension_action_->action_type() !=
++                                ActionInfo::Type::kPage);
++    std::string error;
++    std::optional<int> window_id = ResolveWindowId(*window_id_, &error);
++    std::optional<int> scope =
++        window_id ? ardia::desktop_action_scope::WindowScope(*window_id)
++                  : std::nullopt;
++    if (!scope) {
++      return RespondNow(Error(
++          error.empty() ? ErrorUtils::FormatErrorMessage(
++                              ExtensionTabUtil::kWindowNotFoundError,
++                              base::NumberToString(*window_id_))
++                        : error));
++    }
++    for (int window_with_values : extension_action_->WindowsWithValues()) {
++      if (window_with_values != *window_id &&
++          !WindowExists(window_with_values)) {
++        extension_action_->ClearAllValuesForWindow(window_with_values);
++      }
++    }
++    content::BrowserContext* original_context =
++        Profile::FromBrowserContext(browser_context())->GetOriginalProfile();
++    extension_action_->SetWindowIdOfTab(base::BindRepeating(
++        &WindowIdOfTabForAction, base::Unretained(original_context)));
++    tab_id_ = *scope;
++    return RunExtensionAction();
++  }
++
+   // Find the WebContents that contains this tab id if one is required.
+   if (tab_id_ != ExtensionAction::kDefaultTabId) {
+     content::WebContents* contents_out_param = nullptr;
+@@ -250,6 +306,13 @@ bool ExtensionActionFunction::ExtractDataFromArguments() {
+     case base::Value::Type::DICT: {
+       // Found the details argument.
+       details_ = &first_arg.GetDict();
++      if (const base::Value* window_id_value = details_->Find("windowId")) {
++        if (window_id_value->is_int()) {
++          window_id_ = window_id_value->GetInt();
++        } else if (!window_id_value->is_none()) {
++          return false;
++        }
++      }
+       // Still need to check for the tabId within details.
+       if (const base::Value* tab_id_value = details_->Find("tabId")) {
+         switch (tab_id_value->type()) {
+@@ -279,6 +342,58 @@ bool ExtensionActionFunction::ExtractDataFromArguments() {
+   return true;
+ }
+ 
++std::optional<int> ExtensionActionFunction::ResolveWindowId(
++    int window_id,
++    std::string* error) {
++#if BUILDFLAG(IS_LINUX)
++  if (ardia_app_windows::Active()) {
++    if (window_id == extension_misc::kCurrentWindowId) {
++      if (std::optional<int> current =
++              ardia_app_windows::CurrentWindowId(this)) {
++        return current;
++      }
++    } else if (ardia_app_windows::CanSee(this, window_id)) {
++      return window_id;
++    }
++  }
++#endif
++  WindowController* controller = nullptr;
++  if (!windows_util::GetControllerFromWindowID(
++          this, window_id, WindowController::kNoWindowFilter, &controller,
++          error) ||
++      !controller) {
++    return std::nullopt;
++  }
++#if BUILDFLAG(IS_LINUX)
++  if (ardia_app_windows::HidesController(controller)) {
++    *error = ErrorUtils::FormatErrorMessage(
++        ExtensionTabUtil::kWindowNotFoundError,
++        base::NumberToString(window_id));
++    return std::nullopt;
++  }
++#endif
++  return controller->GetWindowId();
++}
++
++bool ExtensionActionFunction::WindowExists(int window_id) {
++#if BUILDFLAG(IS_LINUX)
++  if (ardia_app_windows::IsAppWindowId(window_id)) {
++    return true;
++  }
++#endif
++  std::string error;
++  return ExtensionTabUtil::GetControllerInProfileWithId(
++             Profile::FromBrowserContext(browser_context())
++                 ->GetOriginalProfile(),
++             window_id, true, &error) != nullptr;
++}
++
++int ExtensionActionFunction::DnrPermissionTabId() const {
++  return ardia::desktop_action_scope::IsWindowScope(tab_id_)
++             ? ExtensionAction::kDefaultTabId
++             : tab_id_;
++}
++
+ void ExtensionActionFunction::NotifyChange() {
+   ExtensionActionDispatcher::Get(browser_context())
+       ->NotifyChange(extension_action_, contents_, browser_context());
+@@ -343,6 +458,11 @@ ExtensionActionSetIconFunction::RunExtensionAction() {
+     }
+ 
+     extension_action_->SetIcon(tab_id_, icon_image);
++  } else if (const std::string* svg = details_->FindString("svg")) {
++    if (!ardia::desktop_action_scope::IsSvgMarkup(*svg)) {
++      return RespondNow(Error("Icon invalid."));
++    }
++    extension_action_->SetIconSvg(tab_id_, *svg);
+   } else if (details_->FindInt("iconIndex")) {
+     // Obsolete argument: ignore it.
+     return RespondNow(NoArguments());
+@@ -462,15 +582,15 @@ ExtensionActionGetBadgeTextFunction::RunExtensionAction() {
+       *ExtensionPrefs::Get(browser_context()));
+   bool is_dnr_action_count_active =
+       helper.GetUseActionCountAsBadgeText(extension_id()) &&
+-      !extension_action_->HasBadgeText(tab_id_);
++      !extension_action_->HasSpecificBadgeText(tab_id_);
+ 
+   // Ensure that the placeholder string is returned if this extension is
+   // displaying action counts for the badge labels and the extension doesn't
+   // have permission to view the action count for this tab. Note that
+   // tab-specific badge text takes priority over the action count.
+   if (is_dnr_action_count_active &&
+-      !declarative_net_request::HasDNRFeedbackPermission(extension(),
+-                                                         tab_id_)) {
++      !declarative_net_request::HasDNRFeedbackPermission(
++          extension(), DnrPermissionTabId())) {
+     return RespondNow(WithArguments(
+         std::move(declarative_net_request::kActionCountPlaceholderBadgeText)));
+   }
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.h
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.h
+@@ -5,6 +5,9 @@
+ #ifndef CHROME_BROWSER_EXTENSIONS_API_EXTENSION_ACTION_EXTENSION_ACTION_API_H_
+ #define CHROME_BROWSER_EXTENSIONS_API_EXTENSION_ACTION_EXTENSION_ACTION_API_H_
+ 
++#include <optional>
++#include <string>
++
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/values.h"
+@@ -47,6 +50,9 @@ class ExtensionActionFunction : public ExtensionFunction {
+   bool ExtractDataFromArguments();
+   void NotifyChange();
+   void SetVisible(bool visible);
++  std::optional<int> ResolveWindowId(int window_id, std::string* error);
++  bool WindowExists(int window_id);
++  int DnrPermissionTabId() const;
+ 
+   // All the extension action APIs take a single argument called details that
+   // is a dictionary.
+@@ -56,6 +62,8 @@ class ExtensionActionFunction : public ExtensionFunction {
+   // kDefaultTabId if none was specified.
+   int tab_id_;
+ 
++  std::optional<int> window_id_;
++
+   // WebContents for `tab_id_` if one exists.
+   raw_ptr<content::WebContents> contents_;
+ 
+--- a/chrome/common/extensions/api/action.json
++++ b/chrome/common/extensions/api/action.json
+@@ -14,7 +14,8 @@
+         "id": "TabDetails",
+         "type": "object",
+         "properties": {
+-          "tabId": { "type": "integer", "optional": true, "minimum": 0, "description": "The ID of the tab to query state for. If no tab is specified, the non-tab-specific state is returned." }
++          "tabId": { "type": "integer", "optional": true, "minimum": 0, "description": "The ID of the tab to query state for. If no tab is specified, the non-tab-specific state is returned." },
++          "windowId": { "type": "integer", "optional": true, "minimum": -2, "description": "The ID of the window to query state for. Without a value set for that window, the non-tab-specific state is returned. Only one of tabId and windowId can be given." }
+         }
+       },
+       {
+@@ -68,6 +69,12 @@
+             "optional": true,
+             "minimum": 0,
+             "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++          },
++          "windowId": {
++            "type": "integer",
++            "optional": true,
++            "minimum": -2,
++            "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+           }
+         }
+       }],
+@@ -124,6 +131,12 @@
+             "optional": true,
+             "minimum": 0,
+             "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++          },
++          "windowId": {
++            "type": "integer",
++            "optional": true,
++            "minimum": -2,
++            "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+           }
+         }
+       }],
+@@ -146,6 +159,12 @@
+             "minimum": 0,
+             "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
+           },
++          "windowId": {
++            "type": "integer",
++            "optional": true,
++            "minimum": -2,
++            "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
++          },
+           "popup": {
+             "type": "string",
+             "description": "The relative path to the HTML file to show in a popup. If set to the empty string (<code>''</code>), no popup is shown."
+@@ -194,6 +213,12 @@
+             "optional": true,
+             "minimum": 0,
+             "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++          },
++          "windowId": {
++            "type": "integer",
++            "optional": true,
++            "minimum": -2,
++            "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+           }
+         }
+       }],
+@@ -239,6 +264,12 @@
+             "optional": true,
+             "minimum": 0,
+             "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++          },
++          "windowId": {
++            "type": "integer",
++            "optional": true,
++            "minimum": -2,
++            "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+           }
+         }
+       }],
+@@ -287,6 +318,12 @@
+               "optional": true,
+               "minimum": 0,
+               "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++            },
++            "windowId": {
++              "type": "integer",
++              "optional": true,
++              "minimum": -2,
++              "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+             }
+           }
+         }
+--- a/chrome/common/extensions/api/browser_action.json
++++ b/chrome/common/extensions/api/browser_action.json
+@@ -14,7 +14,8 @@
+         "id": "TabDetails",
+         "type": "object",
+         "properties": {
+-          "tabId": { "type": "integer", "optional": true, "minimum": 0, "description": "The ID of the tab to query state for. If no tab is specified, the non-tab-specific state is returned." }
++          "tabId": { "type": "integer", "optional": true, "minimum": 0, "description": "The ID of the tab to query state for. If no tab is specified, the non-tab-specific state is returned." },
++          "windowId": { "type": "integer", "optional": true, "minimum": -2, "description": "The ID of the window to query state for. Without a value set for that window, the non-tab-specific state is returned. Only one of tabId and windowId can be given." }
+         }
+       }
+     ],
+@@ -36,6 +37,12 @@
+                 "type": "integer",
+                 "optional": true,
+                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++              },
++              "windowId": {
++                "type": "integer",
++                "optional": true,
++                "minimum": -2,
++                "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+               }
+             }
+           }
+@@ -99,6 +106,12 @@
+                 "type": "integer",
+                 "optional": true,
+                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++              },
++              "windowId": {
++                "type": "integer",
++                "optional": true,
++                "minimum": -2,
++                "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+               }
+             }
+           }
+@@ -124,6 +137,12 @@
+                 "minimum": 0,
+                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
+               },
++              "windowId": {
++                "type": "integer",
++                "optional": true,
++                "minimum": -2,
++                "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
++              },
+               "popup": {
+                 "type": "string",
+                 "description": "The relative path to the HTML file to show in a popup. If set to the empty string (<code>''</code>), no popup is shown."
+@@ -171,6 +190,12 @@
+                 "type": "integer",
+                 "optional": true,
+                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++              },
++              "windowId": {
++                "type": "integer",
++                "optional": true,
++                "minimum": -2,
++                "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+               }
+             }
+           }
+@@ -219,6 +244,12 @@
+                 "type": "integer",
+                 "optional": true,
+                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
++              },
++              "windowId": {
++                "type": "integer",
++                "optional": true,
++                "minimum": -2,
++                "description": "Limits the change to the tabs of a window, for which a tab's own value still wins. Dropped when the window closes. Only one of tabId and windowId can be given."
+               }
+             }
+           }
+--- a/extensions/browser/extension_action.cc
++++ b/extensions/browser/extension_action.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <memory>
++#include <optional>
+ #include <utility>
+ 
+ #include "base/check_op.h"
+@@ -120,6 +121,58 @@ GURL ExtensionAction::GetPopupUrl(TabID tab_id) const {
+ 
+ void ExtensionAction::SetIcon(TabID tab_id, const gfx::Image& image) {
+   SetValue(&icon_, tab_id, image);
++  icon_svg_.erase(tab_id);
++}
++
++void ExtensionAction::SetWindowIdOfTab(WindowIdOfTab window_id_of_tab) {
++  window_id_of_tab_ = std::move(window_id_of_tab);
++}
++
++int ExtensionAction::WindowIdOf(TabID tab_id) const {
++  return window_id_of_tab_ ? window_id_of_tab_.Run(tab_id)
++                           : ardia::desktop_action_scope::kNoWindow;
++}
++
++void ExtensionAction::SetIconSvg(TabID tab_id, const std::string& svg) {
++  SetValue(&icon_svg_, tab_id, svg);
++}
++
++std::string ExtensionAction::GetIconSvg(TabID tab_id) const {
++  const std::string* svg = ardia::desktop_action_scope::EffectiveSvg(
++      icon_, icon_svg_, tab_id, [this](TabID tab) { return WindowIdOf(tab); });
++  return svg ? *svg : std::string();
++}
++
++bool ExtensionAction::HasSpecificBadgeText(TabID tab_id) const {
++  return ardia::desktop_action_scope::HasSpecificValue(
++      badge_text_, tab_id, [this](TabID tab) { return WindowIdOf(tab); });
++}
++
++std::set<int> ExtensionAction::WindowsWithValues() const {
++  std::set<int> windows;
++  auto collect = [&windows](const auto& map) {
++    for (const auto& [scope, value] : map) {
++      if (!ardia::desktop_action_scope::IsWindowScope(scope)) {
++        break;
++      }
++      windows.insert(ardia::desktop_action_scope::WindowIdOfScope(scope));
++    }
++  };
++  collect(popup_url_);
++  collect(title_);
++  collect(icon_);
++  collect(icon_svg_);
++  collect(badge_text_);
++  collect(badge_background_color_);
++  collect(badge_text_color_);
++  return windows;
++}
++
++void ExtensionAction::ClearAllValuesForWindow(int window_id) {
++  if (std::optional<int> scope =
++          ardia::desktop_action_scope::WindowScope(window_id)) {
++    ClearAllValuesForTab(*scope);
++  }
+ }
+ 
+ gfx::Image ExtensionAction::GetExplicitlySetIcon(TabID tab_id) const {
+@@ -187,6 +240,7 @@ void ExtensionAction::ClearAllValuesForTab(TabID tab_id) {
+   badge_text_color_.erase(tab_id);
+   badge_background_color_.erase(tab_id);
+   is_visible_.erase(tab_id);
++  icon_svg_.erase(tab_id);
+ }
+ 
+ void ExtensionAction::ClearDeclarativeValuesForTab(TabID tab_id) {
+@@ -227,7 +281,7 @@ std::string ExtensionAction::GetDisplayBadgeText(TabID tab_id) const {
+   // action count. Action count should only be shown if at least one action is
+   // matched.
+   bool use_dnr_action_count =
+-      !HasBadgeText(tab_id) && GetDNRActionCount(tab_id) > 0;
++      !HasSpecificBadgeText(tab_id) && GetDNRActionCount(tab_id) > 0;
+   return use_dnr_action_count ? base::NumberToString(GetDNRActionCount(tab_id))
+                               : GetExplicitlySetBadgeText(tab_id);
+ }
+--- a/extensions/browser/extension_action.h
++++ b/extensions/browser/extension_action.h
+@@ -7,10 +7,13 @@
+ 
+ #include <map>
+ #include <memory>
++#include <set>
+ #include <string>
+ #include <vector>
+ 
++#include "ardia/desktop/ac_desktop_action_scope_policy.h"  // nogncheck
+ #include "base/containers/map_util.h"
++#include "base/functional/callback.h"
+ #include "extensions/common/api/extension_action/action_info.h"
+ #include "extensions/common/constants.h"
+ #include "extensions/common/extension_id.h"
+@@ -98,6 +101,14 @@ class ExtensionAction {
+   // Set this action's icon bitmap on a specific tab.
+   void SetIcon(TabID tab_id, const gfx::Image& image);
+ 
++  using WindowIdOfTab = base::RepeatingCallback<int(TabID)>;
++  void SetWindowIdOfTab(WindowIdOfTab window_id_of_tab);
++  void SetIconSvg(TabID tab_id, const std::string& svg);
++  std::string GetIconSvg(TabID tab_id) const;
++  bool HasSpecificBadgeText(TabID tab_id) const;
++  std::set<int> WindowsWithValues() const;
++  void ClearAllValuesForWindow(int window_id);
++
+   // Gets the icon that has been set using `SetIcon` for the tab.
+   gfx::Image GetExplicitlySetIcon(int tab_id) const;
+ 
+@@ -251,15 +262,15 @@ class ExtensionAction {
+ 
+   template <class T>
+   T GetValue(const std::map<int, T>& map, TabID tab_id) const {
+-    if (const T* tab_value = base::FindOrNull(map, tab_id)) {
+-      return *tab_value;
+-    } else if (const T* default_value = base::FindOrNull(map, kDefaultTabId)) {
+-      return *default_value;
+-    } else {
+-      return ValueTraits<T>::CreateEmpty();
++    if (const T* value = ardia::desktop_action_scope::Find(
++            map, tab_id, [this](TabID tab) { return WindowIdOf(tab); })) {
++      return *value;
+     }
++    return ValueTraits<T>::CreateEmpty();
+   }
+ 
++  int WindowIdOf(TabID tab_id) const;
++
+   // The id for the extension this action belongs to (as defined in the
+   // extension manifest).
+   const ExtensionId extension_id_;
+@@ -280,6 +291,8 @@ class ExtensionAction {
+   std::map<TabID, SkColor> badge_background_color_;
+   std::map<TabID, SkColor> badge_text_color_;
+   std::map<TabID, bool> is_visible_;
++  std::map<TabID, std::string> icon_svg_;
++  WindowIdOfTab window_id_of_tab_;
+ 
+   // Declarative state exists for two reasons: First, we need to hide it from
+   // the extension's background/event page to avoid leaking data from hosts the
+--- a/extensions/renderer/resources/set_icon.js
++++ b/extensions/renderer/resources/set_icon.js
+@@ -69,6 +69,71 @@ function loadImagePathForNonServiceWorker(path, callback, failureCallback) {
+   img.src = path;
+ }
+ 
++const kMaxSvgIconBytes = 256 * 1024;
++
++function isSvgIconPath(path) {
++  if (typeof path != 'string') {
++    return false;
++  }
++  const lower = $String.toLowerCase(path);
++  if ($String.indexOf(lower, 'data:') === 0) {
++    return $String.indexOf(lower, 'data:image/svg+xml') === 0;
++  }
++  let end = lower.length;
++  const query = $String.indexOf(lower, '?');
++  if (query >= 0) {
++    end = query;
++  }
++  const fragment = $String.indexOf(lower, '#');
++  if (fragment >= 0 && fragment < end) {
++    end = fragment;
++  }
++  return end >= 4 && $String.slice(lower, end - 4, end) === '.svg';
++}
++
++function svgIconPath(path) {
++  if (typeof path == 'string') {
++    return isSvgIconPath(path) ? path : undefined;
++  }
++  if (typeof path != 'object' || path === null) {
++    return undefined;
++  }
++  let chosen = undefined;
++  let chosenSize = -1;
++  for (const size in path) {
++    if (!isSvgIconPath(path[size])) {
++      return undefined;
++    }
++    const number = +size;
++    if (chosen === undefined || number > chosenSize) {
++      chosen = path[size];
++      chosenSize = number;
++    }
++  }
++  return chosen;
++}
++
++function loadSvgIcon(path, callback, failureCallback) {
++  const markupPromise = $Promise.then(fetch(path), (response) => {
++    if (!response.ok) {
++      throw $Error.self('Response from fetching icon not ok.');
++    }
++    return $Promise.then(response.blob(), (blob) => {
++      if (blob.size > kMaxSvgIconBytes) {
++        throw $Error.self('The svg icon is larger than 256 KB.');
++      }
++      return blob.text();
++    });
++  });
++  $Promise.catch($Promise.then(markupPromise, callback), (error) => {
++    const message = `Failed to set icon '${path}': ` +
++        exceptionHandler.safeErrorToString(error, true);
++    if (failureCallback) {
++      failureCallback(message);
++    }
++  });
++}
++
+ function loadImagePath(path, callback, failureCallback) {
+   if (inServiceWorker) {
+     loadImagePathForServiceWorker(path, callback, failureCallback);
+@@ -168,6 +233,17 @@ function getSetIconHandler(methodName) {
+           methodName, [iconSpec, successCallback],
+           /*options=*/ undefined);
+     };
++    const svgPath = !('imageData' in details) && 'path' in details ?
++        svgIconPath(details.path) :
++        undefined;
++    if (svgPath !== undefined) {
++      loadSvgIcon(svgPath, function(markup) {
++        delete details.path;
++        details.svg = markup;
++        onIconRetrieved(details);
++      }, failureCallback);
++      return;
++    }
+     setIcon(details, onIconRetrieved, failureCallback);
+   };
+ }
+--- a/extensions/renderer/set_icon_natives.cc
++++ b/extensions/renderer/set_icon_natives.cc
+@@ -229,20 +229,22 @@ void SetIconNatives::SetIconCommon(
+   gin::DataObjectBuilder dict_builder(isolate);
+   dict_builder.Set("imageData", bitmap_set_value);
+ 
+-  v8::Local<v8::String> tab_id_key =
+-      v8::String::NewFromUtf8(isolate, "tabId",
+-                              v8::NewStringType::kInternalized)
+-          .ToLocalChecked();
+-  bool has_tab_id = false;
+-  if (!details->HasOwnProperty(v8_context, tab_id_key).To(&has_tab_id))
+-    return;  // HasOwnProperty() threw - bail.
+-
+-  if (has_tab_id) {
+-    v8::Local<v8::Value> tab_id;
+-    if (!details->Get(v8_context, tab_id_key).ToLocal(&tab_id)) {
+-      return;  // Get() threw - bail.
++  for (const char* scope_name : {"tabId", "windowId"}) {
++    v8::Local<v8::String> scope_key =
++        v8::String::NewFromUtf8(isolate, scope_name,
++                                v8::NewStringType::kInternalized)
++            .ToLocalChecked();
++    bool has_scope = false;
++    if (!details->HasOwnProperty(v8_context, scope_key).To(&has_scope)) {
++      return;
++    }
++    if (has_scope) {
++      v8::Local<v8::Value> scope;
++      if (!details->Get(v8_context, scope_key).ToLocal(&scope)) {
++        return;
++      }
++      dict_builder.Set(scope_name, scope);
+     }
+-    dict_builder.Set("tabId", tab_id);
+   }
+   v8::Local<v8::Object> dict = dict_builder.Build();
+   set_null_prototype(dict);

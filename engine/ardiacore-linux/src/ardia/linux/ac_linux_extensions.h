@@ -99,6 +99,7 @@ struct ActionFacts {
   std::string popup;
   bool enabled = false;
   std::string icon;
+  std::string icon_svg;
 };
 base::DictValue ActionState(const ActionFacts& facts);
 

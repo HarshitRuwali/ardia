@@ -395,6 +395,7 @@ base::DictValue ActionStatesOf(content::WebContents* contents, const base::ListV
     facts.popup = action->GetPopupUrl(tab_id).spec();
     facts.enabled = action->GetIsVisible(tab_id);
     facts.icon = PngDataUrl(icon);
+    facts.icon_svg = action->GetIconSvg(tab_id);
     states.Set(id.GetString(), ext::ActionState(facts));
   }
   return states;

@@ -230,6 +230,13 @@ void Changes() {
   base::DictValue state = ActionState(action);
   assert(*state.FindString("badgeText") == "3" && *state.FindString("badgeColor") == "#ff0000" && state.Find("badgeTextColor")->is_none());
   assert(state.Find("enabled")->GetBool() && *state.FindString("icon") == "" && *state.FindString("title") == "T");
+  assert(!state.Find("iconSvg"));
+  action.icon = "data:image/png;base64,AA==";
+  action.icon_svg = "<svg/>";
+  state = ActionState(action);
+  assert(*state.FindString("iconSvg") == "data:image/svg+xml;base64,PHN2Zy8+" && *state.FindString("icon") == action.icon);
+  action.icon_svg = "<p>not an svg</p>";
+  assert(!ActionState(action).Find("iconSvg"));
 }
 
 void Surfaces() {

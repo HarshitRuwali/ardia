@@ -4,6 +4,8 @@
 #include <array>
 #include <cctype>
 
+#include "ardia/desktop/ac_desktop_action_scope_policy.h"
+
 namespace ardia::linux_extensions {
 namespace {
 
@@ -464,14 +466,18 @@ std::string DisplayBadge(std::string_view text) {
 }
 
 base::DictValue ActionState(const ActionFacts& facts) {
-  return base::DictValue()
-      .Set("title", facts.title)
-      .Set("badgeText", DisplayBadge(facts.badge))
-      .Set("badgeColor", Nullable(HexColor(facts.badge_color)))
-      .Set("badgeTextColor", Nullable(HexColor(facts.badge_text_color)))
-      .Set("popup", facts.popup)
-      .Set("enabled", base::Value(facts.enabled))
-      .Set("icon", facts.icon);
+  base::DictValue state = base::DictValue()
+                              .Set("title", facts.title)
+                              .Set("badgeText", DisplayBadge(facts.badge))
+                              .Set("badgeColor", Nullable(HexColor(facts.badge_color)))
+                              .Set("badgeTextColor", Nullable(HexColor(facts.badge_text_color)))
+                              .Set("popup", facts.popup)
+                              .Set("enabled", base::Value(facts.enabled))
+                              .Set("icon", facts.icon);
+  if (std::string svg = ardia::desktop_action_scope::SvgDataUrl(facts.icon_svg); !svg.empty()) {
+    state.Set("iconSvg", std::move(svg));
+  }
+  return state;
 }
 
 std::optional<std::string> ExtensionUrlHost(std::string_view url) {
