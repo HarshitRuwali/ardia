@@ -561,17 +561,22 @@ fn always_shown_buttons_keep_the_new_tab_menus_in_view_and_pages_keep_their_own(
     assert!(browser.bounds(cx, "field-bookmark").is_some());
     assert!(browser.bounds(cx, "field-bookmarks").is_none());
     assert!(browser.bounds(cx, "toolbar-extensions").is_none());
-    browser.new_tab(cx, "");
-    browser.redraw(cx);
-    assert!(browser.bounds(cx, "field-bookmark").is_none());
-    assert_eq!(
-        browser.bounds(cx, "field-bookmarks").is_some(),
-        extras.bookmarks
-    );
-    assert_eq!(
-        browser.bounds(cx, "toolbar-extensions").is_some(),
-        extras.extensions
-    );
+    for url in ["", ardia_state::tabs::NEW_TAB_ADDRESS, "chrome://newtab/"] {
+        browser.new_tab(cx, url);
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, "field-bookmark").is_none(), "{url:?}");
+        assert!(browser.bounds(cx, "arc-address-text").is_none(), "{url:?}");
+        assert_eq!(
+            browser.bounds(cx, "field-bookmarks").is_some(),
+            extras.bookmarks,
+            "{url:?}"
+        );
+        assert_eq!(
+            browser.bounds(cx, "toolbar-extensions").is_some(),
+            extras.extensions,
+            "{url:?}"
+        );
+    }
     browser.act(
         cx,
         Action::UpdateSettings {

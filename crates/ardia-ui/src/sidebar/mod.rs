@@ -9,6 +9,7 @@ pub mod drag;
 pub mod drag_motion;
 pub mod drag_profiles;
 pub mod edge_peek;
+pub mod empty_field;
 pub mod folders;
 pub mod footer;
 pub mod group_list;
@@ -73,6 +74,7 @@ use crate::sidebar::scroll_edge::{
 };
 use crate::window::chrome::Chrome;
 use crate::window::layout::{ARC_FIELD_GAP, ARC_FIELD_ROW, Rect};
+pub use empty_field::{EmptyFieldButtons, empty_field_buttons};
 pub use slots::sidebar_body;
 use slots::{rows, tile_grid};
 
@@ -108,23 +110,6 @@ pub struct FieldButtons {
     pub leading: bool,
     pub site_controls: bool,
     pub page: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EmptyFieldButtons {
-    pub bookmarks: bool,
-    pub extensions: bool,
-}
-
-pub fn empty_field_buttons(
-    platform: ardia_state::shortcuts::Platform,
-    show_bookmarks: bool,
-) -> EmptyFieldButtons {
-    let no_menu_bar = app_menu::shown_on(platform);
-    EmptyFieldButtons {
-        bookmarks: no_menu_bar && show_bookmarks,
-        extensions: no_menu_bar,
-    }
 }
 
 pub fn field_buttons(always: bool, hovered: bool, insecure: bool) -> FieldButtons {
@@ -392,7 +377,10 @@ pub fn sidebar_address_field(c: &Chrome) -> AnyElement {
 fn address_field(c: &Chrome) -> AnyElement {
     let p = *c.p;
     let extension_new_tab = c.shows_extension_new_tab_page(c.active.map(|tab| tab.as_ref()));
-    let empty = c.active.is_none_or(|tab| tab.url.is_empty()) || extension_new_tab;
+    let empty = c
+        .active
+        .is_none_or(|tab| ardia_state::tabs::is_new_tab_url(&tab.url))
+        || extension_new_tab;
     let field_hovered = crate::window::hover_hold::address_field_hovered(c);
     div()
         .id("arc-address")
@@ -489,7 +477,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                 let accessories = has_accessories.then(|| {
                     let mut shown_row = Vec::new();
                     if extras.bookmarks && (always || actions_hovered) {
-                        shown_row.push(empty_field_bookmarks(c));
+                        shown_row.push(empty_field::empty_field_bookmarks(c));
                     }
                     shown_row.extend(field_accessories(
                         c,
@@ -720,25 +708,6 @@ fn field_control_button(
         .glyph(13.0)
         .toggled(active.then_some(p.toolbar_pressed))
         .tooltip(tip, p)
-}
-
-fn empty_field_bookmarks(c: &Chrome) -> AnyElement {
-    let emit = c.emit.clone();
-    field_control_button(
-        c,
-        "field-bookmarks",
-        Icon::Bookmark,
-        false,
-        crate::content::find_bar::with_shortcut(
-            "Bookmarks",
-            crate::keybindings::hint(c.state, "manageBookmarks"),
-        ),
-    )
-    .on_click(move |_, window, cx| {
-        ardia_telemetry::counts::count("empty_tab_sidebar_bookmarks_opens");
-        emit.send(Msg::command("manageBookmarks"), window, cx);
-    })
-    .into_any_element()
 }
 
 fn field_control(
@@ -2217,31 +2186,6 @@ pub fn floating_sidebar(
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
-
-    #[test]
-    fn the_empty_field_offers_bookmarks_and_extensions_where_no_menu_bar_has_them() {
-        use ardia_state::shortcuts::Platform;
-        assert_eq!(
-            empty_field_buttons(Platform::Mac, true),
-            EmptyFieldButtons::default()
-        );
-        for platform in [Platform::Linux, Platform::Windows] {
-            assert_eq!(
-                empty_field_buttons(platform, true),
-                EmptyFieldButtons {
-                    bookmarks: true,
-                    extensions: true,
-                }
-            );
-            assert_eq!(
-                empty_field_buttons(platform, false),
-                EmptyFieldButtons {
-                    bookmarks: false,
-                    extensions: true,
-                }
-            );
-        }
-    }
 
     #[test]
     fn sidebar_scroll_cadence_and_list_scrolling() {
