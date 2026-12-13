@@ -2484,10 +2484,16 @@ impl AppCoordinator {
         {
             return false;
         }
+        let opens_for_extensions = crate::extension_hides::opens_unloaded(&state, listed)
+            || self.bridge.lock().background_opens.contains(tab);
         let hidden = state
             .window(listed.window_id.as_str())
             .is_none_or(|window| !shown_tabs(&state, window).contains(tab));
-        if hidden && listed.page.kind == PageKind::Idle && listed.live.navigation.is_none() {
+        if hidden
+            && !opens_for_extensions
+            && listed.page.kind == PageKind::Idle
+            && listed.live.navigation.is_none()
+        {
             let bridge = self.bridge.lock();
             let mounted = bridge
                 .mounted_viewports
