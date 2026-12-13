@@ -488,7 +488,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
             EngineEvent::HiddenByExtensionChanged {
                 tab,
                 hidden,
-                extension: crate::types::extension_id_of(event.get("extension")).filter(|_| hidden),
+                extension: crate::extension_id_of(event.get("extension")).filter(|_| hidden),
             }
         }
         "unresponsive" => EngineEvent::Unresponsive { tab },

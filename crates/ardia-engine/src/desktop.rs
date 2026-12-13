@@ -36,8 +36,10 @@ use crate::engine_api::{
     ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface, resolve_wayland_shell,
 };
 
+mod extension_tabs;
 #[path = "desktop_ops.rs"]
 mod ops;
+mod tab_methods;
 
 pub type Done = Box<dyn FnOnce(EngineResult<Value>) + Send>;
 
@@ -1577,22 +1579,9 @@ impl DesktopShared {
                         });
                     }
                 }
-                "hiddenByExtension" => {
-                    let hidden = flag("hidden");
-                    entry.info.hidden_by_extension = hidden;
-                    entry.info.hiding_extension =
-                        extension_id_of(data.get("extension")).filter(|_| hidden);
-                    events.push(EngineEvent::HiddenByExtensionChanged {
-                        tab,
-                        hidden,
-                        extension: entry.info.hiding_extension.clone(),
-                    });
+                "hiddenByExtension" | "activationRequested" => {
+                    events.extend(extension_tabs::tab_event(name, &mut entry.info, tab, &data))
                 }
-                "activationRequested" => events.push(EngineEvent::ActivationRequested {
-                    tab,
-                    reason: "extension".into(),
-                    from_other_app: false,
-                }),
                 "downloadNavigation" => events.push(EngineEvent::NavigationBecameDownload {
                     tab,
                     url: text("url"),
@@ -1691,21 +1680,14 @@ impl DesktopShared {
                     }
                     w.native
                 });
-                let hidden = entry.info.hidden_by_extension;
-                let extension = entry.info.hiding_extension.clone();
+                let hidden = extension_tabs::inserted_report(&entry.info, tab);
                 events.push(EngineEvent::TabInserted {
                     window,
                     tab,
                     opener,
                     disposition,
                 });
-                if hidden {
-                    events.push(EngineEvent::HiddenByExtensionChanged {
-                        tab,
-                        hidden,
-                        extension,
-                    });
-                }
+                events.extend(hidden);
                 Settled::Inserted {
                     show: frame.filter(|_| show).map(|frame| DeferredShow {
                         key,
@@ -2411,42 +2393,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             Err(EngineError::Unsupported(what))
         }
     }
-
-    fn host_has(&self, capability: &str) -> bool {
-        if !self.transport.has_host_calls() {
-            return false;
-        }
-        let known = self.shared.state.lock().host_capabilities.clone();
-        let capabilities = match known {
-            Some(known) => known,
-            None => {
-                let Ok(info) = self.sync("host.info", json!({}), 0) else {
-                    return false;
-                };
-                let listed: Vec<String> = info
-                    .get("capabilities")
-                    .and_then(Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.shared.state.lock().host_capabilities = Some(listed.clone());
-                listed
-            }
-        };
-        capabilities.iter().any(|known| known == capability)
-    }
-
-    fn hosts_extension_hides(&self) -> bool {
-        match self.transport.backend() {
-            EngineBackend::Linux => self.transport.has_host_calls() && self.transport.speaks_v2(),
-            EngineBackend::Windows => self.transport.has_host_calls(),
-            _ => false,
-        }
-    }
 }
 
 fn release<T: DesktopTransport>(
@@ -2497,42 +2443,6 @@ fn log_failure(verb: &str) -> impl FnOnce(EngineResult<Value>) + Send + 'static 
     }
 }
 
-fn tab_method(command: &TabCommand) -> Option<(&'static str, Value)> {
-    Some(match command {
-        TabCommand::LoadUrl {
-            url,
-            user_initiated,
-        } => (
-            "loadUrl",
-            json!({ "url": url, "userInitiated": user_initiated }),
-        ),
-        TabCommand::GoBack => ("goBack", json!({})),
-        TabCommand::GoForward => ("goForward", json!({})),
-        TabCommand::GoToOffset { offset } => ("goToOffset", json!({ "offset": offset })),
-        TabCommand::Reload => ("reload", json!({})),
-        TabCommand::ReloadIgnoringCache => ("forceReload", json!({})),
-        TabCommand::Stop => ("stopLoading", json!({})),
-        TabCommand::SetMuted { muted } => ("setMuted", json!({ "muted": muted })),
-        TabCommand::Focus => ("focus", json!({})),
-        TabCommand::Find { text, forward } => ("find", json!({ "text": text, "forward": forward })),
-        TabCommand::StopFinding => ("stopFinding", json!({})),
-        TabCommand::ZoomStep { direction } => ("zoomStep", json!({ "direction": direction })),
-        TabCommand::ExecuteJavaScript { code, frame: None } => {
-            ("executeJavaScript", json!({ "code": code }))
-        }
-        TabCommand::ShowDevTools => ("showDevTools", json!({})),
-        TabCommand::ShowDevToolsPanel { panel } => ("showDevTools", json!({ "panel": panel })),
-        TabCommand::OpenBlockedPopup { popup_id, always } => (
-            "openBlockedPopup",
-            json!({ "id": popup_id, "always": always }),
-        ),
-        TabCommand::ResolveUnresponsive { terminate } => {
-            ("resolveUnresponsive", json!({ "terminate": terminate }))
-        }
-        _ => return None,
-    })
-}
-
 pub fn adopted_disposition(offer: &TabOffer) -> &'static str {
     match (offer.foreground, offer.opener.is_some()) {
         (false, _) => "background_tab",
@@ -2577,36 +2487,6 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn backend(&self) -> EngineBackend {
         self.transport.backend()
-    }
-
-    fn supports_show_hidden_by_extension(&self) -> bool {
-        self.hosts_extension_hides()
-    }
-
-    fn supports_hide_for_extension(&self) -> bool {
-        self.hosts_extension_hides()
-    }
-
-    fn hide_for_extension(&self, tab: EngineTabId, extension: &str) -> EngineResult<ExtensionHide> {
-        let command = TabCommand::HideForExtension {
-            extension: extension.to_owned(),
-        };
-        command.validate()?;
-        if !self.hosts_extension_hides() {
-            return Err(EngineError::Unsupported(
-                "hide a tab again for an extension with this host",
-            ));
-        }
-        self.require_host("hide tabs for an extension")?;
-        let answer = if self.backend() == EngineBackend::Windows {
-            let (args, native) =
-                self.tab_call(tab, "hideForExtension", json!({ "extension": extension }))?;
-            self.sync("tab.call", args, native)?
-        } else {
-            self.tab_op_answer(tab, &command)?
-        };
-        serde_json::from_value(answer.clone())
-            .map_err(|_| EngineError::BadReply(format!("hideForExtension answered {answer}")))
     }
 
     fn events(&self) -> &EventBus {
@@ -3054,50 +2934,6 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.open_extension_view_op(window, url, profile, kind)
     }
 
-    fn supports_lazy_tabs(&self) -> bool {
-        matches!(
-            self.transport.backend(),
-            EngineBackend::Linux | EngineBackend::Windows
-        ) && self.host_has(LAZY_TABS_CAPABILITY)
-    }
-
-    fn open_lazy_tab(&self, window: EngineWindowId, request: LazyTab) -> EngineResult<EngineTabId> {
-        self.on_owner()?;
-        let state = request.state.filter(|state| !state.is_empty());
-        if request.url.trim().is_empty() && state.is_none() {
-            return Err(EngineError::bad_argument(
-                "a tab opened without loading needs a URL or saved history",
-            ));
-        }
-        if !self.supports_lazy_tabs() {
-            return Err(EngineError::Unsupported(
-                "open a tab without loading it with this host",
-            ));
-        }
-        let (tab, key, native, profile) = {
-            let mut state = self.shared.state.lock();
-            let native = state.window(window)?.native;
-            let profile = state.profile(request.profile)?.to_owned();
-            let (tab, key) = state.open(window, request.profile, false);
-            (tab, key, native, profile)
-        };
-        let mut args = json!({
-            "key": key,
-            "url": request.url,
-            "profile": profile,
-            "background": true,
-            "lazy": true,
-        });
-        if let Some(title) = request.title.filter(|title| !title.is_empty()) {
-            args["title"] = json!(title);
-        }
-        if let Some(state) = state {
-            args["state"] = json!(state);
-        }
-        self.create(tab, args, native);
-        Ok(tab)
-    }
-
     fn restore_tab(
         &self,
         window: EngineWindowId,
@@ -3426,24 +3262,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             TabCommand::ResolvePasswordPrompt { .. } | TabCommand::ResolveAutofillPrompt { .. } => {
                 self.answer_tab_prompt(tab, &command, None)
             }
-            TabCommand::NoteAppPageShown { .. } if self.backend() != EngineBackend::Linux => Ok(()),
-            TabCommand::ShowHiddenByExtension if !self.supports_show_hidden_by_extension() => Err(
-                EngineError::Unsupported("show a tab hidden by an extension with this host"),
-            ),
-            TabCommand::ShowHiddenByExtension if self.backend() == EngineBackend::Windows => {
-                let (args, native) = self.tab_call(tab, "showHiddenByExtension", json!({}))?;
-                self.sync("tab.call", args, native).map(|_| ())
-            }
-            TabCommand::HideForExtension { extension } => {
-                self.hide_for_extension(tab, &extension).map(|_| ())
-            }
-            other => match tab_method(&other) {
-                Some((method, args)) => {
-                    let (args, native) = self.tab_call(tab, method, args)?;
-                    self.fire("tab.call", args, native)
-                }
-                None => self.tab_op_command(tab, other),
-            },
+            other => self.other_tab_command(tab, other),
         }
     }
 
@@ -3702,6 +3521,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 mod tests {
     use super::*;
     use crate::abi::{AcEngineEvent, AcEngineReply};
+    use crate::extension_tabs::*;
     use futures::executor::block_on;
     use std::ffi::CString;
     use std::sync::LazyLock;
@@ -4229,8 +4049,8 @@ mod tests {
             ]
         );
         let info = engine.tab_info(tab).unwrap();
-        assert!(info.hidden_by_extension);
-        assert_eq!(info.hiding_extension.as_deref(), Some("stg"));
+        assert!(info.hide.hidden);
+        assert_eq!(info.hide.extension.as_deref(), Some("stg"));
         assert_eq!(
             serde_json::to_value(&info).unwrap()["extension"],
             json!("stg")
@@ -4458,8 +4278,8 @@ mod tests {
             .iter()
             .position(|e| matches!(e, EngineEvent::HiddenByExtensionChanged { .. }));
         assert!(inserted < reported, "{drained:?}");
-        assert!(engine.tab_info(hidden).unwrap().hidden_by_extension);
-        assert!(!engine.tab_info(shown).unwrap().hidden_by_extension);
+        assert!(engine.tab_info(hidden).unwrap().hide.hidden);
+        assert!(!engine.tab_info(shown).unwrap().hide.hidden);
     }
 
     #[test]

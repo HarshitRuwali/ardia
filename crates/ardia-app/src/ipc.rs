@@ -22,6 +22,11 @@ impl ControlError {
 
 pub use crate::control_protocol::CONTROL_OFF;
 
+#[cfg(any(windows, test))]
+mod first_instance;
+#[cfg(any(windows, test))]
+use first_instance::*;
+
 pub const LEFT_BEFORE_ANSWER: &str = "The connection closed before Ardia answered.";
 
 pub const COMMANDS_BESIDE_PRIVATE_WINDOWS: &[&str] = &[
@@ -568,7 +573,7 @@ impl AppCoordinator {
                             "split": state.split_of(tab.id.as_str()).map(|s| s.id.to_string()),
                             "loading": tab.live.loading,
                             "canGoBack": tab.live.can_go_back,
-                            "hidden": tab.live.hidden_by_extension,
+                            "hidden": tab.live.hide.hidden,
                             "live": self.engine_tab(&tab.id).is_some(),
                         })
                     })
@@ -585,33 +590,6 @@ pub mod wire;
 #[cfg(test)]
 pub(crate) static TEARDOWNS: crate::control_scope::PerScope<u32> =
     crate::control_scope::PerScope::new();
-
-#[cfg(any(windows, test))]
-const FIRST_INSTANCE_TRIES: usize = 3;
-
-#[cfg(any(windows, test))]
-pub(crate) fn claim_first_instance<T>(
-    mut create: impl FnMut() -> std::io::Result<T>,
-    mut exists: impl FnMut() -> bool,
-) -> std::io::Result<T> {
-    let mut refused = None;
-    for _ in 0..FIRST_INSTANCE_TRIES {
-        match create() {
-            Ok(made) => return Ok(made),
-            Err(problem) if problem.kind() == std::io::ErrorKind::PermissionDenied => {
-                if exists() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        "another Ardia is serving this control pipe",
-                    ));
-                }
-                refused = Some(problem);
-            }
-            Err(problem) => return Err(problem),
-        }
-    }
-    Err(refused.unwrap_or_else(|| std::io::Error::other("the control pipe couldn't be created")))
-}
 
 pub(crate) fn join_unless_current(thread: std::thread::JoinHandle<()>) -> bool {
     if thread.thread().id() == std::thread::current().id() {

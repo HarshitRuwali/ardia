@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_engine::{
@@ -44,7 +44,7 @@ pub(crate) fn awaiting_rehide(state: &BrowserState) -> Vec<(TabId, String)> {
     state
         .tabs
         .values()
-        .filter(|t| t.live.awaiting_rehide && t.live.hidden_by_extension)
+        .filter(|t| t.live.hide.awaiting_rehide && t.live.hide.hidden)
         .filter_map(|t| t.hiding_extension.clone().map(|id| (t.id.clone(), id)))
         .collect()
 }
@@ -57,7 +57,7 @@ fn in_view(state: &BrowserState, tab: &Tab) -> bool {
 }
 
 pub(crate) fn opens_unloaded(state: &BrowserState, tab: &Tab) -> bool {
-    tab.live.awaiting_rehide && tab.live.hidden_by_extension && !in_view(state, tab)
+    tab.live.hide.awaiting_rehide && tab.live.hide.hidden && !in_view(state, tab)
 }
 
 fn can_open_unloaded(engine: &dyn BrowserEngine) -> bool {
@@ -89,7 +89,129 @@ fn reports_app_pages(engine: &dyn BrowserEngine) -> bool {
     engine.app_owns_windows() && engine.supports_show_hidden_by_extension()
 }
 
+pub(crate) fn hidden_tabs_in_view(state: &BrowserState) -> Vec<TabId> {
+    let on_screen: HashSet<TabId> = state
+        .window_order
+        .iter()
+        .filter_map(|id| state.window(id.as_str()))
+        .flat_map(|window| crate::reconcile::shown_tabs(state, window))
+        .collect();
+    state
+        .tabs
+        .values()
+        .filter(|t| t.live.hide.hidden)
+        .filter(|t| on_screen.contains(&t.id) || state.in_pinned_container(t.id.as_str()))
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct HideBridge {
+    pub(crate) unhides_sent: HashSet<TabId>,
+    pub(crate) app_pages_on_screen: HashMap<TabId, EngineTabId>,
+    pub(crate) rehides_sent: HashMap<TabId, EngineTabId>,
+    pub(crate) rehides_pending: HashSet<TabId>,
+    pub(crate) extension_profiles: crate::tabs_for_extensions::ExtensionProfiles,
+    pub(crate) background_opens: HashSet<TabId>,
+    pub(crate) background_tried: HashSet<TabId>,
+}
+
 impl AppCoordinator {
+    pub(crate) fn show_hidden_tabs(&self, tabs: Vec<TabId>) {
+        let (restored, tabs): (Vec<TabId>, Vec<TabId>) = tabs
+            .into_iter()
+            .partition(|tab| self.is_awaiting_rehide(tab));
+        if let Some(engine) = self.engine() {
+            for tab in &restored {
+                self.show_restored_hidden_tab(tab, engine.as_ref());
+            }
+        }
+        if !ardia_ui::UiHost::shows_hidden_tabs(self) {
+            return;
+        }
+        for tab in tabs {
+            self.with_engine_tab(&tab, "show a hidden tab", |engine, id| {
+                engine.tab_command(id, ardia_engine::TabCommand::ShowHiddenByExtension)
+            });
+        }
+    }
+
+    pub(crate) fn on_hidden_by_extension(
+        &self,
+        tab: EngineTabId,
+        hidden: bool,
+        extension: Option<String>,
+    ) {
+        if let Some(tab) = self.state_tab(tab) {
+            let reported_again = self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .is_some_and(|t| t.live.hide.hidden && t.hiding_extension == extension);
+            if self.bridge.lock().tabs_hide.rehides_pending.remove(&tab) {
+                ardia_telemetry::counts::count(if hidden {
+                    REHIDDEN_ON_RESTORE
+                } else {
+                    REHIDES_REFUSED
+                });
+            } else if hidden && !reported_again {
+                ardia_telemetry::counts::count("tabs_hidden_by_extension");
+            }
+            if hidden {
+                self.bridge.lock().tabs_hide.unhides_sent.remove(&tab);
+            } else if self.bridge.lock().tabs_hide.unhides_sent.remove(&tab) {
+                ardia_telemetry::counts::count("hidden_tabs_shown_by_app");
+            }
+            self.dispatch_quietly(Action::UpdatePage {
+                tab,
+                update: PageUpdate {
+                    hidden_by_extension: Some(hidden),
+                    hiding_extension: extension,
+                    ..PageUpdate::default()
+                },
+            });
+            self.mark_dirty();
+        }
+    }
+
+    pub(crate) fn show_hidden_tabs_in_view(
+        &self,
+        state: &BrowserState,
+        engine: &Arc<dyn BrowserEngine>,
+    ) {
+        if !engine.supports_show_hidden_by_extension() {
+            return;
+        }
+        let wanted: Vec<(TabId, EngineTabId)> = hidden_tabs_in_view(state)
+            .into_iter()
+            .filter(|tab| {
+                state
+                    .tab(tab.as_str())
+                    .is_some_and(|t| !t.live.hide.awaiting_rehide)
+            })
+            .filter_map(|tab| self.engine_tab(&tab).map(|engine_tab| (tab, engine_tab)))
+            .collect();
+        let fresh: Vec<(TabId, EngineTabId)> = {
+            let mut bridge = self.bridge.lock();
+            bridge
+                .tabs_hide
+                .unhides_sent
+                .retain(|tab| wanted.iter().any(|(t, _)| t == tab));
+            wanted
+                .into_iter()
+                .filter(|(tab, _)| bridge.tabs_hide.unhides_sent.insert(tab.clone()))
+                .collect()
+        };
+        for (tab, engine_tab) in fresh {
+            if engine
+                .tab_command(engine_tab, ardia_engine::TabCommand::ShowHiddenByExtension)
+                .is_err()
+            {
+                self.bridge.lock().tabs_hide.unhides_sent.remove(&tab);
+            }
+        }
+    }
+
     pub(crate) fn rehide_restored_tabs(
         &self,
         state: &BrowserState,
@@ -99,18 +221,18 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             bridge
+                .tabs_hide
                 .rehides_sent
                 .retain(|tab, _| waiting.iter().any(|(t, _)| t == tab));
             bridge
+                .tabs_hide
                 .rehides_pending
                 .retain(|tab| waiting.iter().any(|(t, _)| t == tab));
         }
         if waiting.is_empty() {
             return;
         }
-        let in_view: HashSet<TabId> = crate::reconcile::hidden_tabs_in_view(state)
-            .into_iter()
-            .collect();
+        let in_view: HashSet<TabId> = hidden_tabs_in_view(state).into_iter().collect();
         let supported = engine.supports_hide_for_extension();
         for (tab, extension) in waiting {
             if in_view.contains(&tab) {
@@ -125,13 +247,14 @@ impl AppCoordinator {
                 self.open_restored_hidden_tab(state, &tab, engine);
                 continue;
             };
-            if self.bridge.lock().rehides_sent.get(&tab) == Some(&engine_tab) {
+            if self.bridge.lock().tabs_hide.rehides_sent.get(&tab) == Some(&engine_tab) {
                 continue;
             }
             match outcome_of(engine.hide_for_extension(engine_tab, &extension)) {
                 Some(Rehide::Hidden) => {
                     self.bridge
                         .lock()
+                        .tabs_hide
                         .rehides_sent
                         .insert(tab.clone(), engine_tab);
                     ardia_telemetry::counts::count(REHIDDEN_ON_RESTORE);
@@ -146,8 +269,11 @@ impl AppCoordinator {
                 }
                 Some(Rehide::Pending) => {
                     let mut bridge = self.bridge.lock();
-                    bridge.rehides_sent.insert(tab.clone(), engine_tab);
-                    bridge.rehides_pending.insert(tab);
+                    bridge
+                        .tabs_hide
+                        .rehides_sent
+                        .insert(tab.clone(), engine_tab);
+                    bridge.tabs_hide.rehides_pending.insert(tab);
                 }
                 Some(Rehide::Refused) => self.refuse_restored_hidden_tab(&tab, engine.as_ref()),
                 Some(Rehide::StillOpening) | None => {}
@@ -265,8 +391,8 @@ impl AppCoordinator {
     pub(crate) fn show_restored_hidden_tab(&self, tab: &TabId, engine: &dyn BrowserEngine) {
         let sent = {
             let mut bridge = self.bridge.lock();
-            bridge.rehides_pending.remove(tab);
-            bridge.rehides_sent.remove(tab)
+            bridge.tabs_hide.rehides_pending.remove(tab);
+            bridge.tabs_hide.rehides_sent.remove(tab)
         };
         if let Some(engine_tab) = sent.filter(|sent| Some(*sent) == self.engine_tab(tab))
             && engine.supports_show_hidden_by_extension()
@@ -289,7 +415,7 @@ impl AppCoordinator {
         engine: &Arc<dyn BrowserEngine>,
     ) {
         if !reports_app_pages(engine.as_ref()) {
-            self.bridge.lock().app_pages_on_screen.clear();
+            self.bridge.lock().tabs_hide.app_pages_on_screen.clear();
             return;
         }
         let on_screen = tabs_on_screen(state);
@@ -297,14 +423,17 @@ impl AppCoordinator {
             let mut guard = self.bridge.lock();
             let bridge = &mut *guard;
             let mut left = Vec::new();
-            bridge.app_pages_on_screen.retain(|tab, engine_tab| {
-                let same_engine_tab = bridge.tabs.by_left(tab) == Some(&*engine_tab);
-                let shown = on_screen.contains(tab) && same_engine_tab;
-                if !shown {
-                    left.push(*engine_tab);
-                }
-                shown
-            });
+            bridge
+                .tabs_hide
+                .app_pages_on_screen
+                .retain(|tab, engine_tab| {
+                    let same_engine_tab = bridge.tabs.by_left(tab) == Some(&*engine_tab);
+                    let shown = on_screen.contains(tab) && same_engine_tab;
+                    if !shown {
+                        left.push(*engine_tab);
+                    }
+                    shown
+                });
             left
         };
         for engine_tab in left {
@@ -343,11 +472,14 @@ impl AppCoordinator {
                         .tab(tab.as_str())
                         .is_some_and(|listed| app_draws_page(listed));
                     if page_placed {
-                        bridge.app_pages_on_screen.remove(&tab);
+                        bridge.tabs_hide.app_pages_on_screen.remove(&tab);
                     } else if drawn_by_app
-                        && bridge.app_pages_on_screen.get(&tab) != Some(&engine_tab)
+                        && bridge.tabs_hide.app_pages_on_screen.get(&tab) != Some(&engine_tab)
                     {
-                        bridge.app_pages_on_screen.insert(tab.clone(), engine_tab);
+                        bridge
+                            .tabs_hide
+                            .app_pages_on_screen
+                            .insert(tab.clone(), engine_tab);
                         arrived.push((tab, engine_tab));
                     }
                 }
@@ -355,7 +487,11 @@ impl AppCoordinator {
         }
         for (tab, engine_tab) in arrived {
             if !self.report_app_page(engine.as_ref(), engine_tab, true) {
-                self.bridge.lock().app_pages_on_screen.remove(&tab);
+                self.bridge
+                    .lock()
+                    .tabs_hide
+                    .app_pages_on_screen
+                    .remove(&tab);
             }
         }
     }
@@ -382,7 +518,7 @@ impl AppCoordinator {
         self.store()
             .snapshot()
             .tab(tab.as_str())
-            .is_some_and(|t| t.live.awaiting_rehide)
+            .is_some_and(|t| t.live.hide.awaiting_rehide)
     }
 }
 
@@ -509,7 +645,7 @@ mod tests {
         );
         let mut state = reloaded(&state);
         let listed = state.tab(hidden.as_str()).unwrap();
-        assert!(listed.live.hidden_by_extension && listed.live.awaiting_rehide);
+        assert!(listed.live.hide.hidden && listed.live.hide.awaiting_rehide);
         if let Some(listed) = Arc::make_mut(&mut state.tabs).get_mut(&hidden) {
             edit(Arc::make_mut(listed));
         }
@@ -568,7 +704,7 @@ mod tests {
                 pump_settled(&self.app);
                 let parked = self.app.poll_parked();
                 pump_settled(&self.app);
-                let waiting = self.tab().live.awaiting_rehide
+                let waiting = self.tab().live.hide.awaiting_rehide
                     && self.app.engine_tab(&self.hidden).is_none()
                     && self
                         .app
@@ -643,7 +779,7 @@ mod tests {
         fn assert_shown_and_forgotten(&self) {
             let tab = self.tab();
             assert!(tab.listed(), "the tab is shown");
-            assert!(!tab.live.awaiting_rehide);
+            assert!(!tab.live.hide.awaiting_rehide);
             assert_eq!(tab.hiding_extension, None);
             assert!(
                 !self
@@ -704,7 +840,7 @@ mod tests {
             "nothing loaded"
         );
         let tab = r.tab();
-        assert!(tab.live.hidden_by_extension && !tab.live.awaiting_rehide);
+        assert!(tab.live.hide.hidden && !tab.live.hide.awaiting_rehide);
         assert!(!tab.listed());
         assert_eq!(tab.hiding_extension.as_deref(), Some("stg"));
         assert_eq!(r.shows(), 0);
@@ -793,7 +929,7 @@ mod tests {
             "it isn't asked to load"
         );
         assert_eq!(r.rehides(), 1);
-        assert!(r.tab().live.hidden_by_extension && !r.tab().listed());
+        assert!(r.tab().live.hide.hidden && !r.tab().listed());
     }
 
     fn assert_refused(r: &Restored, counts: &Counts) {
@@ -918,7 +1054,7 @@ mod tests {
         let bound = r.bound();
         assert_eq!(r.rehides(), 1);
         let tab = r.tab();
-        assert!(tab.live.hidden_by_extension && tab.live.awaiting_rehide);
+        assert!(tab.live.hide.hidden && tab.live.hide.awaiting_rehide);
         r.app.reconcile();
         assert_eq!(r.rehides(), 1, "a pending hide is not sent again");
         r.engine.emit(EngineEvent::HiddenByExtensionChanged {
@@ -928,7 +1064,7 @@ mod tests {
         });
         r.settle();
         let tab = r.tab();
-        assert!(tab.live.hidden_by_extension && !tab.live.awaiting_rehide);
+        assert!(tab.live.hide.hidden && !tab.live.hide.awaiting_rehide);
         assert_eq!(tab.hiding_extension.as_deref(), Some("stg"));
         assert_eq!(counts.get(REHIDDEN_ON_RESTORE), 1);
         assert_eq!(counts.get(REHIDES_REFUSED), 0);
@@ -986,7 +1122,7 @@ mod tests {
         let _scope = crate::control_scope::ControlScope::isolated();
         let r = restored_with_a_hidden_tab(|_| {});
         let bound = r.bound();
-        assert!(r.engine.tab_info(bound).unwrap().hidden_by_extension);
+        assert!(r.engine.tab_info(bound).unwrap().hide.hidden);
         r.app
             .dispatch_action(Action::ActivateTab {
                 tab: r.hidden.clone(),
@@ -1005,7 +1141,7 @@ mod tests {
         );
         let info = r.engine.tab_info(bound).unwrap();
         assert!(!info.discarded, "the page loads once it is on screen");
-        assert!(!info.hidden_by_extension);
+        assert!(!info.hide.hidden);
         r.assert_shown_and_forgotten();
         assert_eq!(r.lazy_opens().len(), 1);
     }
@@ -1021,7 +1157,7 @@ mod tests {
             r.app.engine_tab(&r.hidden).is_none(),
             "its history is still being read"
         );
-        assert!(r.tab().live.awaiting_rehide && !r.tab().listed());
+        assert!(r.tab().live.hide.awaiting_rehide && !r.tab().listed());
         r
     }
 
@@ -1182,6 +1318,6 @@ mod tests {
             Some(&early)
         );
         assert!(state.tab(early.as_str()).unwrap().listed());
-        assert!(!engine.tab_info(bound).unwrap().hidden_by_extension);
+        assert!(!engine.tab_info(bound).unwrap().hide.hidden);
     }
 }

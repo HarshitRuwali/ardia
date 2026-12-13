@@ -71,7 +71,7 @@ pub fn unanswered_extensions(host: &dyn UiHost, window: &WindowId) -> Vec<String
         let Some(extension) = tab
             .hiding_extension
             .as_deref()
-            .filter(|_| tab.live.hidden_by_extension)
+            .filter(|_| tab.live.hide.hidden)
         else {
             continue;
         };

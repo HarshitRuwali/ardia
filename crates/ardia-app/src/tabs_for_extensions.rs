@@ -24,6 +24,10 @@ pub(crate) struct ExtensionProfiles {
     asked: HashSet<ProfileId>,
 }
 
+fn is_scripts_extension(ext: &Value, data_dir: &Path) -> bool {
+    crate::user_scripts::loaded_from(ext, &crate::user_scripts::extension_path_string(data_dir))
+}
+
 pub(crate) fn has_user_extension(reply: &Value, data_dir: Option<&Path>) -> bool {
     reply
         .get("extensions")
@@ -31,8 +35,7 @@ pub(crate) fn has_user_extension(reply: &Value, data_dir: Option<&Path>) -> bool
         .is_some_and(|rows| {
             rows.iter().any(|row| {
                 row.get("enabled").and_then(Value::as_bool) == Some(true)
-                    && !data_dir
-                        .is_some_and(|dir| crate::user_scripts::is_scripts_extension(row, dir))
+                    && !data_dir.is_some_and(|dir| is_scripts_extension(row, dir))
             })
         })
 }
@@ -68,7 +71,7 @@ fn waits_unopened(tab: &Tab, shown: &HashSet<TabId>) -> bool {
     tab.page.kind == PageKind::Idle
         && tab.live.navigation.is_none()
         && !tab.live.peek
-        && !tab.live.hidden_by_extension
+        && !tab.live.hide.hidden
         && !shown.contains(&tab.id)
 }
 
@@ -107,7 +110,7 @@ impl AppCoordinator {
                 {
                     let bridge = self.bridge.lock();
                     let runtime = bridge.runtime(tab);
-                    if bridge.background_tried.contains(tab)
+                    if bridge.tabs_hide.background_tried.contains(tab)
                         || runtime.engine.pending_restore.is_some()
                         || runtime.closing
                     {
@@ -146,8 +149,8 @@ impl AppCoordinator {
         }
         {
             let mut bridge = self.bridge.lock();
-            bridge.background_tried.insert(tab.clone());
-            bridge.background_opens.insert(tab.clone());
+            bridge.tabs_hide.background_tried.insert(tab.clone());
+            bridge.tabs_hide.background_opens.insert(tab.clone());
         }
         if let Some(key) = listed.page.pending_restore() {
             self.restore_through_engine(tab, key, &listed.profile_id, engine);
@@ -156,7 +159,7 @@ impl AppCoordinator {
         if self.restore_saved_history(listed, engine) {
             return true;
         }
-        self.bridge.lock().background_opens.remove(tab);
+        self.bridge.lock().tabs_hide.background_opens.remove(tab);
         self.open_unloaded_for_extensions(tab, listed, engine, engine_window, profile, None);
         true
     }
@@ -172,7 +175,11 @@ impl AppCoordinator {
         if self.engine_profile(&listed.profile_id) != Some(profile) {
             return false;
         }
-        self.bridge.lock().background_tried.insert(tab.clone());
+        self.bridge
+            .lock()
+            .tabs_hide
+            .background_tried
+            .insert(tab.clone());
         let opened = engine.open_lazy_tab(
             engine_window,
             LazyTab {
@@ -216,12 +223,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn takes_background_open(&self, state: &BrowserState, tab: &TabId) -> bool {
-        self.bridge.lock().background_opens.remove(tab)
+        self.bridge.lock().tabs_hide.background_opens.remove(tab)
             && !crate::tab_lifecycle::shown_everywhere(state).contains(tab)
     }
 
     fn read_extension_profiles(&self) {
-        if self.bridge.lock().extension_profiles.read {
+        if self.bridge.lock().tabs_hide.extension_profiles.read {
             return;
         }
         let saved = self
@@ -231,9 +238,9 @@ impl AppCoordinator {
             .map(read_profiles)
             .unwrap_or_default();
         let mut bridge = self.bridge.lock();
-        if !bridge.extension_profiles.read {
-            bridge.extension_profiles.read = true;
-            bridge.extension_profiles.with_extensions = saved;
+        if !bridge.tabs_hide.extension_profiles.read {
+            bridge.tabs_hide.extension_profiles.read = true;
+            bridge.tabs_hide.extension_profiles.with_extensions = saved;
         }
     }
 
@@ -241,7 +248,7 @@ impl AppCoordinator {
         self.read_extension_profiles();
         let (known, ask) = {
             let mut bridge = self.bridge.lock();
-            let profiles = &mut bridge.extension_profiles;
+            let profiles = &mut bridge.tabs_hide.extension_profiles;
             (
                 profiles.with_extensions.contains(profile.as_str()),
                 profiles.asked.insert(profile.clone()),
@@ -261,7 +268,7 @@ impl AppCoordinator {
         let has = has_user_extension(reply, self.config.data_dir.as_deref());
         let changed = {
             let mut bridge = self.bridge.lock();
-            let profiles = &mut bridge.extension_profiles;
+            let profiles = &mut bridge.tabs_hide.extension_profiles;
             profiles.asked.insert(profile.clone());
             let changed = if has {
                 profiles.with_extensions.insert(profile.as_str().to_owned())
@@ -756,7 +763,7 @@ mod tests {
         );
         assert!(l.lazy_opens().is_empty());
         assert_eq!(
-            l.app.bridge.lock().background_tried.len(),
+            l.app.bridge.lock().tabs_hide.background_tried.len(),
             l.saved.extra.len() + 2 + blank_rows(&l.saved),
             "every restorable background tab was tried, past the first batch"
         );

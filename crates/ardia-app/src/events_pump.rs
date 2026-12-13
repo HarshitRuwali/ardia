@@ -17,11 +17,14 @@ use ardia_theme::RgbaColor;
 use parking_lot::Mutex;
 
 use crate::coordinator::{AppCoordinator, Owner, ShellEffect};
-use crate::extension_hides::{EXTENSION_ACTIVATION, REHIDDEN_ON_RESTORE, REHIDES_REFUSED};
+use crate::extension_hides::EXTENSION_ACTIVATION;
 use crate::favicons;
 use crate::maps::ProfileOwner;
 use crate::tab_offers::is_chromium_new_tab_page;
 use ardia_ui::UiHost;
+
+mod page_merge;
+use page_merge::merge_update;
 
 pub const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
 const VISIT_TITLE_COALESCE: Duration = Duration::from_secs(5);
@@ -259,58 +262,6 @@ pub fn state_download(profile: Option<String>, item: &DownloadItem) -> Download 
         file: None,
         extra: Default::default(),
     }
-}
-
-fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
-    let PageUpdate {
-        url,
-        title,
-        favicon,
-        loading,
-        progress,
-        can_go_back,
-        can_go_forward,
-        audible,
-        discarded,
-        theme_color,
-        icon_theme,
-        security,
-        unread_count,
-        blocked_requests,
-        engine_tab_id,
-        fullscreen,
-        requested,
-        hidden_by_extension,
-        hiding_extension,
-    } = from;
-    macro_rules! take {
-        ($($field:ident),+) => {$(
-            if $field.is_some() {
-                into.$field = $field;
-            }
-        )+};
-    }
-    take!(
-        url,
-        title,
-        favicon,
-        loading,
-        progress,
-        can_go_back,
-        can_go_forward,
-        audible,
-        discarded,
-        theme_color,
-        icon_theme,
-        security,
-        unread_count,
-        blocked_requests,
-        engine_tab_id,
-        fullscreen,
-        requested,
-        hidden_by_extension,
-        hiding_extension
-    );
 }
 
 #[derive(Default)]
@@ -1464,36 +1415,7 @@ impl AppCoordinator {
                 tab,
                 hidden,
                 extension,
-            } => {
-                if let Some(tab) = self.state_tab(tab) {
-                    let reported_again = self.store.snapshot().tab(tab.as_str()).is_some_and(|t| {
-                        t.live.hidden_by_extension && t.hiding_extension == extension
-                    });
-                    if self.bridge.lock().rehides_pending.remove(&tab) {
-                        ardia_telemetry::counts::count(if hidden {
-                            REHIDDEN_ON_RESTORE
-                        } else {
-                            REHIDES_REFUSED
-                        });
-                    } else if hidden && !reported_again {
-                        ardia_telemetry::counts::count("tabs_hidden_by_extension");
-                    }
-                    if hidden {
-                        self.bridge.lock().unhides_sent.remove(&tab);
-                    } else if self.bridge.lock().unhides_sent.remove(&tab) {
-                        ardia_telemetry::counts::count("hidden_tabs_shown_by_app");
-                    }
-                    self.dispatch_quietly(Action::UpdatePage {
-                        tab,
-                        update: PageUpdate {
-                            hidden_by_extension: Some(hidden),
-                            hiding_extension: extension,
-                            ..PageUpdate::default()
-                        },
-                    });
-                    self.mark_dirty();
-                }
-            }
+            } => self.on_hidden_by_extension(tab, hidden, extension),
             EngineEvent::AppUrlRequested {
                 tab: engine_tab,
                 url,
@@ -2217,7 +2139,7 @@ impl AppCoordinator {
             self.flush_hard_reload(&known, tab, false);
             if state
                 .tab(known.as_str())
-                .is_some_and(|t| t.live.awaiting_rehide)
+                .is_some_and(|t| t.live.hide.awaiting_rehide)
             {
                 self.mark_dirty();
             }
@@ -3605,23 +3527,22 @@ impl AppCoordinator {
             if info.discarded {
                 self.mark_slept(&tab);
             }
-            self.bridge.lock().unhides_sent.remove(&tab);
+            self.bridge.lock().tabs_hide.unhides_sent.remove(&tab);
             if self
                 .store
                 .snapshot()
                 .tab(tab.as_str())
                 .is_some_and(|listed| {
-                    !listed.live.awaiting_rehide
-                        && (listed.live.hidden_by_extension != info.hidden_by_extension
-                            || (info.hidden_by_extension
-                                && listed.hiding_extension != info.hiding_extension))
+                    !listed.live.hide.awaiting_rehide
+                        && (listed.live.hide.hidden != info.hide.hidden
+                            || (info.hide.hidden && listed.hiding_extension != info.hide.extension))
                 })
             {
                 self.dispatch_quietly(Action::UpdatePage {
                     tab: tab.clone(),
                     update: PageUpdate {
-                        hidden_by_extension: Some(info.hidden_by_extension),
-                        hiding_extension: info.hiding_extension.clone(),
+                        hidden_by_extension: Some(info.hide.hidden),
+                        hiding_extension: info.hide.extension.clone(),
                         ..PageUpdate::default()
                     },
                 });

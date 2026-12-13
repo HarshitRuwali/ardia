@@ -452,13 +452,7 @@ pub struct Bridge {
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
-    pub(crate) unhides_sent: HashSet<TabId>,
-    pub(crate) app_pages_on_screen: HashMap<TabId, EngineTabId>,
-    pub(crate) rehides_sent: HashMap<TabId, EngineTabId>,
-    pub(crate) rehides_pending: HashSet<TabId>,
-    pub(crate) extension_profiles: crate::tabs_for_extensions::ExtensionProfiles,
-    pub(crate) background_opens: HashSet<TabId>,
-    pub(crate) background_tried: HashSet<TabId>,
+    pub(crate) tabs_hide: crate::extension_hides::HideBridge,
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
     pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
     pub(crate) mounted_viewports: HashMap<WindowId, Vec<TabId>>,
@@ -3252,7 +3246,7 @@ impl AppCoordinator {
         self.bridge.lock().runtime(tab).engine.devtools_open
     }
 
-    fn with_engine_tab(
+    pub(crate) fn with_engine_tab(
         &self,
         tab: &TabId,
         what: &str,
@@ -4644,25 +4638,6 @@ impl AppCoordinator {
             crate::counted::token(),
         );
         self.dispatch(Action::SleepTabs { tabs });
-    }
-
-    fn show_hidden_tabs(&self, tabs: Vec<TabId>) {
-        let (restored, tabs): (Vec<TabId>, Vec<TabId>) = tabs
-            .into_iter()
-            .partition(|tab| self.is_awaiting_rehide(tab));
-        if let Some(engine) = self.engine() {
-            for tab in &restored {
-                self.show_restored_hidden_tab(tab, engine.as_ref());
-            }
-        }
-        if !self.shows_hidden_tabs() {
-            return;
-        }
-        for tab in tabs {
-            self.with_engine_tab(&tab, "show a hidden tab", |engine, id| {
-                engine.tab_command(id, ardia_engine::TabCommand::ShowHiddenByExtension)
-            });
-        }
     }
 
     fn go_back(&self, tab: TabId) {

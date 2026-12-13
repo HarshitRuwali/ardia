@@ -719,13 +719,7 @@ impl Tx<'_> {
             });
         let window_id = tab.window_id.clone();
         let hides = update.hidden_by_extension == Some(true);
-        let hiding_extension = match update.hidden_by_extension {
-            Some(true) => Some(crate::tabs::extension_id(
-                update.hiding_extension.as_deref(),
-            )),
-            Some(false) => Some(None),
-            None => None,
-        };
+        let hiding_extension = Self::hiding_extension_of(&update);
         let hiding_changes = hiding_extension
             .as_ref()
             .is_some_and(|next| *next != tab.hiding_extension);
@@ -788,8 +782,8 @@ impl Tx<'_> {
                 live.discarded = v;
             }
             if let Some(v) = update.hidden_by_extension {
-                live.hidden_by_extension = v;
-                live.awaiting_rehide = false;
+                live.hide.hidden = v;
+                live.hide.awaiting_rehide = false;
             }
             if let Some(v) = hiding_extension {
                 t.hiding_extension = v;
@@ -816,19 +810,8 @@ impl Tx<'_> {
                 live.fullscreen = v;
             }
         })?;
-        if hides
-            && self
-                .s
-                .windows
-                .get(&window_id)
-                .is_some_and(|w| w.chrome.selection.contains(id))
-        {
-            self.edit_window(&window_id, Topics::CHROME, |w| {
-                w.chrome.selection.retain(|t| t != id);
-                if w.chrome.selection_anchor.as_ref() == Some(id) {
-                    w.chrome.selection_anchor = None;
-                }
-            })?;
+        if hides {
+            self.deselect_hidden(&window_id, id)?;
         }
         if filled_blank_little {
             self.edit_window(&window_id, Topics::CHROME, |w| {

@@ -353,13 +353,13 @@ fn a_saved_hidden_tab_comes_back_hidden_and_waiting_for_its_extension() {
     hide_for(&mut world, &tabs[0], "stg");
     let back = reloaded(&world.state, T0);
     let hidden = &back.tabs[&tabs[0]];
-    assert!(hidden.live.hidden_by_extension);
-    assert!(hidden.live.awaiting_rehide);
+    assert!(hidden.live.hide.hidden);
+    assert!(hidden.live.hide.awaiting_rehide);
     assert!(!hidden.listed());
     assert_eq!(hidden.hiding_extension.as_deref(), Some("stg"));
     assert_eq!(back.hidden_tabs_in(window.as_str()), vec![tabs[0].clone()]);
     let shown = &back.tabs[&tabs[1]];
-    assert!(shown.listed() && !shown.live.awaiting_rehide);
+    assert!(shown.listed() && !shown.live.hide.awaiting_rehide);
     assert_eq!(
         saved_row(&back, &tabs[0])["hidingExtension"],
         serde_json::json!("stg"),
@@ -399,7 +399,7 @@ fn an_older_session_without_the_field_loads_every_tab_shown() {
         row.remove("hidingExtension");
     });
     assert!(tabs.iter().all(|t| back.tabs[t].listed()));
-    assert!(tabs.iter().all(|t| !back.tabs[t].live.awaiting_rehide));
+    assert!(tabs.iter().all(|t| !back.tabs[t].live.hide.awaiting_rehide));
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn a_hidden_active_tab_is_never_restored_on_screen_the_nearest_visible_tab_is() 
     let back = reloaded(&world.state, T0);
     let active = back.active_tab(window.as_str()).map(|t| t.id.clone());
     assert_eq!(active, Some(tabs[1].clone()), "the nearest visible tab");
-    assert!(back.tabs[&tabs[2]].live.hidden_by_extension);
+    assert!(back.tabs[&tabs[2]].live.hide.hidden);
     world.act(Action::UpdatePage {
         tab: tabs[1].clone(),
         update: PageUpdate {
@@ -473,7 +473,7 @@ fn a_window_whose_tabs_were_all_hidden_comes_back_with_a_new_tab() {
     let active = back.active_tab(window.as_str()).expect("an active tab");
     assert!(active.listed());
     assert!(active.url.is_empty(), "a new tab opens");
-    assert!(tabs.iter().all(|t| back.tabs[t].live.hidden_by_extension));
+    assert!(tabs.iter().all(|t| back.tabs[t].live.hide.hidden));
 }
 
 #[test]
@@ -512,5 +512,5 @@ fn pinned_tabs_and_panes_beside_the_shown_tab_come_back_shown() {
         assert!(t.listed(), "{shown} is shown");
         assert_eq!(t.hiding_extension, None);
     }
-    assert!(back.tabs[&tabs[3]].live.hidden_by_extension);
+    assert!(back.tabs[&tabs[3]].live.hide.hidden);
 }

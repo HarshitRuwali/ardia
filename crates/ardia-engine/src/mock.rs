@@ -5,8 +5,9 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 mod capture_fixtures;
+mod extension_tabs;
+mod extension_views;
 
-use crate::BrowserEngine;
 use crate::commands::*;
 use crate::error::{EngineError, EngineResult};
 use crate::events::{EngineEvent, EventBus, PromptKey};
@@ -16,6 +17,7 @@ use crate::policy::{
 use crate::reply::{Reply, Responder};
 use crate::services::{SecretValue, ServiceArgs, ServiceName, parse_service_reply, wipe_value};
 use crate::types::*;
+use crate::{BrowserEngine, ExtensionTabs, LazyTab};
 
 pub type ServiceHandler = Arc<dyn Fn(&str, &Value) -> EngineResult<Value> + Send + Sync>;
 pub type Evaluator = Arc<dyn Fn(EngineTabId, &str) -> EngineResult<Option<Value>> + Send + Sync>;
@@ -142,12 +144,7 @@ struct MockState {
     gone_frames: HashSet<String>,
     refuses_terminate_answers: bool,
     refuses_prompt_answers: bool,
-    refuses_show_hidden: bool,
-    lacks_show_hidden: bool,
-    lacks_hide_for_extension: bool,
-    lazy_tabs: bool,
-    fails_lazy_tabs: bool,
-    hide_for_extension_answer: Option<ExtensionHide>,
+    extension_tabs: extension_tabs::MockExtensionTabs,
     refuses_download_answers: bool,
     icons: HashMap<String, Vec<u8>>,
     icon_fetches: Vec<(EngineProfileId, String)>,
@@ -650,40 +647,6 @@ impl MockBrowserEngine {
             .collect()
     }
 
-    pub fn set_extension_popup(&self, extension_id: &str, url: Option<&str>) {
-        let mut state = self.state.lock();
-        match url {
-            Some(url) => state
-                .extension_popups
-                .insert(extension_id.to_owned(), url.to_owned()),
-            None => state.extension_popups.remove(extension_id),
-        };
-    }
-
-    pub fn set_extension_views_unsupported(&self, unsupported: bool) {
-        self.state.lock().no_extension_views = unsupported;
-    }
-
-    pub fn set_side_panel_on_action_click(&self, extension_id: &str, opens: bool) {
-        let mut state = self.state.lock();
-        if opens {
-            state
-                .side_panels_on_action_click
-                .insert(extension_id.to_owned());
-        } else {
-            state.side_panels_on_action_click.remove(extension_id);
-        }
-    }
-
-    pub fn set_tab_has_side_panels(&self, tab: EngineTabId, has: bool) {
-        let mut state = self.state.lock();
-        if has {
-            state.tabs_without_side_panels.remove(&tab);
-        } else {
-            state.tabs_without_side_panels.insert(tab);
-        }
-    }
-
     pub fn set_asks_before_leaving(&self, tab: EngineTabId, asks: bool) -> EngineResult<()> {
         self.state.lock().tab(tab)?.info.asks_before_leaving = asks;
         Ok(())
@@ -886,30 +849,6 @@ impl MockBrowserEngine {
         self.state.lock().refuses_prompt_answers = refuse;
     }
 
-    pub fn refuse_show_hidden(&self, refuse: bool) {
-        self.state.lock().refuses_show_hidden = refuse;
-    }
-
-    pub fn lack_show_hidden(&self, lacks: bool) {
-        self.state.lock().lacks_show_hidden = lacks;
-    }
-
-    pub fn lack_hide_for_extension(&self, lacks: bool) {
-        self.state.lock().lacks_hide_for_extension = lacks;
-    }
-
-    pub fn offer_lazy_tabs(&self, offers: bool) {
-        self.state.lock().lazy_tabs = offers;
-    }
-
-    pub fn fail_lazy_tabs(&self, fails: bool) {
-        self.state.lock().fails_lazy_tabs = fails;
-    }
-
-    pub fn answer_hide_for_extension(&self, answer: Option<ExtensionHide>) {
-        self.state.lock().hide_for_extension_answer = answer;
-    }
-
     pub fn refuse_download_answers(&self, refuse: bool) {
         self.state.lock().refuses_download_answers = refuse;
     }
@@ -1106,34 +1045,6 @@ impl MockBrowserEngine {
         Ok(())
     }
 
-    pub fn simulate_hidden_by_extension(&self, tab: EngineTabId, hidden: bool) -> EngineResult<()> {
-        self.simulate_hidden_by(tab, hidden, None)
-    }
-
-    pub fn simulate_hidden_by(
-        &self,
-        tab: EngineTabId,
-        hidden: bool,
-        extension: Option<&str>,
-    ) -> EngineResult<()> {
-        let extension = extension.filter(|_| hidden).map(str::to_owned);
-        let changed = {
-            let mut state = self.state.lock();
-            let entry = state.tab(tab)?;
-            let was_hidden = std::mem::replace(&mut entry.info.hidden_by_extension, hidden);
-            let was_by = std::mem::replace(&mut entry.info.hiding_extension, extension.clone());
-            was_hidden != hidden || was_by != extension
-        };
-        if changed {
-            self.bus.publish(EngineEvent::HiddenByExtensionChanged {
-                tab,
-                hidden,
-                extension,
-            });
-        }
-        Ok(())
-    }
-
     pub fn simulate_capture(&self, tab: EngineTabId, capturing: bool) -> EngineResult<()> {
         self.state.lock().tab(tab)?.capture = capturing;
         self.bus.publish(EngineEvent::MediaAccessChanged {
@@ -1246,91 +1157,6 @@ impl MockBrowserEngine {
 impl BrowserEngine for MockBrowserEngine {
     fn backend(&self) -> EngineBackend {
         *self.reported_backend.read()
-    }
-
-    fn supports_show_hidden_by_extension(&self) -> bool {
-        !self.state.lock().lacks_show_hidden
-    }
-
-    fn supports_hide_for_extension(&self) -> bool {
-        !self.state.lock().lacks_hide_for_extension
-    }
-
-    fn supports_lazy_tabs(&self) -> bool {
-        self.state.lock().lazy_tabs
-    }
-
-    fn open_lazy_tab(&self, window: EngineWindowId, request: LazyTab) -> EngineResult<EngineTabId> {
-        let mut events = Vec::new();
-        let tab = {
-            let mut state = self.state.lock();
-            state.require_started()?;
-            if !state.lazy_tabs {
-                return Err(EngineError::Unsupported(
-                    "open a tab without loading it with this host",
-                ));
-            }
-            if state.fails_lazy_tabs {
-                return Err(EngineError::failed("the host couldn't open the tab"));
-            }
-            if request.url.trim().is_empty() && request.state.as_deref().is_none_or(str::is_empty) {
-                return Err(EngineError::bad_argument(
-                    "a tab opened without loading needs a URL or saved history",
-                ));
-            }
-            state.window(window)?;
-            state.profile(request.profile)?;
-            let tab = state.add_tab(window, &request.url, request.profile, false, &mut events);
-            if let Some(entry) = state.tabs.get_mut(&tab) {
-                entry.info.url = request.url.clone();
-                entry.info.title = request.title.clone().unwrap_or_default();
-                entry.info.discarded = true;
-            }
-            state.calls.push(MockCall::OpenLazyTab(tab, request));
-            tab
-        };
-        self.publish_all(events);
-        Ok(tab)
-    }
-
-    fn hide_for_extension(&self, tab: EngineTabId, extension: &str) -> EngineResult<ExtensionHide> {
-        let command = TabCommand::HideForExtension {
-            extension: extension.to_owned(),
-        };
-        command.validate()?;
-        let mut events = Vec::new();
-        let answer = {
-            let mut state = self.state.lock();
-            state.tab(tab)?;
-            if state.lacks_hide_for_extension {
-                return Err(EngineError::Unsupported(
-                    "hide a tab again for an extension with this host",
-                ));
-            }
-            let answer = match state.hide_for_extension_answer {
-                Some(answer) => answer,
-                None => {
-                    let entry = state.tab(tab)?;
-                    let was_hidden = std::mem::replace(&mut entry.info.hidden_by_extension, true);
-                    let was_by = entry.info.hiding_extension.replace(extension.to_owned());
-                    if !was_hidden || was_by.as_deref() != Some(extension) {
-                        events.push(EngineEvent::HiddenByExtensionChanged {
-                            tab,
-                            hidden: true,
-                            extension: Some(extension.to_owned()),
-                        });
-                    }
-                    ExtensionHide {
-                        hidden: true,
-                        pending: false,
-                    }
-                }
-            };
-            state.calls.push(MockCall::Tab(tab, command));
-            answer
-        };
-        self.publish_all(events);
-        Ok(answer)
     }
 
     fn events(&self) -> &EventBus {
@@ -2329,26 +2155,8 @@ impl BrowserEngine for MockBrowserEngine {
                     }
                 }
                 TabCommand::NoteShown { shown } => state.tab(tab)?.shown = *shown,
-                TabCommand::ShowHiddenByExtension if state.lacks_show_hidden => {
-                    return Err(EngineError::Unsupported(
-                        "show a tab hidden by an extension with this host",
-                    ));
-                }
-                TabCommand::ShowHiddenByExtension if state.refuses_show_hidden => {
-                    return Err(EngineError::failed(
-                        "the engine refused to show the hidden tab",
-                    ));
-                }
                 TabCommand::ShowHiddenByExtension => {
-                    let entry = state.tab(tab)?;
-                    entry.info.hiding_extension = None;
-                    if std::mem::replace(&mut entry.info.hidden_by_extension, false) {
-                        events.push(EngineEvent::HiddenByExtensionChanged {
-                            tab,
-                            hidden: false,
-                            extension: None,
-                        })
-                    }
+                    extension_tabs::show_hidden(&mut state, tab, &mut events)?
                 }
                 TabCommand::SetTemporary { temporary } => {
                     state.tab(tab)?.info.temporary = *temporary
@@ -2822,6 +2630,7 @@ impl BrowserEngine for MockBrowserEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extension_tabs::ExtensionHide;
     use futures::executor::block_on;
 
     fn engine_with_window() -> (MockBrowserEngine, EngineWindowId, EngineProfileId) {
@@ -2959,7 +2768,7 @@ mod tests {
         let (engine, window, _) = engine_with_window();
         let tab = background_tab(&engine, window);
         engine.simulate_hidden_by_extension(tab, true).unwrap();
-        assert!(engine.tab_info(tab).unwrap().hidden_by_extension);
+        assert!(engine.tab_info(tab).unwrap().hide.hidden);
         let events = engine.subscribe();
         engine
             .tab_command(tab, TabCommand::ShowHiddenByExtension)
@@ -2973,7 +2782,7 @@ mod tests {
                     extension: None
                 })
         );
-        assert!(!engine.tab_info(tab).unwrap().hidden_by_extension);
+        assert!(!engine.tab_info(tab).unwrap().hide.hidden);
         assert!(
             engine
                 .calls()
@@ -3012,7 +2821,7 @@ mod tests {
             Err(EngineError::Unsupported(_))
         ));
         assert!(events.drain().is_empty());
-        assert!(engine.tab_info(tab).unwrap().hidden_by_extension);
+        assert!(engine.tab_info(tab).unwrap().hide.hidden);
     }
 
     #[test]
@@ -3037,8 +2846,8 @@ mod tests {
             }]
         );
         let info = engine.tab_info(tab).unwrap();
-        assert!(info.hidden_by_extension);
-        assert_eq!(info.hiding_extension.as_deref(), Some("stg"));
+        assert!(info.hide.hidden);
+        assert_eq!(info.hide.extension.as_deref(), Some("stg"));
         let hide = TabCommand::HideForExtension {
             extension: "stg".into(),
         };
@@ -3051,7 +2860,7 @@ mod tests {
         engine
             .tab_command(tab, TabCommand::ShowHiddenByExtension)
             .unwrap();
-        assert_eq!(engine.tab_info(tab).unwrap().hiding_extension, None);
+        assert_eq!(engine.tab_info(tab).unwrap().hide.extension, None);
     }
 
     #[test]
@@ -3069,7 +2878,7 @@ mod tests {
             let events = engine.subscribe();
             assert_eq!(engine.hide_for_extension(tab, "stg"), Ok(answer));
             assert!(events.drain().is_empty());
-            assert!(!engine.tab_info(tab).unwrap().hidden_by_extension);
+            assert!(!engine.tab_info(tab).unwrap().hide.hidden);
         }
     }
 
@@ -3092,7 +2901,7 @@ mod tests {
             ),
             Err(EngineError::Unsupported(_))
         ));
-        assert!(!engine.tab_info(tab).unwrap().hidden_by_extension);
+        assert!(!engine.tab_info(tab).unwrap().hide.hidden);
         assert!(
             !engine
                 .calls()

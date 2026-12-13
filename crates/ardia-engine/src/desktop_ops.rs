@@ -28,7 +28,7 @@ fn field<R: DeserializeOwned>(op: &str, value: &Value, name: &str) -> EngineResu
     typed(op, value.get(name).cloned().unwrap_or(Value::Null))
 }
 
-fn payload_of(command: &impl Serialize) -> EngineResult<Value> {
+pub(super) fn payload_of(command: &impl Serialize) -> EngineResult<Value> {
     serde_json::to_value(command).map_err(|e| EngineError::bad_argument(e.to_string()))
 }
 
@@ -128,7 +128,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
     }
 
-    fn now(&self, verb: &str, target: Target) -> EngineResult<Value> {
+    pub(super) fn now(&self, verb: &str, target: Target) -> EngineResult<Value> {
         self.require_ops()?;
         let (payload, window) = target?;
         self.sync(verb, payload, window)
@@ -204,7 +204,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         Ok((state.wire(payload, COMMAND_IDS)?, native))
     }
 
-    fn tab_target(&self, tab: EngineTabId, payload: Value) -> Target {
+    pub(super) fn tab_target(&self, tab: EngineTabId, payload: Value) -> Target {
         let state = self.shared.state.lock();
         let entry = state.live_tab(tab)?;
         let native = entry
@@ -665,14 +665,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .map(|_| ())
     }
 
-    pub(super) fn tab_op_answer(
-        &self,
-        tab: EngineTabId,
-        command: &TabCommand,
-    ) -> EngineResult<Value> {
-        self.now("tab.op", self.tab_target(tab, payload_of(command)?))
-    }
-
     pub(super) fn tab_action_op(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool> {
         let answer = self.now("tab.op", self.tab_target(tab, payload_of(&action)?))?;
         answer
@@ -928,6 +920,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extension_tabs::{ExtensionHide, ExtensionTabs};
 
     #[derive(Default)]
     struct Host {

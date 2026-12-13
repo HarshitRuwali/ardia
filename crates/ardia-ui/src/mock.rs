@@ -413,7 +413,6 @@ struct Recorded {
     arc_themes: Vec<crate::host::ArcThemeChoice>,
     open_when_done: Vec<String>,
     webkit: bool,
-    hidden_tabs_unshowable: bool,
     no_calendar_source: bool,
     no_global_shortcut: bool,
     engine_switching: bool,
@@ -444,6 +443,7 @@ pub struct MockUiHost {
     display: Mutex<HashMap<TabId, crate::media::share::DisplayRequest>>,
     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
     unlock_refused: Mutex<bool>,
+    hidden_tabs_unshowable: Mutex<bool>,
 }
 
 thread_local! {
@@ -712,6 +712,7 @@ impl MockUiHost {
             display: Mutex::new(HashMap::new()),
             shares: Mutex::new(HashMap::new()),
             unlock_refused: Mutex::new(false),
+            hidden_tabs_unshowable: Mutex::new(false),
         })
     }
 
@@ -853,7 +854,7 @@ impl MockUiHost {
     }
 
     pub fn set_shows_hidden_tabs(&self, shows: bool) {
-        self.recorded.lock().hidden_tabs_unshowable = !shows;
+        *self.hidden_tabs_unshowable.lock() = !shows;
     }
 
     pub fn set_calendar_source(&self, offered: bool) {
@@ -1985,7 +1986,7 @@ impl UiHost for MockUiHost {
     }
 
     fn shows_hidden_tabs(&self) -> bool {
-        !self.recorded.lock().hidden_tabs_unshowable
+        !*self.hidden_tabs_unshowable.lock()
     }
 
     fn replace_note(&self, tab: &TabId) -> Option<crate::host::ReplaceNote> {

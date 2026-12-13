@@ -6,6 +6,7 @@ pub mod desktop;
 pub mod engine_api;
 pub mod error;
 pub mod events;
+pub mod extension_tabs;
 pub mod launch;
 pub mod loader;
 pub mod mock;
@@ -38,6 +39,9 @@ pub use events::{
     DEFAULT_EVENT_CAPACITY, EngineEvent, EventBus, EventStamp, EventSubscription,
     OPEN_PROMPT_LIMIT, PromptKey, UrlSender,
 };
+pub use extension_tabs::{
+    ExtensionHide, ExtensionTabs, LAZY_TABS_CAPABILITY, LazyTab, TabHideInfo, extension_id_of,
+};
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
 pub use policy::{
@@ -56,7 +60,7 @@ pub const fn engine_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-pub trait BrowserEngine {
+pub trait BrowserEngine: ExtensionTabs {
     fn backend(&self) -> EngineBackend;
     fn events(&self) -> &EventBus;
     fn set_policy(&self, policy: Arc<dyn HostPolicy>);
@@ -666,38 +670,6 @@ pub trait BrowserEngine {
 
     fn note_shown(&self, tab: EngineTabId, shown: bool) -> EngineResult<()> {
         self.tab_command(tab, TabCommand::NoteShown { shown })
-    }
-
-    fn supports_show_hidden_by_extension(&self) -> bool {
-        false
-    }
-
-    fn supports_hide_for_extension(&self) -> bool {
-        false
-    }
-
-    fn supports_lazy_tabs(&self) -> bool {
-        false
-    }
-
-    fn open_lazy_tab(
-        &self,
-        _window: EngineWindowId,
-        _request: LazyTab,
-    ) -> EngineResult<EngineTabId> {
-        Err(EngineError::Unsupported(
-            "open a tab without loading it with this host",
-        ))
-    }
-
-    fn hide_for_extension(
-        &self,
-        _tab: EngineTabId,
-        _extension: &str,
-    ) -> EngineResult<ExtensionHide> {
-        Err(EngineError::Unsupported(
-            "hide a tab again for an extension with this host",
-        ))
     }
 }
 

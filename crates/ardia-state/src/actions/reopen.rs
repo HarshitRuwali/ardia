@@ -122,11 +122,10 @@ impl Tx<'_> {
         if refill
             && self.s.windows.get(window).is_some_and(|w| {
                 !w.tab_ids.iter().any(|t| {
-                    self.s.tabs.get(t).is_some_and(|t| {
-                        t.profile_id == w.profile_id
-                            && !t.page.is_asleep()
-                            && !t.live.hidden_by_extension
-                    })
+                    self.s
+                        .tabs
+                        .get(t)
+                        .is_some_and(|t| Self::refills_over(t, &w.profile_id))
                 })
             })
         {

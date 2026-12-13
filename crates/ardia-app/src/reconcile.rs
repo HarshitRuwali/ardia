@@ -339,22 +339,6 @@ pub fn shown_tabs(state: &BrowserState, window: &BrowserWindow) -> Vec<TabId> {
     shown
 }
 
-pub fn hidden_tabs_in_view(state: &BrowserState) -> Vec<TabId> {
-    let on_screen: HashSet<TabId> = state
-        .window_order
-        .iter()
-        .filter_map(|id| state.window(id.as_str()))
-        .flat_map(|window| shown_tabs(state, window))
-        .collect();
-    state
-        .tabs
-        .values()
-        .filter(|t| t.live.hidden_by_extension)
-        .filter(|t| on_screen.contains(&t.id) || state.in_pinned_container(t.id.as_str()))
-        .map(|t| t.id.clone())
-        .collect()
-}
-
 pub fn hidden_pages(state: &BrowserState, window: &BrowserWindow, shown: &[TabId]) -> Vec<TabId> {
     window
         .tab_ids
@@ -1710,39 +1694,6 @@ impl AppCoordinator {
         }
     }
 
-    fn show_hidden_tabs_in_view(&self, state: &BrowserState, engine: &Arc<dyn BrowserEngine>) {
-        if !engine.supports_show_hidden_by_extension() {
-            return;
-        }
-        let wanted: Vec<(TabId, EngineTabId)> = hidden_tabs_in_view(state)
-            .into_iter()
-            .filter(|tab| {
-                state
-                    .tab(tab.as_str())
-                    .is_some_and(|t| !t.live.awaiting_rehide)
-            })
-            .filter_map(|tab| self.engine_tab(&tab).map(|engine_tab| (tab, engine_tab)))
-            .collect();
-        let fresh: Vec<(TabId, EngineTabId)> = {
-            let mut bridge = self.bridge.lock();
-            bridge
-                .unhides_sent
-                .retain(|tab| wanted.iter().any(|(t, _)| t == tab));
-            wanted
-                .into_iter()
-                .filter(|(tab, _)| bridge.unhides_sent.insert(tab.clone()))
-                .collect()
-        };
-        for (tab, engine_tab) in fresh {
-            if engine
-                .tab_command(engine_tab, ardia_engine::TabCommand::ShowHiddenByExtension)
-                .is_err()
-            {
-                self.bridge.lock().unhides_sent.remove(&tab);
-            }
-        }
-    }
-
     pub(crate) fn forget_engine_profile(&self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
         self.close_blocker_for_profile(engine_profile);
         let state = self.store().snapshot();
@@ -2485,7 +2436,7 @@ impl AppCoordinator {
             return false;
         }
         let opens_for_extensions = crate::extension_hides::opens_unloaded(&state, listed)
-            || self.bridge.lock().background_opens.contains(tab);
+            || self.bridge.lock().tabs_hide.background_opens.contains(tab);
         let hidden = state
             .window(listed.window_id.as_str())
             .is_none_or(|window| !shown_tabs(&state, window).contains(tab));
@@ -3540,7 +3491,7 @@ mod little_frame_tests {
             app.store()
                 .snapshot()
                 .tab(tab.as_str())
-                .is_some_and(|t| t.live.hidden_by_extension)
+                .is_some_and(|t| t.live.hide.hidden)
         };
         for expected in [true, false] {
             engine

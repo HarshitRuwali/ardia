@@ -585,7 +585,7 @@ pub fn scripts_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(SCRIPTS_DIR)
 }
 
-fn extension_path_string(data_dir: &Path) -> String {
+pub(crate) fn extension_path_string(data_dir: &Path) -> String {
     let base = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
     base.join(SCRIPTS_DIR)
         .join(EXTENSION_DIR)
@@ -957,11 +957,7 @@ fn without_private(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-pub(crate) fn is_scripts_extension(ext: &Value, data_dir: &Path) -> bool {
-    loaded_from(ext, &extension_path_string(data_dir))
-}
-
-fn loaded_from(ext: &Value, path: &str) -> bool {
+pub(crate) fn loaded_from(ext: &Value, path: &str) -> bool {
     ext.get("path")
         .and_then(Value::as_str)
         .is_some_and(|loaded| {

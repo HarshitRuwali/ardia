@@ -1,6 +1,7 @@
 pub mod chosen;
 pub mod frame;
 pub mod hero;
+mod hidden_tabs;
 mod index;
 pub(crate) use index::IndexReady;
 pub mod key_loss;
@@ -45,6 +46,7 @@ use crate::keybindings;
 use crate::primitives::text_input::{InputStyle, TextInput};
 
 pub use frame::Variant;
+pub use hidden_tabs::PanelOffers;
 pub use view::command_panel;
 
 pub const SUGGESTION_LIMIT: usize = 8;
@@ -243,10 +245,9 @@ pub struct CommandPanel {
     pub add_menu: Option<Point<Pixels>>,
     pub hero_tab: Option<TabId>,
     pub incognito: bool,
-    pub shows_hidden_tabs: bool,
     pub extensions: Vec<ExtensionCandidate>,
     pub providers: Vec<ActiveProvider>,
-    pub keyword_scopes: bool,
+    pub offers: PanelOffers,
     provider_rows: HashMap<String, (String, Vec<ProviderRow>)>,
     provider_round: u64,
     provider_tasks: Vec<gpui::Task<()>>,
@@ -277,28 +278,6 @@ pub struct CommandPanel {
     page_url_copied: bool,
 }
 
-fn show_hidden_tabs_action(
-    state: &BrowserState,
-    window: &str,
-    shows_hidden_tabs: bool,
-) -> Option<CommandAction> {
-    let hidden = state.hidden_tabs_in(window).len();
-    if !shows_hidden_tabs || hidden == 0 {
-        return None;
-    }
-    let id = Command::ShowHiddenTabs.id();
-    Some(CommandAction {
-        id: id.to_owned(),
-        title: format!(
-            "{} ({hidden})",
-            Command::ShowHiddenTabs.spec().command_bar_title(None)
-        ),
-        keywords: keyword_strings(id),
-        hint: keybindings::hint(state, id),
-        icon: spec_symbol(Command::ShowHiddenTabs, None),
-    })
-}
-
 fn window_actions(
     state: &BrowserState,
     window: Option<&str>,
@@ -318,7 +297,11 @@ fn window_actions(
             icon: spec_symbol(Command::CloseDuplicateTabs, None),
         });
     }
-    rows.extend(show_hidden_tabs_action(state, window, shows_hidden_tabs));
+    rows.extend(hidden_tabs::show_hidden_tabs_action(
+        state,
+        window,
+        shows_hidden_tabs,
+    ));
     if ardia_state::tidy::can_tidy_pins(state, window) {
         let id = Command::TidyPins.id();
         rows.push(CommandAction {
@@ -392,28 +375,6 @@ fn needs_a_window(command: Command) -> bool {
     )
 }
 
-impl CommandPanel {
-    fn sync_show_hidden_tabs_action(&mut self, state: &BrowserState, window: &WindowId) {
-        let wanted = state
-            .window(window.as_str())
-            .and_then(|_| show_hidden_tabs_action(state, window.as_str(), self.shows_hidden_tabs));
-        let id = Command::ShowHiddenTabs.id();
-        let at = self.actions.iter().position(|row| row.id == id);
-        if at.map(|at| &self.actions[at].title) == wanted.as_ref().map(|row| &row.title) {
-            return;
-        }
-        let actions = Arc::make_mut(&mut self.actions);
-        match (at, wanted) {
-            (Some(at), Some(row)) => actions[at] = row,
-            (Some(at), None) => {
-                actions.remove(at);
-            }
-            (None, Some(row)) => actions.push(row),
-            (None, None) => {}
-        }
-    }
-}
-
 pub(crate) fn command_actions(
     state: &BrowserState,
     window: Option<&str>,
@@ -466,7 +427,7 @@ impl CommandPanel {
                 state,
                 self.action_window.as_ref().map(|id| id.as_str()),
                 self.incognito,
-                self.shows_hidden_tabs,
+                self.offers.hidden_tabs,
             ));
         }
         let fresh = crate::plugins::commands::actions(self.incognito, cx);
@@ -533,10 +494,9 @@ impl CommandPanel {
             add_menu: None,
             hero_tab: None,
             incognito: false,
-            shows_hidden_tabs: false,
             extensions: Vec::new(),
             providers: Vec::new(),
-            keyword_scopes: true,
+            offers: PanelOffers::default(),
             provider_rows: HashMap::new(),
             provider_round: 0,
             provider_tasks: Vec::new(),
@@ -840,7 +800,7 @@ impl CommandPanel {
             .filter(|keyword| next.starts_with(&keyword.from))
             .or_else(|| keyword_by_space(&before, &next));
         if self.scope.is_none()
-            && self.keyword_scopes
+            && self.offers.keyword_scopes
             && let Some(by_space) = keyword
         {
             let Some(indexed) = self.prepare_suggestions(state, window, true, cx) else {

@@ -65,6 +65,12 @@ pub enum SitePrompt {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TabHide {
+    pub hidden: bool,
+    pub awaiting_rehide: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabLive {
     pub engine_tab_id: Option<String>,
@@ -85,8 +91,7 @@ pub struct TabLive {
     pub fullscreen: bool,
     pub navigation: Option<String>,
     pub discarded: bool,
-    pub hidden_by_extension: bool,
-    pub awaiting_rehide: bool,
+    pub hide: TabHide,
     pub opened_by_page: bool,
 }
 
@@ -423,7 +428,7 @@ impl Tab {
     }
 
     pub fn listed(&self) -> bool {
-        !self.live.peek && !self.live.hidden_by_extension
+        !self.live.peek && !self.live.hide.hidden
     }
 
     pub fn is_unloaded(&self) -> bool {

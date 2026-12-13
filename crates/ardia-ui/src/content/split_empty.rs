@@ -245,7 +245,7 @@ impl BrowserWindowView {
             if !self.split_empty.panes.contains_key(&id) {
                 let before = window.focused(cx);
                 let mut panel = CommandPanel::new(cx);
-                panel.keyword_scopes = false;
+                panel.offers.keyword_scopes = false;
                 panel.prepare(
                     &state,
                     PanelRequest {
