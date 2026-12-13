@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
 use ardia_state::persistence::documents;
-use ardia_state::persistence::session::{LoadOptions, SessionSource};
+use ardia_state::persistence::session::SessionSource;
 use ardia_state::{BrowserStore, DataDir};
 use futures::channel::mpsc::unbounded;
 
@@ -122,10 +122,7 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         );
         BrowserStore::open(
             dir,
-            LoadOptions {
-                restore_session: crate::config_settings::launch_restore_session(&config_dir),
-                ..LoadOptions::default()
-            },
+            crate::config_settings::launch_load_options(&config_dir),
         )?
     };
     if let SessionSource::Backup { age_days, .. } = &report.source {
@@ -823,6 +820,7 @@ mod chromium {
     use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
     use super::{HostedBoot, Owned, main_queue};
+    use crate::adopt::holds_engine_lock;
     use crate::cli::LaunchConfig;
     use crate::coordinator::AppCoordinator;
     use crate::hosted_input::GpuiInputRoutes;
@@ -974,9 +972,7 @@ mod chromium {
             let config = config.clone();
             let engine_for_profile = engine.clone();
             engine.on_profile_acquired(move |user_data_dir| {
-                if let Err(problem) =
-                    crate::adopt::holds_engine_lock(&config.data_dir, user_data_dir)
-                {
+                if let Err(problem) = holds_engine_lock(&config.data_dir, user_data_dir) {
                     *acquired.borrow_mut() = Acquired::Foreign(problem);
                     return PROFILE_REFUSED_EXIT;
                 }
@@ -1008,6 +1004,7 @@ mod chromium {
                 }
             });
         }
+        gpui_platform::prewarm_metal();
         crate::launch_journey::mark_chromium();
         let exit = engine.launch(&config.launch_options());
         let outcome = std::mem::replace(&mut *acquired.borrow_mut(), Acquired::Waiting);

@@ -161,7 +161,14 @@ impl AppCoordinator {
         tab: &TabId,
         engine: &Arc<dyn BrowserEngine>,
     ) {
-        if self.bridge.lock().pending_restores.contains_key(tab) {
+        if self
+            .bridge
+            .lock()
+            .runtime(tab)
+            .engine
+            .pending_restore
+            .is_some()
+        {
             return;
         }
         let Some(listed) = state.tab(tab.as_str()) else {
@@ -567,8 +574,10 @@ mod tests {
                         .app
                         .bridge
                         .lock()
-                        .pending_restores
-                        .contains_key(&self.hidden)
+                        .runtime(&self.hidden)
+                        .engine
+                        .pending_restore
+                        .is_some()
                     && self.engine.gate().held().is_empty();
                 if (parked == 0 && !waiting) || std::time::Instant::now() > deadline {
                     break;
@@ -1037,7 +1046,10 @@ mod tests {
     fn show_hidden_tabs_shows_a_restored_tab_that_has_no_engine_tab() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let r = held_on_its_history();
-        ardia_ui::UiHost::show_hidden_tabs(&*r.app, vec![r.hidden.clone()]);
+        ardia_ui::UiHost::send(
+            &*r.app,
+            ardia_ui::HostCommand::ShowHiddenTabs(vec![r.hidden.clone()]),
+        );
         r.settle();
         r.assert_shown_and_forgotten();
         r.engine.gate().release_all();

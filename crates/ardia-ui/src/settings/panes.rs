@@ -7,7 +7,7 @@ use crate::scale::px;
 use ardia_state::commands::{COMMANDS, Command};
 use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::model::TabLayout;
-use ardia_state::settings::{DEFAULT_PAGE_ZOOM_STOPS, Settings, SettingsPatch};
+use ardia_state::settings::{DEFAULT_PAGE_ZOOM_STOPS, OnLaunch, Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, ProfileId};
 use ardia_theme::SidebarTextSize;
@@ -54,10 +54,6 @@ pub fn text_value(settings: &Settings, key: &str) -> String {
         .get(key)
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
-}
-
-pub fn number_value(settings: &Settings, key: &str) -> f64 {
-    settings.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0)
 }
 
 pub fn set(key: &'static str, value: impl Into<Value>) -> Msg {
@@ -610,7 +606,6 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
             .and_then(|profile| view.host.download_settings(&profile))
             .map(|current| downloads_line(&current)),
         "profiles.exportBookmarks" => view.sub.bookmarks_status.clone(),
-        "advanced.allowedPrograms" => Some(crate::settings::general_subpages::allowed_programs_description(view)),
         "profiles.extensions" => selected_profile(view)
             .and_then(|profile| {
                 crate::settings::subpages::installed_extensions(view, &profile)
@@ -626,7 +621,6 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
         "general.shareDiagnostics" => Some(
             "Crashes and anonymous usage stats. Never sites, searches, or tabs.".to_owned(),
         ),
-        "advanced.programs" => Some(programs_description(view)),
         "general.engineMode" => Some(crate::settings::engines::mode_footer(view)),
         "general.openAtLogin" if view.login.is_some_and(|login| login.needs_approval) => Some(
             "Allow it in System Settings › General › Login Items.".to_owned(),
@@ -819,14 +813,7 @@ fn form_field(view: &SettingsWindowView, row: &'static Row, body: AnyElement) ->
         .when(view.flashing(row.id), |this| {
             this.bg(search_flash(&p).opacity(view.flash_glow(row.id)))
         })
-        .child(
-            div()
-                .mt(px(12.))
-                .mb(px(4.))
-                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                .text_color(p.text_secondary)
-                .child(rows::shown_keys(row.title)),
-        )
+        .child(crate::primitives::sheets::sheet_label(&p).child(rows::shown_keys(row.title)))
         .child(body)
         .into_any_element()
 }
@@ -864,6 +851,18 @@ pub fn popup(
     disabled: bool,
     items: Vec<PopupItem>,
 ) -> AnyElement {
+    popup_sized(view, id, label, min_width, disabled, items, false)
+}
+
+fn popup_sized(
+    view: &SettingsWindowView,
+    id: &'static str,
+    label: impl Into<SharedString>,
+    min_width: f32,
+    disabled: bool,
+    items: Vec<PopupItem>,
+    fits_widest_choice: bool,
+) -> AnyElement {
     let p = view.look.p;
     let open = view.menu.as_deref() == Some(id) && !disabled;
     let verbatim = items
@@ -875,6 +874,22 @@ pub fn popup(
         crate::primitives::controls::PopUp::raw(popup_id, label, &p)
     } else {
         crate::primitives::controls::PopUp::new(popup_id, label, &p)
+    };
+    let trigger = if fits_widest_choice {
+        trigger.widest_of(
+            items
+                .iter()
+                .map(|item| {
+                    if item.verbatim {
+                        item.label.clone()
+                    } else {
+                        crate::i18n::shared(item.label.clone())
+                    }
+                })
+                .collect(),
+        )
+    } else {
+        trigger
     };
     div()
         .relative()
@@ -1265,14 +1280,9 @@ fn toggle_in(
         .into_any_element()
 }
 
-pub fn toggle_disabled(settings: &Settings, key: &str) -> bool {
-    key == "compactCliPill" && !settings.show_cli_pill
-}
-
-fn setting_toggle(view: &SettingsWindowView, key: &'static str) -> AnyElement {
+pub(crate) fn setting_toggle(view: &SettingsWindowView, key: &'static str) -> AnyElement {
     let on = bool_value(&view.state.settings, key);
-    let disabled = toggle_disabled(&view.state.settings, key);
-    toggle_in(view, key, on, disabled, move |value| set(key, value))
+    toggle_in(view, key, on, false, move |value| set(key, value))
 }
 
 fn checklist(
@@ -1660,7 +1670,8 @@ fn plural(count: usize, word: &str) -> String {
     }
 }
 
-pub fn profile_stats(state: &ardia_state::BrowserState, profile: &ProfileId) -> String {
+pub fn profile_stats(view: &SettingsWindowView, profile: &ProfileId) -> String {
+    let state = view.host.store().snapshot();
     let history = match state.history_of(profile) {
         Some(history) => format!("{} in history", plural(history.len(), "page")),
         None => "History not loaded yet".to_owned(),
@@ -2265,7 +2276,7 @@ fn shortcut_sections(
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
     let words: Vec<&str> = filter_query.split_whitespace().collect();
-    let combo = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim());
+    let combo = ardia_state::shortcuts::Shortcut::parse_search(query, platform);
     let combo_keys = combo.map(|combo| (combo, combo.format(platform)));
     let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
@@ -2368,23 +2379,10 @@ fn other_keys(
     also
 }
 
-fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
-    let platform = Platform::current();
-    let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
-    let overrides = &view.state.settings.shortcuts;
-    let map = crate::keybindings::resolve_bindings_on(&sources, overrides, &view.shift_layer);
-    let paths = menu_paths();
-    let profiles_at = menu_position(Command::NextProfile.id());
-    let mut listed: Vec<ListedShortcut> = COMMANDS
+fn command_rows() -> impl Iterator<Item = ((usize, usize), SharedString, SharedString)> {
+    COMMANDS
         .iter()
         .filter(|spec| spec.command != Command::TabSwitcher)
-        .filter(|spec| {
-            if paths.is_empty() {
-                !spec.command.id().starts_with("std:")
-            } else {
-                paths.contains_key(spec.command.id())
-            }
-        })
         .map(|spec| {
             (
                 (menu_position(spec.command.id()), 1),
@@ -2392,23 +2390,43 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
                 SharedString::new_static(spec.title),
             )
         })
-        .chain([
-            (
-                (menu_position(SWITCHER_FORWARD), 1),
-                SharedString::new_static(SWITCHER_FORWARD),
-                SharedString::new_static("Tab Switcher (forward)"),
-            ),
-            (
-                (menu_position(SWITCHER_BACKWARD), 1),
-                SharedString::new_static(SWITCHER_BACKWARD),
-                SharedString::new_static("Tab Switcher (backward)"),
-            ),
-        ])
-        .chain(
-            profile_shortcut_rows(&view.state)
-                .into_iter()
-                .map(|(id, title)| ((profiles_at, 0), id, title)),
-        )
+}
+
+fn expanded_rows(
+    state: &ardia_state::BrowserState,
+) -> impl Iterator<Item = ((usize, usize), SharedString, SharedString)> {
+    let profiles_at = menu_position(Command::NextProfile.id());
+    [
+        (
+            (menu_position(SWITCHER_FORWARD), 1),
+            SharedString::new_static(SWITCHER_FORWARD),
+            SharedString::new_static("Tab Switcher (forward)"),
+        ),
+        (
+            (menu_position(SWITCHER_BACKWARD), 1),
+            SharedString::new_static(SWITCHER_BACKWARD),
+            SharedString::new_static("Tab Switcher (backward)"),
+        ),
+    ]
+    .into_iter()
+    .chain(
+        profile_shortcut_rows(state)
+            .into_iter()
+            .map(move |(id, title)| ((profiles_at, 0), id, title)),
+    )
+}
+
+fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
+    let platform = Platform::current();
+    let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
+    let overrides = &view.state.settings.shortcuts;
+    let map = crate::keybindings::resolve_bindings_on(&sources, overrides, &view.shift_layer);
+    let paths = menu_paths();
+    let mut listed: Vec<ListedShortcut> = command_rows()
+        .filter(|(_, id, _)| {
+            paths.contains_key(id.as_ref()) || (paths.is_empty() && !id.starts_with("std:"))
+        })
+        .chain(expanded_rows(&view.state))
         .map(|(position, id, title)| {
             let primary = map.primary(&id).copied();
             let shown = primary.map(|s| s.format(platform));
@@ -2898,7 +2916,7 @@ fn plugin_list(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 ),
         )
         .child(group(&p, rows))
-        .children(crate::settings::extras::access_cards(view))
+        .children(crate::settings::extras::inspector_link(view))
         .into_any_element()
 }
 
@@ -3077,7 +3095,6 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 Msg::Command(SharedString::from(format!("settings:askWhereToSave:{on}")))
             })
         }
-        Custom::Programs => div().into_any_element(),
         Custom::KeptSites => PushButton::new("kept-sites-add", "Add Site…", &view.look.p)
             .icon(Icon::Plus)
             .on_click(view.emit.click(Msg::Command(SharedString::new_static(
@@ -3150,22 +3167,22 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 Msg::Command(SharedString::from(format!("settings:openAtLogin:{on}")))
             })
         }
-        Custom::RestoreSession => {
-            let current = if settings.restore_session {
-                "keep"
-            } else {
-                "close"
-            };
-            choice_popup(
-                view,
-                id,
-                current,
-                owned(rows::WINDOWS_AND_TABS),
-                190.,
-                false,
-                |value| vec![set("restoreSession", value == "keep")],
-            )
-        }
+        Custom::RestoreSession => choice_popup(
+            view,
+            id,
+            rows::on_launch_value(settings.on_launch()),
+            owned(rows::WINDOWS_AND_TABS),
+            190.,
+            false,
+            |value| {
+                let launch = rows::on_launch_from(value);
+                vec![patch(
+                    SettingsPatch::new()
+                        .set("restoreSession", launch != OnLaunch::StartFresh)
+                        .set("restoreTabsUnloaded", launch == OnLaunch::KeepTabsUnloaded),
+                )]
+            },
+        ),
         Custom::EngineMode => crate::settings::engines::engine_mode_control(view),
         Custom::PageEngine => crate::settings::engines::page_engine_control(view),
         Custom::WebsiteEngines => crate::settings::engines::website_engines_control(view),
@@ -3409,7 +3426,6 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
         | Custom::ShortcutList
         | Custom::PluginList
         | Custom::AppIcon
-        | Custom::AllowedPrograms
         | Custom::SearchControlled
         | Custom::InstalledExtensions => div().into_any_element(),
         Custom::ExportBookmarks => crate::settings::subpages::export_bookmarks_control(view),
@@ -3454,79 +3470,6 @@ fn buttons_checklist(view: &SettingsWindowView) -> AnyElement {
             )
         })
         .into_any_element()
-}
-
-fn programs_description(view: &SettingsWindowView) -> String {
-    if view.host.plugin_programs().is_empty() {
-        "None of your plugins add commands to your terminal.".to_owned()
-    } else {
-        "Commands your plugins put in your terminal.".to_owned()
-    }
-}
-
-pub fn plugin_program_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
-    let p = view.look.p;
-    let hover = p.row_hover;
-    view.host
-        .plugin_programs()
-        .into_iter()
-        .map(|entry| {
-            let failed = entry.can_relink();
-            let plugin = entry.plugin.clone();
-            let selector = plugin.clone();
-            div()
-                .id(SharedString::from(format!("plugin-programs:{plugin}")))
-                .debug_selector(move || format!("plugin-programs:{selector}"))
-                .min_h(px(ROW_MIN_HEIGHT))
-                .px(px(ROW_PAD_X))
-                .py(px(ROW_PAD_Y))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .on_click(view.emit.click(Msg::SettingsPane(Pane::Plugins.index())))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(px(crate::primitives::tokens::type_size::body()))
-                                .line_height(px(crate::primitives::tokens::line_height::body()))
-                                .child(entry.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .mt(px(2.))
-                                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                                .line_height(px(crate::primitives::tokens::line_height::caption()))
-                                .text_color(if failed {
-                                    p.destructive
-                                } else {
-                                    p.text_secondary
-                                })
-                                .child(entry.line()),
-                        ),
-                )
-                .when(failed, |this| {
-                    this.child(
-                        PushButton::new(
-                            SharedString::from(format!("programs-retry:{plugin}")),
-                            "Try Again",
-                            &p,
-                        )
-                        .on_click(view.emit.click(Msg::Command(
-                            SharedString::from(format!("settings:relinkPrograms:{plugin}")),
-                        ))),
-                    )
-                })
-                .child(icon(Icon::ChevronRight, 11., p.text_tertiary))
-                .into_any_element()
-        })
-        .collect()
 }
 
 pub fn kept_site_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
@@ -3582,15 +3525,10 @@ pub fn rename_sheet(view: &SettingsWindowView) -> AnyElement {
     use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title};
     use crate::primitives::tokens::SheetSize;
     let p = view.look.p;
-    let cancel = view.emit.clone();
     Dialog::sheet("rename-sheet", SheetSize::S, &p)
-        .on_dismiss(move |window, cx| {
-            cancel.send(
-                Msg::Command(SharedString::new_static("settings:sheetClose")),
-                window,
-                cx,
-            )
-        })
+        .on_dismiss(view.emit.dismiss(Msg::Command(SharedString::new_static(
+            "settings:sheetClose",
+        ))))
         .child(dialog_title("Rename Profile", None, None, &p))
         .child(
             crate::primitives::controls::field_box(&p)
@@ -3628,15 +3566,10 @@ pub fn kept_site_sheet(view: &SettingsWindowView, error: Option<&'static str>) -
     use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title};
     use crate::primitives::tokens::SheetSize;
     let p = view.look.p;
-    let cancel = view.emit.clone();
     Dialog::sheet("kept-site-sheet", SheetSize::M, &p)
-        .on_dismiss(move |window, cx| {
-            cancel.send(
-                Msg::Command(SharedString::new_static("settings:sheetClose")),
-                window,
-                cx,
-            )
-        })
+        .on_dismiss(view.emit.dismiss(Msg::Command(SharedString::new_static(
+            "settings:sheetClose",
+        ))))
         .child(dialog_title(
             "Add Site",
             Some(SharedString::new_static(
@@ -3645,14 +3578,7 @@ pub fn kept_site_sheet(view: &SettingsWindowView, error: Option<&'static str>) -
             None,
             &p,
         ))
-        .child(
-            div()
-                .mt(px(12.))
-                .mb(px(4.))
-                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                .text_color(p.text_secondary)
-                .child(crate::i18n::t("Site")),
-        )
+        .child(crate::primitives::sheets::sheet_label(&p).child(crate::i18n::t("Site")))
         .child(
             crate::primitives::controls::field_box(&p)
                 .debug_selector(|| "kept-site-field".into())
@@ -3661,11 +3587,8 @@ pub fn kept_site_sheet(view: &SettingsWindowView, error: Option<&'static str>) -
         )
         .when_some(error, |this, error| {
             this.child(
-                div()
+                crate::primitives::sheets::sheet_note(p.destructive)
                     .debug_selector(|| "kept-site-error".into())
-                    .mt(px(10.))
-                    .text_size(px(crate::primitives::tokens::type_size::caption()))
-                    .text_color(p.destructive)
                     .child(error),
             )
         })
@@ -3766,21 +3689,6 @@ fn inline_row(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         Control::Custom(Custom::SearchControlled) => {
             crate::settings::general_subpages::search_controlled_row(view)
         }
-        Control::Custom(Custom::AllowedPrograms) => {
-            let shell = row_shell(view, row, None, None, None);
-            div()
-                .child(shell)
-                .children(
-                    crate::settings::general_subpages::approval_rows(view)
-                        .into_iter()
-                        .map(|approval| {
-                            div()
-                                .child(crate::primitives::list::divider(p, true, 12.))
-                                .child(approval)
-                        }),
-                )
-                .into_any_element()
-        }
         Control::Custom(Custom::InstalledExtensions) => {
             let shell = row_shell(view, row, None, None, None);
             div()
@@ -3869,15 +3777,10 @@ pub fn clean_up_sheet(view: &SettingsWindowView, unit: &'static str, invalid: bo
             )))],
         })
         .collect();
-    let cancel = view.emit.clone();
     Dialog::sheet("clean-up-sheet", SheetSize::S, &p)
-        .on_dismiss(move |window, cx| {
-            cancel.send(
-                Msg::Command(SharedString::new_static("settings:sheetClose")),
-                window,
-                cx,
-            )
-        })
+        .on_dismiss(view.emit.dismiss(Msg::Command(SharedString::new_static(
+            "settings:sheetClose",
+        ))))
         .child(dialog_title(
             "Custom Clean Up Time",
             Some(SharedString::new_static("Close unused tabs after:")),
@@ -3901,11 +3804,8 @@ pub fn clean_up_sheet(view: &SettingsWindowView, unit: &'static str, invalid: bo
         )
         .when(invalid, |this| {
             this.child(
-                div()
+                crate::primitives::sheets::sheet_note(p.destructive)
                     .debug_selector(|| "clean-up-invalid".into())
-                    .mt(px(10.))
-                    .text_size(px(crate::primitives::tokens::type_size::caption()))
-                    .text_color(p.destructive)
                     .child(crate::i18n::t("Enter a number above zero, up to 365 days.")),
             )
         })
@@ -4076,9 +3976,6 @@ pub fn blocks(view: &SettingsWindowView, pane: Pane) -> Vec<Block> {
                                 if row.id == "advanced.keepActiveSites" {
                                     shown.extend(kept_site_rows(view));
                                 }
-                                if row.id == "advanced.programs" {
-                                    shown.extend(plugin_program_rows(view));
-                                }
                                 if row.id == "advanced.websiteEngines" {
                                     shown.extend(crate::settings::engines::extra_rows(view));
                                 }
@@ -4151,11 +4048,10 @@ pub(crate) fn key_hit_list(view: &SettingsWindowView) -> Rc<Listed<KeyHit>> {
 const RESULT_ROW_ESTIMATE: f32 = 38.0;
 
 fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
-    let query = view.query.trim();
-    let Some(combo) = ardia_state::shortcuts::Shortcut::parse_glyphs(query) else {
+    let platform = Platform::current();
+    let Some(combo) = ardia_state::shortcuts::Shortcut::parse_search(&view.query, platform) else {
         return Vec::new();
     };
-    let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let map = crate::keybindings::resolve_bindings_on(
         &sources,
@@ -4164,15 +4060,9 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     );
     let keys = combo.format(platform);
     let paths = menu_paths();
-    COMMANDS
-        .iter()
-        .map(|spec| {
-            (
-                SharedString::new_static(spec.command.id()),
-                SharedString::new_static(spec.title),
-            )
-        })
-        .chain(profile_shortcut_rows(&view.state))
+    command_rows()
+        .chain(expanded_rows(&view.state))
+        .map(|(_, id, title)| (id, title))
         .filter(|(id, _)| {
             map.bindings(id)
                 .iter()
@@ -4421,8 +4311,14 @@ fn sidebar_text_size(view: &SettingsWindowView, id: &'static str) -> AnyElement 
     let size = view.state.settings.sidebar_text_size;
     let emit = view.emit.clone();
     let steps = u32::from(SidebarTextSize::MAX_POINTS - SidebarTextSize::MIN_POINTS);
-    let options = SidebarTextSize::all()
-        .map(|choice| (choice.pt().to_string(), sidebar_text_size_label(choice)))
+    let items = SidebarTextSize::all()
+        .map(|choice| PopupItem {
+            value: Some(SharedString::from(choice.pt().to_string())),
+            label: SharedString::from(sidebar_text_size_label(choice)),
+            checked: choice == size,
+            verbatim: false,
+            msgs: vec![set_sidebar_text_size(choice)],
+        })
         .collect();
     div()
         .flex()
@@ -4461,22 +4357,14 @@ fn sidebar_text_size(view: &SettingsWindowView, id: &'static str) -> AnyElement 
                         }),
                 ),
         )
-        .child(choice_popup(
+        .child(popup_sized(
             view,
             id,
-            &size.pt().to_string(),
-            options,
+            sidebar_text_size_label(size),
             90.,
             false,
-            |value| {
-                value
-                    .parse::<f64>()
-                    .ok()
-                    .and_then(SidebarTextSize::of_points)
-                    .map(set_sidebar_text_size)
-                    .into_iter()
-                    .collect()
-            },
+            items,
+            true,
         ))
         .into_any_element()
 }

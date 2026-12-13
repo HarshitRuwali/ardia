@@ -62,6 +62,23 @@ impl SelectedTabGlowSetting {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnLaunch {
+    KeepWindowsAndTabs,
+    KeepTabsUnloaded,
+    StartFresh,
+}
+
+impl Settings {
+    pub const fn on_launch(&self) -> OnLaunch {
+        match (self.restore_session, self.restore_tabs_unloaded) {
+            (false, _) => OnLaunch::StartFresh,
+            (true, true) => OnLaunch::KeepTabsUnloaded,
+            (true, false) => OnLaunch::KeepWindowsAndTabs,
+        }
+    }
+}
+
 impl SleepUnusedTabsAfter {
     pub const fn hours(self) -> Option<u64> {
         match self {
@@ -88,7 +105,6 @@ impl UnloadProfilesAfter {
 
 pub const INTERFACE_SCALE_MIN: f64 = 0.8;
 pub const INTERFACE_SCALE_MAX: f64 = 1.5;
-pub const INTERFACE_SCALE_STEP: f64 = 0.05;
 pub const TAB_CORNERS_MAX: f64 = 20.0;
 pub const DEFAULT_PAGE_ZOOM_STOPS: [(u16, f64); 11] = [
     (50, 0.5),
@@ -295,7 +311,7 @@ fn parse_value<T: DeserializeOwned>(value: &Value, valid: fn(&T) -> bool) -> Opt
     T::deserialize(value).ok().filter(valid)
 }
 
-pub const RETIRED_SETTING_KEYS: [&str; 7] = [
+pub const RETIRED_SETTING_KEYS: [&str; 8] = [
     "hideBookmarksBarImport",
     "keepTopAppsRunning",
     "profileSwitcherIcons",
@@ -303,6 +319,7 @@ pub const RETIRED_SETTING_KEYS: [&str; 7] = [
     "cleanUpInactiveTabsAfterHours",
     "chosen",
     "inferred",
+    "compactCliPill",
 ];
 
 macro_rules! settings {
@@ -356,6 +373,7 @@ settings! {
     warn_before_quitting: "warnBeforeQuitting" => bool = false, any, true;
     warn_before_closing_window: "warnBeforeClosingWindow" => bool = true, any, true;
     restore_session: "restoreSession" => bool = true, any, false;
+    restore_tabs_unloaded: "restoreTabsUnloaded" => bool = false, any, false;
     separate_download_folders: "separateDownloadFolders" => bool = false, any, false;
     search_engine: "searchEngine" => String = "google".to_owned(), any, true;
     custom_search_url: "customSearchUrl" => String = String::new(), any, true;
@@ -448,9 +466,8 @@ settings! {
     extension_side_panel_width: "extensionSidePanelWidth" => f64 = 360.0, positive, false;
     show_full_url: "showFullUrl" => bool = false, any, true;
     allow_javascript_from_apple_events: "allowJavaScriptFromAppleEvents" => bool = false, any, false;
-    cli_control: "cliControl" => bool = false, any, false;
+    cli_control: "cliControl" => bool = true, any, false;
     show_cli_pill: "showCliPill" => bool = true, any, true;
-    compact_cli_pill: "compactCliPill" => bool = false, any, true;
     show_bookmarks: "showBookmarks" => bool = true, any, true;
     bookmarks_bar: "bookmarksBar" => BookmarksBar = BookmarksBar::Never, any, true;
     bookmarks_import_dismissed: "bookmarksImportDismissed" => bool = false, any, false;
@@ -763,10 +780,6 @@ impl Settings {
         }
     }
 
-    pub fn clean_up_after_hours(&self) -> Option<f64> {
-        self.clean_up_inactive_tabs_after_minutes.map(|m| m / 60.0)
-    }
-
     pub fn to_value(&self) -> Value {
         Value::Object(self.to_fields())
     }
@@ -914,6 +927,16 @@ mod tests {
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
         assert_eq!(SETTINGS.len(), 146);
         assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 18);
+    }
+
+    #[test]
+    fn a_saved_or_synced_compact_cli_pill_is_dropped_on_load() {
+        let loaded = Settings::from_value(Some(
+            &json!({ "compactCliPill": true, "showCliPill": false }),
+        ));
+        assert_eq!(loaded.get("compactCliPill"), None);
+        assert!(!loaded.extra.contains_key("compactCliPill"));
+        assert!(!loaded.show_cli_pill);
     }
 
     #[test]

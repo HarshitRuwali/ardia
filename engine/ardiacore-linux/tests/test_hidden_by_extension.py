@@ -69,8 +69,11 @@ class AppHostHiddenByExtensionTests(unittest.TestCase):
         self.assertIn('Self::NoteAppPageShown { .. } => "noteAppPageShown",', commands)
 
     def test_every_show_and_hide_of_a_page_goes_through_the_host_shown_note(self):
+        left = body(self.host, '  void NoteShownTabLeft(', '  void HidePage(')
+        self.assertIn('NoteTabShownByHost(shown, false);', left)
         hide = body(self.host, '  void HidePage(', '  void CreateTab(')
-        self.assertIn('NoteTabShownByHost(shown, false);', hide)
+        self.assertIn('NoteShownTabLeft(browser, shown);', hide)
+        self.assertEqual(self.host.count('NoteTabShownByHost(shown, false);'), 1)
         self.assertEqual(self.host.count('NoteTabShownByHost(contents, true);'), 1)
 
     def test_the_host_shown_note_reaches_the_extension_rule(self):

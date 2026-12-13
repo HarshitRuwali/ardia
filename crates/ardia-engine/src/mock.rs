@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
+
+mod capture_fixtures;
 
 use crate::BrowserEngine;
 use crate::commands::*;
@@ -138,6 +138,7 @@ struct MockState {
     leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
     chosen_files: Vec<PathBuf>,
     refuses_popup_windows: bool,
+    refused_captures: HashSet<EngineTabId>,
     gone_frames: HashSet<String>,
     refuses_terminate_answers: bool,
     refuses_prompt_answers: bool,
@@ -506,10 +507,6 @@ impl MockBrowserEngine {
         self.devtools_handlers
             .write()
             .insert(method.to_owned(), Arc::new(handler));
-    }
-
-    pub fn remove_service_handler(&self, name: &str) {
-        self.services.write().remove(name);
     }
 
     pub fn set_evaluator(
@@ -925,12 +922,20 @@ impl MockBrowserEngine {
         self.bus.publish(event);
     }
 
-    pub fn offer_tab(&self, offer: TabOffer, profile: EngineProfileId) {
-        self.state
-            .lock()
-            .offers
-            .insert(offer.id.clone(), (offer.clone(), profile));
-        self.bus.publish(EngineEvent::TabOffered { offer });
+    pub fn simulate_extension_tab(
+        &self,
+        window: EngineWindowId,
+        profile: EngineProfileId,
+        url: &str,
+    ) -> EngineResult<EngineTabId> {
+        let mut events = Vec::new();
+        let tab = {
+            let mut state = self.state.lock();
+            state.window(window)?;
+            state.add_tab(window, url, profile, false, &mut events)
+        };
+        self.publish_all(events);
+        Ok(tab)
     }
 
     pub fn simulate_link_tab(
@@ -1170,11 +1175,6 @@ impl MockBrowserEngine {
             kind,
         });
         Some(window)
-    }
-
-    pub fn simulate_reserved_key(&self, chord: &KeyChord) -> bool {
-        let policy = self.policy.read().clone();
-        policy.is_reserved_key(chord)
     }
 
     pub fn simulate_window_close_request(&self, window: EngineWindowId) -> bool {
@@ -1438,7 +1438,7 @@ impl BrowserEngine for MockBrowserEngine {
                 state.pages_pick_display_media = *enabled
             }
             GlobalCommand::AllowDesktopCapture { tab, .. } => {
-                state.tab(*tab)?;
+                state.grant_capture(*tab)?;
             }
             GlobalCommand::AnswerTerminate { .. } if state.refuses_terminate_answers => {
                 return Err(EngineError::failed("the engine refused the answer"));
@@ -1589,9 +1589,6 @@ impl BrowserEngine for MockBrowserEngine {
                 ProfileFlag::CardsAutofilled => entry.info.cards_autofilled = *on,
                 ProfileFlag::PreloadPages => entry.info.preload_pages = *on,
             },
-            ProfileCommand::UnloadComponentExtension { extension_id } => {
-                entry.extensions.remove(extension_id);
-            }
             _ => {}
         }
         state.calls.push(MockCall::Profile(profile, command));
@@ -2269,7 +2266,6 @@ impl BrowserEngine for MockBrowserEngine {
                     entry.info.zoom_factor = zoom;
                     events.push(EngineEvent::ZoomChanged { tab, zoom });
                 }
-                TabCommand::SetFrozen { frozen } => state.tab(tab)?.info.frozen = *frozen,
                 TabCommand::ResolveUnresponsive { .. } => {
                     events.push(EngineEvent::Responsive { tab })
                 }
@@ -3525,7 +3521,9 @@ mod tests {
         assert!(entry.opened);
         assert_eq!(engine.can_adopt_tab(window, tab), Ok(Adoption::Busy));
         assert_eq!(engine.discard(tab), Ok(false));
-        engine.exit_pip(tab).unwrap();
+        engine
+            .tab_command(tab, TabCommand::ExitPictureInPicture)
+            .unwrap();
         assert_eq!(engine.discard(tab), Ok(true));
         assert_eq!(engine.discard(tab), Ok(false));
         let drained = events.drain();

@@ -12,6 +12,7 @@ pub mod bookmarks;
 pub mod clean_up;
 pub mod closed;
 pub mod commands;
+pub mod control_scope;
 pub mod ctrl_tab_keys;
 pub mod docks;
 pub mod downloads;
@@ -29,7 +30,6 @@ pub mod import;
 pub mod json;
 pub mod link_routing;
 pub mod live;
-pub mod migration;
 pub mod model;
 pub mod mute;
 pub mod new_tab_extensions;
@@ -40,12 +40,15 @@ pub mod persistence;
 pub mod pin_handoff;
 pub mod pin_share;
 pub mod pin_tables;
+pub mod platform_copy;
 pub mod plist;
 pub mod profile_circles;
 pub mod profiles;
+pub mod saved_layout;
 pub mod settings;
 pub mod settled;
 pub mod shared_folders;
+mod shortcut_search;
 pub mod shortcuts;
 pub mod shown_tabs;
 pub mod splits;
@@ -53,6 +56,7 @@ pub mod state;
 pub mod store;
 pub mod strip_mode;
 pub mod sync;
+pub mod sync_api;
 pub mod sync_engine;
 pub mod sync_writes;
 pub mod tab_share;
@@ -60,8 +64,8 @@ pub mod tabs;
 pub mod telemetry_hooks;
 pub mod text_fragment;
 pub mod tidy;
+pub mod tile_letters;
 pub mod unread;
-pub mod updates;
 pub mod windows;
 
 pub use actions::{
@@ -75,7 +79,3 @@ pub use model::Millis;
 pub use persistence::{DataDir, PersistError};
 pub use state::BrowserState;
 pub use store::{BrowserStore, Interest, Subscription, Update, UpdateStamp};
-
-pub fn state_version() -> &'static str {
-    ardia_theme::theme_version()
-}

@@ -106,9 +106,10 @@ impl AppCoordinator {
                 }
                 {
                     let bridge = self.bridge.lock();
+                    let runtime = bridge.runtime(tab);
                     if bridge.background_tried.contains(tab)
-                        || bridge.pending_restores.contains_key(tab)
-                        || bridge.closing_rows.contains(tab)
+                        || runtime.engine.pending_restore.is_some()
+                        || runtime.closing
                     {
                         continue;
                     }

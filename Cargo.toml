@@ -4,6 +4,10 @@ members = [
   "crates/ardia-theme",
   "crates/ardia-state",
   "crates/ardia-engine",
+  "crates/ardia-import-readers",
+  "crates/ardia-fs",
+  "crates/ardia-sync",
+  "crates/ardia-webkit",
   "crates/ardia-ui",
   "crates/ardia-app",
   "crates/ardia-app-host",
@@ -27,6 +31,7 @@ publish = false
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("boringssl"))'] }
+clashing_extern_declarations = "deny"
 
 [workspace.lints.clippy]
 perf = { level = "deny", priority = -1 }
@@ -37,6 +42,8 @@ inefficient_to_string = "deny"
 unnecessary_to_owned = "deny"
 manual_memcpy = "deny"
 large_stack_arrays = "deny"
+too_many_arguments = "warn"
+type_complexity = "warn"
 trivially_copy_pass_by_ref = "warn"
 let_underscore_future = "deny"
 await_holding_lock = "deny"
@@ -62,6 +69,10 @@ ardia-telemetry = { path = "crates/ardia-telemetry" }
 ardia-profile = { path = "crates/ardia-profile" }
 ardia-shell = { path = "crates/ardia-shell" }
 ardia-sync-core = { path = "packages/core-rs/crates/ardia-sync-core", default-features = false }
+ardia-import-readers = { path = "crates/ardia-import-readers" }
+ardia-fs = { path = "crates/ardia-fs" }
+ardia-sync = { path = "crates/ardia-sync" }
+ardia-webkit = { path = "crates/ardia-webkit" }
 ardia-import-core = { path = "packages/core-rs/crates/ardia-import-core" }
 ardia-crypto = { path = "packages/core-rs/crates/ardia-crypto", default-features = false }
 ardia-update-core = { path = "packages/core-rs/crates/ardia-update-core", default-features = false }
