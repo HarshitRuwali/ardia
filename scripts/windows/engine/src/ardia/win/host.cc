@@ -732,6 +732,7 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
     std::move(reply).Run(std::move(result));
     return;
   }
+  std::string profile_name = Text(args, "profile");
   std::optional<ardiacore::linux_app::LazyTabHistory> lazy;
   if (args.FindBool("lazy").value_or(false)) {
     lazy = ardiacore::linux_app::LazyTabHistoryFrom(args);
@@ -740,7 +741,6 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
       return;
     }
   }
-  std::string profile_name = Text(args, "profile");
   WithProfile(profile_name,
               base::BindOnce(&Host::CreateTabInProfile,
                              weak_factory_.GetWeakPtr(), std::move(key),
