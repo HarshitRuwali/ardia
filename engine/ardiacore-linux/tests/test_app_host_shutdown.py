@@ -47,6 +47,10 @@ void CloseAllBrowsersAndQuit() {
 }
 
 namespace base {
+struct OnceClosure {
+  std::function<void()> fn;
+  void Run() && { fn(); }
+};
 inline std::function<void()> BindOnce(void (*fn)()) { return fn; }
 template <class T> std::function<void()> BindOnce(void (T::*fn)(), T* self) {
   return [fn, self] { if (self) (self->*fn)(); };
@@ -83,12 +87,21 @@ template <class T> struct WeakFactory {
 };
 int app_stops = 0;
 void AppStop() { ++app_stops; }
+int activation_waits_released = 0;
+struct ActivationWaits {
+  std::vector<base::OnceClosure> waits;
+  std::vector<base::OnceClosure> TakeAll() { return std::exchange(waits, {}); }
+};
 
 struct LinuxAppHost {
   bool library_stopped_ = false;
   bool quit_committed_ = false;
   std::optional<uint64_t> restart_attempt_ = 3;
   int closing_all_browsers_subscription_ = 1;
+  int tab_hidden_subscription_ = 1;
+  int tab_activation_subscription_ = 1;
+  int pending_hide_dropped_subscription_ = 1;
+  ActivationWaits activation_waits_{{base::OnceClosure{[] { ++activation_waits_released; }}}};
   bool page_shortcuts_watched_ = true;
   Stoppable terminate_check_timer_;
   Stoppable fd_watches_;
@@ -136,6 +149,9 @@ int main() {
     assert(live_keep_alives == 2);
     host.StopLibrary();
     assert(app_stops == 1 && host.library_stopped_ && host.quit_committed_);
+    assert(activation_waits_released == 1 && host.activation_waits_.waits.empty());
+    assert(host.tab_hidden_subscription_ == 0 && host.tab_activation_subscription_ == 0);
+    assert(host.pending_hide_dropped_subscription_ == 0);
     assert(!host.keep_alive_ && !remote_debugging_keep_alive && live_keep_alives == 0);
     LaunchedWithRemoteDebugging();
     host.StopLibrary();
