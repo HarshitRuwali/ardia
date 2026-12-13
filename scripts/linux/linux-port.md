@@ -2505,6 +2505,13 @@ Mac leaves `source` out too when it doesn't know.
 - **At launch.** The URLs are taken off the command line Chromium starts from (`LinuxLaunchWithoutUrls` keeps the
   program and every switch), so Ardia starts as it does without a link and restores its windows, then gets the links,
   as on the Mac.
+- **`--incognito` and `--new-window` (GPUI app).** The app library adds `--no-startup-window`, so Chromium opens no
+  window of its own for either switch. At launch the app reads them from its launch arguments (`take_launch` in
+  `crates/ardia-app/src/launch_open.rs`): once the restored windows are up, `--incognito` opens an Ardia private window
+  holding the launch's links, which never reach a regular window or Little Ardia, and `--new-window` with links opens
+  them in a new window. A running Ardia opens the same windows for a bridge `openWindow` event that carries `private`
+  and `urls`, or a `relaunch` with `private` or `newWindow` set. The Linux engine sends `openWindow` without them, so
+  a second launch with either switch still opens nothing until `TakeLinuxLaunchUrls` passes them on (#6810, #7255).
 - **Delivery.** Links wait natively (at most 256) until a regular browser window says it listens
   (`ArdiaShell.listenForOpenURLs`, which `openUrls.ts` sends once the shared listener is registered). They go as one
   event to the listening window that was active most recently; private and utility windows are never chosen and

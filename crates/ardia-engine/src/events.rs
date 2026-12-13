@@ -305,7 +305,10 @@ pub enum EngineEvent {
         url: String,
     },
     DockReopen,
-    WindowRequested,
+    WindowRequested {
+        private: bool,
+        urls: Vec<String>,
+    },
     MenuCommand {
         command: String,
         arg: Option<String>,
@@ -509,7 +512,9 @@ impl EngineEvent {
                 items.iter().map(value_weight).sum()
             }
             Service(service) => service.topic.len() + value_weight(&service.payload),
-            OpenUrls { urls, .. } => urls.iter().map(String::len).sum(),
+            OpenUrls { urls, .. } | WindowRequested { urls, .. } => {
+                urls.iter().map(String::len).sum()
+            }
             ExtensionFilesDropped { paths, .. } => paths
                 .iter()
                 .map(|path| std::mem::size_of::<String>() + path.len())

@@ -10,7 +10,35 @@ use crate::links::Batch;
 pub const LAUNCH_URLS: usize = 64;
 pub const LINK_BATCHES: &str = "launch_link_batches";
 pub const WINDOWS_OPENED: &str = "launch_windows_opened";
+pub const SWITCH_WINDOWS_OPENED: &str = "launch_switch_windows_opened";
 pub const LAUNCH_ONLY_REFUSAL: &str = "This connection can only open links.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchWindow {
+    New,
+    Private,
+}
+
+pub fn launch_window_switch(switches: &[impl AsRef<str>]) -> Option<LaunchWindow> {
+    let mut asked = None;
+    for switch in switches {
+        let switch = switch
+            .as_ref()
+            .trim_matches(|c: char| c.is_ascii_whitespace());
+        let Some(name) = switch
+            .strip_prefix("--")
+            .or_else(|| switch.strip_prefix('-'))
+        else {
+            continue;
+        };
+        match name.split_once('=').map_or(name, |(name, _)| name) {
+            "incognito" => return Some(LaunchWindow::Private),
+            "new-window" => asked = Some(LaunchWindow::New),
+            _ => {}
+        }
+    }
+    asked
+}
 
 pub fn opens_launch_links(method: &str) -> bool {
     matches!(
@@ -92,6 +120,16 @@ impl AppCoordinator {
             }
         };
         let urls = launch_urls(OPEN_WINDOW, params, false)?;
+        let links = self.open_window_with_links(private, &urls)?;
+        ardia_telemetry::counts::count(WINDOWS_OPENED);
+        Ok(json!({ "opened": true, "links": links }))
+    }
+
+    fn open_window_with_links(
+        &self,
+        private: bool,
+        urls: &[String],
+    ) -> Result<usize, ControlError> {
         let search = self.store().snapshot().default_search_engine().url;
         let targets: Vec<String> = urls
             .iter()
@@ -104,10 +142,9 @@ impl AppCoordinator {
         if self.is_shutting_down() {
             return Err(ControlError::new("failed", QUITTING));
         }
-        ardia_telemetry::counts::count(WINDOWS_OPENED);
         if !private && urls.is_empty() {
             self.open_home_window_now(None);
-            return Ok(json!({ "opened": true, "links": 0 }));
+            return Ok(0);
         }
         let mut targets = targets.into_iter();
         let failed = |problem: ardia_state::actions::ActionError| {
@@ -143,15 +180,63 @@ impl AppCoordinator {
                 .map_err(failed)?;
             last = added.tab.or(last);
         }
-        Ok(json!({ "opened": true, "links": links }))
+        Ok(links)
     }
 
-    pub(crate) fn open_relaunch_window(&self) {
+    pub(crate) fn take_launch(&self, switches: &[String], urls: Vec<String>) {
+        let asked = if cfg!(target_os = "macos") {
+            None
+        } else {
+            launch_window_switch(switches)
+        };
+        match asked {
+            Some(LaunchWindow::Private) => {
+                self.after_first_windows(move |app| app.open_switch_window(true, &urls));
+            }
+            Some(LaunchWindow::New) if !urls.is_empty() => {
+                self.after_first_windows(move |app| app.open_switch_window(false, &urls));
+            }
+            _ => self.queue_urls(urls),
+        }
+    }
+
+    fn open_switch_window(&self, private: bool, urls: &[String]) {
+        if self.is_shutting_down() {
+            log::info!("a launch asked for a window while Ardia quits");
+            return;
+        }
+        if urls.len() > LAUNCH_URLS {
+            log::warn!(
+                "a launch asked for {} links in a new window; it opens the first {LAUNCH_URLS}",
+                urls.len()
+            );
+        }
+        let urls = &urls[..urls.len().min(LAUNCH_URLS)];
+        let opened = self
+            .open_window_with_links(private, urls)
+            .or_else(|problem| {
+                log::warn!("a launch's links couldn't open: {}", problem.message);
+                if private {
+                    self.open_window_with_links(true, &[])
+                } else {
+                    Err(problem)
+                }
+            });
+        if opened.is_ok() {
+            ardia_telemetry::counts::count(SWITCH_WINDOWS_OPENED);
+        }
+    }
+
+    pub(crate) fn open_relaunch_window(&self, private: bool, urls: &[String]) {
         if self.is_shutting_down() {
             log::info!("another launch asked for a window while Ardia quits");
             return;
         }
         ardia_telemetry::counts::count(WINDOWS_OPENED);
+        if private || !urls.is_empty() {
+            self.open_switch_window(private, urls);
+            return;
+        }
         if self.store().snapshot().main_window_for(None).is_none() {
             self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
         } else {
@@ -230,6 +315,23 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn all_urls(app: &AppCoordinator) -> Vec<String> {
+        let state = app.store().snapshot();
+        let mut urls: Vec<String> = state
+            .windows
+            .values()
+            .filter(|window| window.kind != WindowKind::Incognito)
+            .flat_map(|window| window.tab_ids.iter())
+            .filter_map(|tab| state.tabs.get(tab).map(|tab| tab.url.clone()))
+            .collect();
+        urls.sort();
+        urls
+    }
+
+    fn app_with_little_links() -> Arc<AppCoordinator> {
+        app(SettingsPatch::new().set("openLinksInLittleArdia", true))
     }
 
     fn links_first() -> SettingsPatch {
@@ -413,7 +515,10 @@ mod tests {
         settle(&app);
         assert!(app.store().snapshot().windows.is_empty());
 
-        mock.emit(ardia_engine::EngineEvent::WindowRequested);
+        mock.emit(ardia_engine::EngineEvent::WindowRequested {
+            private: false,
+            urls: Vec::new(),
+        });
         settle(&app);
         assert_eq!(
             windows(&app, WindowKind::Main),
@@ -422,9 +527,195 @@ mod tests {
         );
         assert!(app.store().snapshot().closed.windows.is_empty());
 
-        mock.emit(ardia_engine::EngineEvent::WindowRequested);
+        mock.emit(ardia_engine::EngineEvent::WindowRequested {
+            private: false,
+            urls: Vec::new(),
+        });
         settle(&app);
         assert_eq!(windows(&app, WindowKind::Main).len(), 2);
+    }
+
+    #[test]
+    fn launch_switches_read_as_chromium_reads_them() {
+        use super::{LaunchWindow, launch_window_switch};
+        for (switches, asked) in [
+            (vec!["--incognito"], Some(LaunchWindow::Private)),
+            (vec!["-incognito"], Some(LaunchWindow::Private)),
+            (vec![" --incognito\t"], Some(LaunchWindow::Private)),
+            (vec!["--incognito=1"], Some(LaunchWindow::Private)),
+            (vec!["--new-window"], Some(LaunchWindow::New)),
+            (
+                vec!["--new-window", "--incognito"],
+                Some(LaunchWindow::Private),
+            ),
+            (
+                vec!["--incognito", "--new-window"],
+                Some(LaunchWindow::Private),
+            ),
+            (
+                vec!["--enable-logging=stderr", "--new-window"],
+                Some(LaunchWindow::New),
+            ),
+            (vec![], None),
+            (vec!["--enable-logging=stderr"], None),
+            (vec!["--incognitox"], None),
+            (vec!["incognito"], None),
+            (vec!["---incognito"], None),
+            (vec!["--Incognito"], None),
+        ] {
+            assert_eq!(launch_window_switch(&switches), asked, "{switches:?}");
+        }
+    }
+
+    fn incognito_urls(app: &AppCoordinator) -> Vec<Vec<String>> {
+        windows(app, WindowKind::Incognito)
+            .into_iter()
+            .map(|(_, urls)| urls)
+            .collect()
+    }
+
+    #[test]
+    fn a_private_launch_opens_its_links_in_a_private_window_and_never_in_a_regular_one() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let main_before = windows(&app, WindowKind::Main);
+        app.take_launch(
+            &["--incognito".to_owned()],
+            vec!["https://a.test/".to_owned(), "https://b.test/".to_owned()],
+        );
+        settle(&app);
+        assert_eq!(
+            incognito_urls(&app),
+            [vec![
+                "https://a.test/".to_owned(),
+                "https://b.test/".to_owned()
+            ]]
+        );
+        assert_eq!(windows(&app, WindowKind::Main), main_before);
+        assert!(windows(&app, WindowKind::LittleArdia).is_empty());
+
+        let app = app_with_little_links();
+        let regular_before = all_urls(&app);
+        app.take_launch(
+            &["--incognito".to_owned()],
+            vec!["https://c.test/".to_owned()],
+        );
+        settle(&app);
+        assert_eq!(incognito_urls(&app), [vec!["https://c.test/".to_owned()]]);
+        assert_eq!(
+            all_urls(&app),
+            regular_before,
+            "a link sent with --incognito never reaches a regular window or Little Ardia"
+        );
+    }
+
+    #[test]
+    fn a_private_launch_without_links_opens_a_private_window() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let main_before = windows(&app, WindowKind::Main).len();
+        app.take_launch(&["--incognito".to_owned()], Vec::new());
+        settle(&app);
+        let private = windows(&app, WindowKind::Incognito);
+        assert_eq!(private.len(), 1);
+        assert_eq!(private[0].0, 1, "the private window opens on a New Tab");
+        assert_eq!(windows(&app, WindowKind::Main).len(), main_before);
+
+        app.take_launch(
+            &["--incognito".to_owned()],
+            vec!["javascript:alert(1)".to_owned()],
+        );
+        settle(&app);
+        assert_eq!(
+            windows(&app, WindowKind::Incognito).len(),
+            2,
+            "a private launch whose links can't open still opens its private window"
+        );
+    }
+
+    #[test]
+    fn a_new_window_launch_opens_its_links_in_a_window_of_their_own() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let before = windows(&app, WindowKind::Main);
+        app.take_launch(
+            &["--new-window".to_owned()],
+            vec!["https://a.test/".to_owned(), "https://b.test/".to_owned()],
+        );
+        settle(&app);
+        let main = windows(&app, WindowKind::Main);
+        assert_eq!(main.len(), before.len() + 1);
+        assert_eq!(
+            main.last().unwrap().1,
+            ["https://a.test/", "https://b.test/"]
+        );
+        assert!(incognito_urls(&app).is_empty());
+
+        app.take_launch(&["--new-window".to_owned()], Vec::new());
+        settle(&app);
+        assert_eq!(
+            windows(&app, WindowKind::Main).len(),
+            before.len() + 1,
+            "starting Ardia with --new-window alone opens what a plain start opens"
+        );
+
+        app.take_launch(&[], vec!["https://queued.test/".to_owned()]);
+        settle(&app);
+        assert_eq!(windows(&app, WindowKind::Main).len(), before.len() + 1);
+        assert!(main_urls(&app).contains(&"https://queued.test/".to_owned()));
+    }
+
+    #[test]
+    fn a_relaunch_asking_for_a_private_or_new_window_opens_one_with_its_links() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let mock = Arc::new(MockBrowserEngine::started());
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("relaunch-private"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.start();
+        settle(&app);
+        let main_before = windows(&app, WindowKind::Main);
+
+        mock.emit(ardia_engine::EngineEvent::WindowRequested {
+            private: true,
+            urls: Vec::new(),
+        });
+        settle(&app);
+        assert_eq!(windows(&app, WindowKind::Incognito).len(), 1);
+        assert_eq!(windows(&app, WindowKind::Main), main_before);
+
+        mock.emit(ardia_engine::EngineEvent::WindowRequested {
+            private: true,
+            urls: vec!["https://private.test/".to_owned()],
+        });
+        settle(&app);
+        let private = incognito_urls(&app);
+        assert_eq!(private.len(), 2);
+        assert_eq!(private[1], ["https://private.test/"]);
+
+        mock.emit(ardia_engine::EngineEvent::WindowRequested {
+            private: false,
+            urls: vec!["https://a.test/".to_owned(), "https://b.test/".to_owned()],
+        });
+        settle(&app);
+        let main = windows(&app, WindowKind::Main);
+        assert_eq!(main.len(), main_before.len() + 1);
+        assert_eq!(
+            main.last().unwrap().1,
+            ["https://a.test/", "https://b.test/"]
+        );
+        assert!(
+            !main_urls(&app).contains(&"https://private.test/".to_owned()),
+            "a private launch's link never reaches a regular window"
+        );
     }
 
     #[test]
