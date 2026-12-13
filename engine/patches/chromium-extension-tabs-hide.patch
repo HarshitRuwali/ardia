@@ -57,7 +57,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
 
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -5334,6 +5334,9 @@
+@@ -5131,6 +5131,9 @@
          <message name="IDS_EXTENSION_PROMPT_WARNING_TAB_GROUPS" desc="Permission string for access to tab groups.">
            View and manage your tab groups
          </message>
@@ -75,9 +75,9 @@ tabs.onUpdated fires with changeInfo.discarded false.
  #include "base/task/bind_post_task.h"
 +#include "base/task/sequenced_task_runner.h"
  #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
  #include "base/types/expected.h"
- #include "base/types/expected_macros.h"
-@@ -739,6 +740,11 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+@@ -756,6 +757,11 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
      return false;
    }
  
@@ -89,7 +89,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
    if (query_info_.group_id.has_value()) {
      std::optional<tab_groups::TabGroupId> group = candidate_tab->GetGroup();
      if (query_info_.group_id.value() == -1) {
-@@ -788,7 +794,8 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+@@ -805,7 +811,8 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
  
    if (!MatchesBool(query_info_.discarded,
                     tab_lifecycle_unit_external->GetTabState() ==
@@ -99,7 +99,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
      return false;
    }
  
-@@ -1516,9 +1523,38 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+@@ -1549,9 +1556,38 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
  #endif
    }
  
@@ -138,7 +138,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
  bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
                                               content::WebContents*& contents,
                                               std::string& error) {
-@@ -2319,6 +2355,92 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
+@@ -2376,6 +2412,92 @@ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
    return true;
  }
  
@@ -238,10 +238,10 @@ tabs.onUpdated fires with changeInfo.discarded false.
  #include "base/memory/raw_ptr.h"
  #include "base/memory/scoped_refptr.h"
 +#include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
  #include "base/types/expected.h"
  #include "base/values.h"
- #include "chrome/browser/extensions/chrome_extension_function_details.h"
-@@ -182,6 +183,9 @@ class TabsUpdateFunction : public ExtensionFunction {
+@@ -184,6 +185,9 @@ class TabsUpdateFunction : public ExtensionFunction {
                              ::tabs::TabInterface& target_tab,
                              std::string& error);
  
@@ -251,7 +251,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
    DECLARE_EXTENSION_FUNCTION("tabs.update", TABS_UPDATE)
  };
  class TabsMoveFunction : public ExtensionFunction {
-@@ -229,6 +233,16 @@ class TabsUngroupFunction : public ExtensionFunction {
+@@ -231,6 +235,16 @@ class TabsUngroupFunction : public ExtensionFunction {
    bool UngroupTab(int tab_id, std::string* error);
    DECLARE_EXTENSION_FUNCTION("tabs.ungroup", TABS_UNGROUP)
  };
@@ -854,7 +854,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
    DCHECK(!tab_object.discarded ||
           tab_object.status == api::tabs::TabStatus::kUnloaded);
    tab_object.auto_discardable =
-@@ -1338,4 +1731,198 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
+@@ -1339,4 +1732,198 @@ base::AutoReset<bool> ExtensionTabUtil::DisableTabListEditingForTesting() {
    return base::AutoReset<bool>(&g_disable_tab_list_editing_for_testing, true);
  }
  
@@ -1074,7 +1074,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
  #include "extensions/buildflags/buildflags.h"
 +#include "extensions/common/extension_id.h"
  #include "extensions/common/mojom/context_type.mojom-forward.h"
- #include "ui/base/window_open_disposition.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-forward.h"
  
 @@ -330,6 +333,31 @@ class ExtensionTabUtil {
    // Disables editing of the tab list for testing purposes. This will be reset
@@ -1110,7 +1110,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
  }  // namespace extensions
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
-@@ -33,6 +33,7 @@
+@@ -34,6 +34,7 @@
  #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
  #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
  #include "chrome/browser/ui/chrome_pages.h"
@@ -1118,7 +1118,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/tabs/tab_group_model.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
-@@ -490,6 +491,7 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
+@@ -506,6 +507,7 @@ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
                                           bool proceed) {
    if (!proceed) {
      DevToolsWindow::OnPageCloseCanceled(contents);
@@ -1128,7 +1128,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
      // will be removed.
 --- a/chrome/common/extensions/api/_api_features.json
 +++ b/chrome/common/extensions/api/_api_features.json
-@@ -842,6 +842,20 @@
+@@ -772,6 +772,20 @@
      ],
      "platforms": ["chromeos"]
    }],
@@ -1151,7 +1151,7 @@ tabs.onUpdated fires with changeInfo.discarded false.
    },
 --- a/chrome/common/extensions/api/_permission_features.json
 +++ b/chrome/common/extensions/api/_permission_features.json
-@@ -941,6 +941,10 @@
+@@ -819,6 +819,10 @@
      "extension_types": ["extension"],
      "min_manifest_version": 3
    },
@@ -1290,16 +1290,16 @@ tabs.onUpdated fires with changeInfo.discarded false.
  };
 --- a/tools/metrics/histograms/metadata/extensions/enums.xml
 +++ b/tools/metrics/histograms/metadata/extensions/enums.xml
-@@ -2953,6 +2953,8 @@ Called by update_extension_histograms.py.-->
-   <int value="1991" label="AUTOFILLPRIVATE_PRELOADDETAILSFORUPSERTPASS"/>
+@@ -2948,6 +2948,8 @@ Called by update_extension_histograms.py.-->
    <int value="1992" label="EXPERIMENTALAIDATA_GETAPCSNAPSHOT"/>
    <int value="1993" label="EXPERIMENTALAIDATA_GETTEXTSURROUNDINGSELECTION"/>
+   <int value="1994" label="CONTEXTUALTASKSPRIVATE_REGISTERAIMTHREADFORPROMO"/>
 +  <int value="20000" label="TABS_HIDE"/>
 +  <int value="20001" label="TABS_SHOW"/>
  </enum>
  
  <!-- LINT.ThenChange(//extensions/browser/extension_function_histogram_value.h:HistogramValue) -->
-@@ -3354,6 +3356,7 @@ Called by update_extension_permission.py.-->
+@@ -3349,6 +3351,7 @@ Called by update_extension_permission.py.-->
    <int value="273" label="kPublicSuffix"/>
    <int value="274" label="kEnterpriseWebrtc"/>
    <int value="275" label="kMimeTypesHandlerPdf"/>
