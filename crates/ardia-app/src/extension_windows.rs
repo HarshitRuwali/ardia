@@ -22,6 +22,14 @@ struct ExtensionWindow {
 struct PendingDone {
     request: String,
     awaits: Option<ExtensionWindowState>,
+    from: Option<ExtensionWindowState>,
+}
+
+impl PendingDone {
+    fn settled_by(&self, look: ExtensionWindowState) -> bool {
+        self.awaits
+            .is_none_or(|wanted| wanted == look || self.from.is_some_and(|from| from != look))
+    }
 }
 
 #[derive(Default)]
@@ -89,8 +97,9 @@ impl AppCoordinator {
         request: &str,
         awaits: Option<ExtensionWindowState>,
     ) {
-        self.bridge
-            .lock()
+        let mut bridge = self.bridge.lock();
+        let from = bridge.extension_windows.looks.get(window).copied();
+        bridge
             .extension_windows
             .done
             .entry(window.clone())
@@ -98,6 +107,7 @@ impl AppCoordinator {
             .push(PendingDone {
                 request: request.to_owned(),
                 awaits,
+                from,
             });
     }
 
@@ -235,7 +245,7 @@ impl AppCoordinator {
                         .get(id)
                         .into_iter()
                         .flatten()
-                        .filter(|pending| pending.awaits.is_none_or(|look| look == wanted.state))
+                        .filter(|pending| pending.settled_by(wanted.state))
                         .map(|pending| pending.request.clone())
                         .collect();
                     (bridge.extension_windows.sent.get(id) != Some(&wanted) || !done.is_empty())

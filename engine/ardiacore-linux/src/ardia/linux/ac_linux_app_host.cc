@@ -598,8 +598,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return std::string();
   }
 
-  std::string DesktopNameOf(Profile* profile) const override {
-    return DesktopNameOfProfile(profile);
+  std::optional<std::string> DesktopNameOf(Profile* profile) const override {
+    return ardia::desktop::DesktopPrivateSessions::Get()->NameForOffer(
+        profile, DesktopNameOfProfile(profile));
   }
 
   void EmitToApp(std::string_view topic, base::DictValue payload) override {

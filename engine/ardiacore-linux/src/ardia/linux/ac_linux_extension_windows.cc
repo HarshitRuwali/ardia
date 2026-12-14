@@ -228,7 +228,9 @@ bool ExtensionWindows::SendCreateWindow(const std::string& request,
                                         const std::string& state,
                                         Profile* profile) {
   std::optional<base::ListValue> keys = KeysOf(tabs);
-  if (!keys || !profile) {
+  const std::optional<std::string> profile_name =
+      profile ? delegate_->DesktopNameOf(profile) : std::nullopt;
+  if (!keys || !profile_name) {
     return false;
   }
   base::ListValue url_list;
@@ -242,7 +244,7 @@ bool ExtensionWindows::SendCreateWindow(const std::string& request,
   payload.Set("focused", focused);
   payload.Set("state", state);
   payload.Set("type", "normal");
-  payload.Set("profile", delegate_->DesktopNameOf(profile));
+  payload.Set("profile", *profile_name);
   payload.Set("incognito", profile->IsOffTheRecord());
   delegate_->EmitToApp("extensionCreateWindow", std::move(payload));
   return true;
@@ -268,13 +270,15 @@ bool ExtensionWindows::SendUpdateWindow(const std::string& request,
 bool ExtensionWindows::SendRemoveWindow(const std::string& request,
                                         uint64_t app_window,
                                         Profile* profile) {
-  if (!profile) {
+  const std::optional<std::string> profile_name =
+      profile ? delegate_->DesktopNameOf(profile) : std::nullopt;
+  if (!profile_name) {
     return false;
   }
   base::DictValue payload;
   payload.Set("request", request);
   payload.Set("window", HandleText(app_window));
-  payload.Set("profile", delegate_->DesktopNameOf(profile));
+  payload.Set("profile", *profile_name);
   delegate_->EmitToApp("extensionRemoveWindow", std::move(payload));
   return true;
 }

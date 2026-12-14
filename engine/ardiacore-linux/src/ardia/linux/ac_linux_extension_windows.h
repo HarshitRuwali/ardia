@@ -31,7 +31,7 @@ class ExtensionWindowsDelegate {
       const BrowserWindowInterface* browser) const = 0;
   virtual content::WebContents* TabWithKey(const std::string& key) const = 0;
   virtual std::string KeyOfTab(int tab_id) const = 0;
-  virtual std::string DesktopNameOf(Profile* profile) const = 0;
+  virtual std::optional<std::string> DesktopNameOf(Profile* profile) const = 0;
   virtual void EmitToApp(std::string_view topic, base::DictValue payload) = 0;
 
  protected:

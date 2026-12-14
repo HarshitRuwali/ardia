@@ -384,6 +384,32 @@ fn an_update_is_done_once_the_window_shows_the_state_it_asked_for() {
 }
 
 #[test]
+fn an_update_answers_with_the_state_the_window_settles_in() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, first) = world(true);
+    let first_ew = app.engine_window(&first).unwrap();
+    app.follow_window_looks(HashMap::from([(
+        first.clone(),
+        ExtensionWindowState::Fullscreen,
+    )]));
+    let since = engine.calls().len();
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::UpdateWindow {
+            request: "u1".into(),
+            window: first_ew,
+            focused: None,
+            state: Some(ExtensionWindowState::Normal),
+        },
+    );
+    assert!(done_in(&engine, since, "u1").is_empty());
+    app.follow_window_looks(HashMap::from([(first, ExtensionWindowState::Maximized)]));
+    assert_eq!(done_in(&engine, since, "u1"), vec![first_ew]);
+    assert!(failures_since(&engine, since).is_empty());
+}
+
+#[test]
 fn a_remove_closes_the_window_as_the_user_would() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, _) = world(true);
@@ -415,8 +441,16 @@ fn a_remove_for_one_profile_leaves_a_window_that_holds_another() {
     let (app, engine, _) = world(true);
     let second = new_window(&app, "https://b.test/");
     let second_ew = app.engine_window(&second).unwrap();
-    let holder = app.store().snapshot().window(second.as_str()).unwrap().tab_ids[0].clone();
-    let own = app.engine_profile_of(&holder).expect("the window's profile");
+    let holder = app
+        .store()
+        .snapshot()
+        .window(second.as_str())
+        .unwrap()
+        .tab_ids[0]
+        .clone();
+    let own = app
+        .engine_profile_of(&holder)
+        .expect("the window's profile");
     let other = EngineProfileId::from_raw(own.get() + 1_000).unwrap();
     let since = engine.calls().len();
     ask(

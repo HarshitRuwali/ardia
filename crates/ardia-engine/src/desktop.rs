@@ -146,7 +146,6 @@ pub trait DesktopTransport: Send + Sync + 'static {
     fn stop(&self) {}
 }
 
-
 const NO_HIDDEN_WINDOWS: &str = "create engine windows here: attach the app's window instead";
 
 const FIRST_HIDDEN_PARENT: u64 = 1 << 62;

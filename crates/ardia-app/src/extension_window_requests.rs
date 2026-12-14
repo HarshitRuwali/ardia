@@ -373,7 +373,9 @@ impl AppCoordinator {
         let window = self.extension_target(engine_window)?;
         if let Some(profile) = profile {
             let state = self.store().snapshot();
-            let listed = state.window(window.as_str()).ok_or("that window is closing")?;
+            let listed = state
+                .window(window.as_str())
+                .ok_or("that window is closing")?;
             if listed
                 .tab_ids
                 .iter()
