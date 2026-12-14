@@ -198,6 +198,11 @@ fn open_url_arg(arg: &str) -> Option<String> {
     local_path_to_file_url(arg)
 }
 
+fn is_single_dash_launch_window(arg: &str) -> bool {
+    arg.starts_with('-')
+        && crate::launch_open::launch_window_switch(std::slice::from_ref(&arg)).is_some()
+}
+
 fn is_cocoa_default(arg: &str) -> bool {
     let mut chars = arg.chars();
     chars.next() == Some('-')
@@ -566,7 +571,10 @@ pub fn parse(
                 Err(outcome) => return outcome,
             },
             _ if arg.starts_with("-psn_") => {}
-            _ if arg.starts_with("--") || is_single_dash_user_data_dir(&arg) => {
+            _ if arg.starts_with("--")
+                || is_single_dash_user_data_dir(&arg)
+                || is_single_dash_launch_window(&arg) =>
+            {
                 if let Some(named) = named_engine_dir(&arg) {
                     named_engine = Some(named);
                 }
@@ -1019,6 +1027,23 @@ mod tests {
                 .to_args()
                 .contains(&"--enable-logging=stderr".to_owned())
         );
+    }
+
+    #[test]
+    fn single_dash_launch_window_switches_stay_switches_and_keep_the_next_link() {
+        let home = [("HOME", "/Users/x")];
+        let private = config(&["-incognito", "https://a.test/", "https://b.test/"], &home);
+        assert_eq!(private.switches, ["-incognito"]);
+        assert_eq!(private.open_urls, ["https://a.test/", "https://b.test/"]);
+        let window = config(&["-new-window", "https://c.test/"], &home);
+        assert_eq!(window.switches, ["-new-window"]);
+        assert_eq!(window.open_urls, ["https://c.test/"]);
+        let cocoa = config(
+            &["-NSDocumentRevisionsDebugMode", "YES", "https://d.test/"],
+            &home,
+        );
+        assert!(cocoa.switches.is_empty());
+        assert_eq!(cocoa.open_urls, ["https://d.test/"]);
     }
 
     #[test]

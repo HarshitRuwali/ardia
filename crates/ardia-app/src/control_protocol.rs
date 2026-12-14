@@ -432,9 +432,9 @@ pub const CATALOG: &[MethodSpec] = &[
         name: OPEN_WINDOW,
         area: "windows",
         mutates: true,
-        description: "Open a new window for a launch, private when asked, with up to 64 links or search text in its tabs.",
+        description: "Open a new window for a launch, private when asked, with up to 64 links or search text in its tabs. A regular window's first link is asked of tab.opening first: refused when it cancels every link, pending while a hook program decides.",
         params: || json!({ "type": "object", "properties": { "private": { "type": "boolean" }, "urls": { "type": "array", "items": { "type": "string" }, "maxItems": 64 } }, "additionalProperties": false }),
-        result: "{ opened }",
+        result: "{ opened, links, pending? }",
     },
     MethodSpec {
         name: OPEN_QUEUED,

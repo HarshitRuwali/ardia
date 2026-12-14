@@ -2696,7 +2696,10 @@ prerequisite for naming the Linux executable `ardia`.
   same allowlist as links from other apps (`admit_incoming_url`, so `data:`, `view-source:` and most engine pages are
   refused), each tab placed after the last so the window keeps their order wherever new tabs go. A window opens the links it
   admits and answers how many (`links`), so a launch with an `https` link and a `mailto:` one still opens the `https`
-  one and reports the other as refused; it opens nothing only when it admits none. A running Ardia
+  one and reports the other as refused; it opens nothing only when it admits none. A regular window's first link is
+  asked of `tab.opening` first, as a link from another app is: a cancelled link is skipped and the next one asked, a
+  window whose every link is cancelled answers `refused`, and while a hook program is still deciding the answer is
+  `{opened: false, pending: true}`. A running Ardia
   from before `open_window` answers either way above, and the launch falls back to the old answer: a bare launch reports it
   as running, one with a window switch is refused for it, and one with links the shell doesn't take still hands over
   the ones it does, one `open_url` at a time, and reports the rest. An argument Chromium couldn't read as a URL never
