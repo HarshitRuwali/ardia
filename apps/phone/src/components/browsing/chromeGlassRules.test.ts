@@ -754,6 +754,7 @@ test("high-frequency deck, start, Reader, mini player and Duo chrome controls di
   assert.equal(findNodes(startCircleTree, (el) => el.type === PressInPlace)[0]!.props.scales, false, "StartCircleButton disables press scale squish");
 
   const deckBottomBar = loadModule("../tabs/DeckBottomBar.tsx", {
+    "react-native-gesture-handler": { GestureDetector: Stub("GestureDetector") },
     react,
     "../ui/IncognitoEyes": { IncognitoEyes: Stub("IncognitoEyes") },
     "../../lib/sharedWords": { actionWords: { newTab: "New Tab" }, destinationWords: { spaces: "Spaces" }, incognitoWords: { closeIncognitoTabs: "Close" } },
@@ -953,7 +954,7 @@ test("high-frequency deck, start, Reader, mini player and Duo chrome controls di
     "react-native": { Image, Platform: { OS: "ios" }, StyleSheet: { create: <T,>(s: T) => s }, Text, useWindowDimensions: () => ({ width: 390, fontScale: 1 }), View },
     "react-native-reanimated": { __esModule: true, default: { View: AnimatedView }, useAnimatedStyle: () => ({}), useSharedValue: (v: unknown) => ({ value: v }) },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 59, right: 0, bottom: 34, left: 0 }) },
-    "../../lib/deckGeometry": { floatingBarCenter: () => 40 },
+    "../../lib/deckGeometry": { collapsedPillCenter: () => 40, floatingBarCenter: () => 40 },
     "../../state/search/omnibox": { display: () => ({ host: "music.example.com" }) },
     "../../state/media/copy": { MINI_PLAYER_WORDS: { open: (t: string) => `Open ${t}`, openHint: "Opens tab", pause: "Pause", play: "Play", close: "Close", previous: "Previous", next: "Next", back: (s: number) => `Back ${s}`, forward: (s: number) => `Forward ${s}`, pictureInPicture: "PiP", leavePictureInPicture: "Leave PiP" } },
     "../../state/media/nowPlaying": {

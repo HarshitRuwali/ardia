@@ -2,7 +2,7 @@ use ardia_theme::WindowTreatment;
 use gpui::{
     App, BackdropAppearance, BackdropGradient, BackdropGradients, Bounds, BoxShadow, Div,
     GrainLayer, IntoElement, Pixels, RenderOnce, Styled, VisualEffectLayers, VisualEffectMaterial,
-    VisualEffectState, Window, div, prelude::*,
+    Window, div, prelude::*,
 };
 
 use crate::look::Look;
@@ -62,22 +62,16 @@ impl RenderOnce for SidebarBackdrop {
         let fallback = themed_fill(&self.treatment, self.window, vibrancy_under(self.dark));
         let id = self.id;
         let radius = self.radius;
-        gpui::visual_effect(backdrop.material)
-            .id(id)
-            .debug_selector(move || id.to_owned())
-            .absolute()
-            .inset_0()
-            .rounded(px(radius))
-            .state(if self.keep_active {
-                VisualEffectState::Active
-            } else {
-                VisualEffectState::FollowsWindowActiveState
-            })
-            .emphasized(true)
-            .appearance(backdrop.appearance)
-            .layers(backdrop.layers)
-            .bg(fallback.under)
-            .children(self.painted.map(|painted| panel_element(painted, radius)))
+        crate::primitives::glass::vibrancy_backdrop(
+            backdrop.material,
+            id,
+            radius,
+            self.keep_active,
+            backdrop.appearance,
+            backdrop.layers,
+            fallback.under,
+        )
+        .children(self.painted.map(|painted| panel_element(painted, radius)))
     }
 }
 
@@ -96,6 +90,48 @@ pub fn panel_rim(look: &Look, radius: f32) -> Div {
         .rounded(px(radius))
         .border(px(PANEL_RIM))
         .border_color(hsla(look.surface().theme.roles.panel_border))
+}
+
+pub struct FloatingCard {
+    pub backdrop_id: &'static str,
+    pub window: [f32; 2],
+    pub rect: Rect,
+    pub radius: f32,
+    pub keep_active: bool,
+    pub painted: Option<PanelFallback>,
+}
+
+pub fn floating_card(
+    shell: gpui::Stateful<Div>,
+    look: &Look,
+    card: FloatingCard,
+    body: impl IntoElement,
+) -> gpui::Stateful<Div> {
+    let FloatingCard {
+        backdrop_id,
+        window,
+        rect,
+        radius,
+        keep_active,
+        painted,
+    } = card;
+    shell
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.w))
+        .h(px(rect.h))
+        .rounded(px(radius))
+        .occlude()
+        .child(crate::content::web_slot::page_hole(radius))
+        .shadow(panel_shadow(look))
+        .child(
+            SidebarBackdrop::new(backdrop_id, look, window, rect, radius)
+                .keep_active(keep_active)
+                .painted(painted),
+        )
+        .child(body)
+        .child(panel_rim(look, radius))
 }
 
 pub const UNMEASURED_HEIGHT: f32 = 120.0;

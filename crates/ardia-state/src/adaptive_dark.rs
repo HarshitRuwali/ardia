@@ -1,75 +1,48 @@
+pub use ardia_browsing_core::adaptive_dark::{
+    MAX_HOST_BYTES, MAX_SITES, SITES_KEY, SiteChoice, ToggleSiteError, covers_url,
+    darkened_background, site_of, valid_site,
+};
+use ardia_theme::RgbaColor;
 use indexmap::IndexMap;
 
+use crate::model::PageEngine;
 use crate::settings::SettingsPatch;
 use crate::state::BrowserState;
-
-pub const MAX_SITES: usize = 4096;
-pub const MAX_HOST_BYTES: usize = 253;
-pub const SITES_KEY: &str = "adaptiveDarkModeSites";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SiteChoice {
-    Default,
-    On,
-    Off,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToggleSiteError {
-    InvalidSite,
-    LimitReached,
-}
-
-pub fn site_of(url: &str) -> Option<String> {
-    let lower = url.trim().to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if host.starts_with('[') {
-        format!("{}]", host.split(']').next()?)
-    } else {
-        host.split(':').next()?.to_owned()
-    };
-    valid_site(&host).then_some(host)
-}
-
-pub fn valid_site(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= MAX_HOST_BYTES
-        && host.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'[' | b']')
-        })
-}
-
-pub fn covers_url(url: &str) -> bool {
-    let lower = url.trim_start().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("file://")
-}
+use crate::tabs::Tab;
 
 pub fn site_choice(state: &BrowserState, url: &str) -> SiteChoice {
-    let Some(site) = site_of(url) else {
-        return SiteChoice::Default;
-    };
-    match state.settings.adaptive_dark_mode_sites.get(&site) {
-        Some(true) => SiteChoice::On,
-        Some(false) => SiteChoice::Off,
-        None => SiteChoice::Default,
-    }
+    ardia_browsing_core::adaptive_dark::site_choice_for(url, |site| {
+        state.settings.adaptive_dark_mode_sites.get(site).copied()
+    })
 }
 
 pub fn chosen_for(state: &BrowserState, url: &str) -> bool {
-    match site_choice(state, url) {
-        SiteChoice::On => true,
-        SiteChoice::Off => false,
-        SiteChoice::Default => state.settings.adaptive_dark_mode,
-    }
+    ardia_browsing_core::adaptive_dark::chosen_for(url, state.settings.adaptive_dark_mode, |site| {
+        state.settings.adaptive_dark_mode_sites.get(site).copied()
+    })
 }
 
 pub fn adapts(state: &BrowserState, url: &str, app_dark: bool) -> bool {
-    app_dark && covers_url(url) && chosen_for(state, url)
+    ardia_browsing_core::adaptive_dark::adapts(
+        url,
+        app_dark,
+        state.settings.adaptive_dark_mode,
+        |site| state.settings.adaptive_dark_mode_sites.get(site).copied(),
+    )
+}
+
+pub fn darkens_tab(state: &BrowserState, tab: &Tab, app_dark: bool) -> bool {
+    adapts(state, &tab.url, app_dark)
+        && crate::engines::page_engine_of(state, tab) == PageEngine::Chromium
+}
+
+pub fn page_tint(state: &BrowserState, tab: &Tab, app_dark: bool) -> Option<RgbaColor> {
+    let color = tab.live.theme_color?;
+    Some(if darkens_tab(state, tab, app_dark) {
+        darkened_background(color)
+    } else {
+        color
+    })
 }
 
 pub fn sites_with(
@@ -91,31 +64,28 @@ pub fn toggle_site_patch(
     state: &BrowserState,
     url: &str,
 ) -> Result<(SettingsPatch, bool), ToggleSiteError> {
-    let site = site_of(url).ok_or(ToggleSiteError::InvalidSite)?;
-    let on = !chosen_for(state, url);
     let settings = &state.settings;
-    if on != settings.adaptive_dark_mode
-        && !settings.adaptive_dark_mode_sites.contains_key(&site)
-        && settings.adaptive_dark_mode_sites.len() >= MAX_SITES
-    {
-        return Err(ToggleSiteError::LimitReached);
-    }
+    let toggle = ardia_browsing_core::adaptive_dark::toggle_site(
+        url,
+        settings.adaptive_dark_mode,
+        settings.adaptive_dark_mode_sites.len(),
+        |site| settings.adaptive_dark_mode_sites.get(site).copied(),
+    )?;
     let sites = sites_with(
         &settings.adaptive_dark_mode_sites,
-        &site,
-        on,
+        &toggle.site,
+        toggle.on,
         settings.adaptive_dark_mode,
     );
-    Ok((SettingsPatch::new().set(SITES_KEY, sites), on))
+    Ok((SettingsPatch::new().set(SITES_KEY, sites), toggle.on))
 }
 
 pub(crate) fn normalize_sites(sites: IndexMap<String, bool>) -> IndexMap<String, bool> {
     let mut normalized = IndexMap::new();
-    for (mut site, on) in sites {
-        if !valid_site(&site) {
+    for (site, on) in sites {
+        let Some(site) = ardia_browsing_core::adaptive_dark::normalize_site(&site) else {
             continue;
-        }
-        site.make_ascii_lowercase();
+        };
         if normalized.len() < MAX_SITES || normalized.contains_key(&site) {
             normalized.insert(site, on);
         }
@@ -142,6 +112,135 @@ mod tests {
             ..BrowserState::default()
         }
     }
+
+    fn page(url: &str, tint: Option<RgbaColor>, engine: Option<PageEngine>) -> Tab {
+        let mut tab = Tab::new(
+            crate::TabId::new("t1"),
+            crate::WindowId::new("w1"),
+            crate::ProfileId::new("p1"),
+            url,
+            0,
+        );
+        tab.live.theme_color = tint;
+        tab.engine = engine;
+        tab
+    }
+
+    fn hex(color: RgbaColor) -> String {
+        color.to_hex_rgb().to_ascii_lowercase()
+    }
+
+    #[test]
+    fn a_light_page_tint_darkens_like_the_page_when_adaptive_dark_mode_adapts_it() {
+        let on = state_with(true, &[]);
+        let white = page("https://light.example/", Some(RgbaColor::WHITE), None);
+        let shown = page_tint(&on, &white, true).expect("a tint");
+        assert_eq!(hex(shown), "#121212");
+        assert!(!shown.is_light());
+        let meta = page(
+            "https://light.example/",
+            Some(RgbaColor::hex(0xF1F3F4)),
+            None,
+        );
+        assert!(!page_tint(&on, &meta, true).expect("a tint").is_light());
+        let brand = page(
+            "https://light.example/",
+            Some(RgbaColor::hex(0xE8F0FE)),
+            None,
+        );
+        let darkened = page_tint(&on, &brand, true).expect("a tint");
+        assert!(!darkened.is_light());
+        assert!(darkened.b > darkened.r, "the hue survives the darkening");
+    }
+
+    #[test]
+    fn the_page_tint_is_the_sites_own_when_adaptive_dark_mode_leaves_the_page_alone() {
+        let white = page("https://light.example/", Some(RgbaColor::WHITE), None);
+        let off = state_with(false, &[]);
+        assert_eq!(page_tint(&off, &white, true), Some(RgbaColor::WHITE));
+        let on = state_with(true, &[]);
+        assert_eq!(page_tint(&on, &white, false), Some(RgbaColor::WHITE));
+        let site_off = state_with(true, &[("light.example", false)]);
+        assert_eq!(page_tint(&site_off, &white, true), Some(RgbaColor::WHITE));
+        let webkit = page(
+            "https://light.example/",
+            Some(RgbaColor::WHITE),
+            Some(PageEngine::Webkit),
+        );
+        assert_eq!(page_tint(&on, &webkit, true), Some(RgbaColor::WHITE));
+        let internal = page("ardia://settings", Some(RgbaColor::WHITE), None);
+        assert_eq!(page_tint(&on, &internal, true), Some(RgbaColor::WHITE));
+        assert_eq!(
+            page_tint(&on, &page("https://light.example/", None, None), true),
+            None
+        );
+    }
+
+    #[test]
+    fn a_natively_dark_page_keeps_its_tint_under_adaptive_dark_mode() {
+        let on = state_with(true, &[]);
+        for dark in [0x0D1117, 0x1E5A3C, 0x202124, 0xCC0000] {
+            let tint = RgbaColor::hex(dark);
+            let tab = page("https://dark.example/", Some(tint), None);
+            assert_eq!(page_tint(&on, &tab, true), Some(tint), "{dark:06x}");
+        }
+    }
+
+    #[test]
+    fn darkening_paints_exactly_what_blink_paints() {
+        for (page, painted) in BLINK_PAINTED {
+            assert_eq!(
+                hex(darkened_background(RgbaColor::hex(page))),
+                format!("#{painted:06x}"),
+                "#{page:06x}"
+            );
+        }
+        let translucent = darkened_background(RgbaColor::rgba8(255, 255, 255, 0.75));
+        assert_eq!(translucent.a, 0.75);
+    }
+
+    const BLINK_PAINTED: [(u32, u32); 40] = [
+        (0xFFFFFF, 0x121212),
+        (0xFAFAFA, 0x1F1F1F),
+        (0xF8F9FA, 0x1F2021),
+        (0xF1F3F4, 0x232425),
+        (0xEBEBEB, 0x2A2A2A),
+        (0xE0E0E0, 0x323232),
+        (0xDCDCDC, 0x353535),
+        (0xD4D4D4, 0x3B3B3B),
+        (0xCECECE, 0x404040),
+        (0xCDCDCD, 0xCDCDCD),
+        (0xD1CDCD, 0x434040),
+        (0xCFCDCD, 0xCFCDCD),
+        (0xE8F0FE, 0x212732),
+        (0xFEF7E0, 0x25210F),
+        (0xFCE8E6, 0x332524),
+        (0xE6F4EA, 0x1E2821),
+        (0xF5F5DC, 0x242512),
+        (0xFFE4C4, 0x39280F),
+        (0xFFD0D0, 0x4F2B2D),
+        (0xE0FFE0, 0x0E2610),
+        (0xFFEB3B, 0x382C00),
+        (0xFFFF00, 0x2D2400),
+        (0x00FFFF, 0x00FFFF),
+        (0xA0C4FF, 0xA0C4FF),
+        (0x808080, 0x808080),
+        (0x1A73E8, 0x1A73E8),
+        (0xF0F0F0, 0x262626),
+        (0xF1F1F1, 0x252525),
+        (0xF2F2F2, 0x252525),
+        (0xF3F3F3, 0x242424),
+        (0xF4F4F4, 0x232323),
+        (0xF5F5F5, 0x222222),
+        (0xF6F6F6, 0x222222),
+        (0xF7F7F7, 0x212121),
+        (0xF8F8F8, 0x202020),
+        (0xF9F9F9, 0x121212),
+        (0xFBFBFB, 0x121212),
+        (0xFCFCFC, 0x121212),
+        (0xFDFDFD, 0x1D1D1D),
+        (0xFEFEFE, 0x121212),
+    ];
 
     #[test]
     fn a_site_is_its_exact_lowercase_host() {

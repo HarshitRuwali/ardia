@@ -136,6 +136,51 @@ impl SitePage {
         *self == SitePage::default()
     }
 
+    pub fn on_screen(&self, new_tab_page: bool, new_tab_over_page: bool) -> SitePage {
+        let SitePage {
+            permission,
+            password,
+            autofill,
+            external_app,
+            verification,
+            device,
+            engine_offer,
+            popups,
+        } = self;
+        SitePage {
+            permission: permission.clone().filter(|_| !new_tab_page),
+            password: password.clone(),
+            autofill: autofill.clone(),
+            external_app: external_app
+                .clone()
+                .filter(|_| !(new_tab_page && new_tab_over_page)),
+            verification: verification.clone(),
+            device: device.clone().filter(|_| !new_tab_page),
+            engine_offer: engine_offer.clone().filter(|_| !new_tab_page),
+            popups: popups.clone(),
+        }
+    }
+
+    pub fn waits_for_answer(&self) -> bool {
+        let SitePage {
+            permission,
+            password,
+            autofill,
+            external_app,
+            verification,
+            device,
+            engine_offer,
+            popups: _,
+        } = self;
+        permission.is_some()
+            || password.is_some()
+            || autofill.is_some()
+            || external_app.is_some()
+            || verification.is_some()
+            || device.is_some()
+            || engine_offer.is_some()
+    }
+
     pub fn from_prompts(tab: &Tab) -> SitePage {
         let mut page = SitePage::default();
         for (index, prompt) in tab.live.prompts.iter().enumerate() {
@@ -685,7 +730,7 @@ pub(super) fn toggle_adaptive_dark(
                 crate::i18n::t("Adaptive Dark Mode has reached its site limit."),
                 ToastKind::Error,
                 None,
-                ardia_state::store::now_ms(),
+                crate::sidebar::motion_clock::now_ms(),
             );
             return vec![Msg::Store(ardia_state::Action::PushToast {
                 window: window.clone(),
@@ -1247,6 +1292,33 @@ pub fn selection_place(
     let center = (rect.x + rect.width / 2.0) * zoom;
     let x = (center - width / 2.0).min(area.0 - width - 8.0).max(8.0);
     Some(SelectionPlace { x, y, above })
+}
+
+pub fn selection_place_clear_of(
+    rect: SelectionRect,
+    zoom: f32,
+    area: (f32, f32),
+    width: f32,
+    plate: Option<crate::window::layout::Rect>,
+) -> Option<SelectionPlace> {
+    let place = selection_place(rect, zoom, area, width)?;
+    let Some(plate) = plate.filter(|plate| {
+        place.x < plate.right()
+            && place.x + width > plate.x
+            && place.y < plate.bottom()
+            && place.y + SELECTION_BAR_HEIGHT > plate.y
+    }) else {
+        return Some(place);
+    };
+    let below = (rect.y + rect.height) * zoom + SELECTION_GAP;
+    let y = below
+        .max(plate.bottom() + SELECTION_GAP)
+        .min(area.1 - SELECTION_BAR_HEIGHT - 4.0);
+    Some(SelectionPlace {
+        x: place.x,
+        y,
+        above: false,
+    })
 }
 
 pub const PROMPT_INPUT_DELAY_MS: u64 = 500;

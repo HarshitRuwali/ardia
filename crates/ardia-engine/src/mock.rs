@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
+
+mod capture_fixtures;
+mod services;
 
 use crate::BrowserEngine;
 use crate::commands::*;
@@ -14,7 +15,7 @@ use crate::policy::{
     ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
 };
 use crate::reply::{Reply, Responder};
-use crate::services::{SecretValue, ServiceArgs, ServiceName, parse_service_reply, wipe_value};
+use crate::services::SecretValue;
 use crate::types::*;
 
 pub type ServiceHandler = Arc<dyn Fn(&str, &Value) -> EngineResult<Value> + Send + Sync>;
@@ -139,6 +140,7 @@ struct MockState {
     leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
     chosen_files: Vec<PathBuf>,
     refuses_popup_windows: bool,
+    refused_captures: HashSet<EngineTabId>,
     gone_frames: HashSet<String>,
     refuses_terminate_answers: bool,
     refuses_prompt_answers: bool,
@@ -918,6 +920,22 @@ impl MockBrowserEngine {
         self.bus.publish(EngineEvent::TabOffered { offer });
     }
 
+    pub fn simulate_extension_tab(
+        &self,
+        window: EngineWindowId,
+        profile: EngineProfileId,
+        url: &str,
+    ) -> EngineResult<EngineTabId> {
+        let mut events = Vec::new();
+        let tab = {
+            let mut state = self.state.lock();
+            state.window(window)?;
+            state.add_tab(window, url, profile, false, &mut events)
+        };
+        self.publish_all(events);
+        Ok(tab)
+    }
+
     pub fn simulate_link_tab(
         &self,
         window: EngineWindowId,
@@ -941,44 +959,6 @@ impl MockBrowserEngine {
             disposition: disposition.to_owned(),
         });
         Ok(tab)
-    }
-
-    fn run_service(
-        &self,
-        name: &str,
-        profile_dir: &str,
-        args_json: &str,
-        secret: bool,
-    ) -> EngineResult<Value> {
-        let name = ServiceName::new(name)?;
-        if name.is_secret() && !secret {
-            return Err(EngineError::bad_argument(format!(
-                "{} carries secrets: use call_service_secret",
-                name.as_str()
-            )));
-        }
-        let args = ServiceArgs::json(args_json)?;
-        let mut parsed: Value = serde_json::from_str(args.as_str())
-            .map_err(|error| EngineError::bad_argument(error.to_string()))?;
-        self.record(MockCall::Service {
-            name: name.as_str().to_owned(),
-            profile_dir: profile_dir.to_owned(),
-            args: if secret {
-                json!("<secret>")
-            } else {
-                parsed.clone()
-            },
-        });
-        let handler = self.services.read().get(name.as_str()).cloned();
-        let answer = match handler {
-            Some(handler) => handler(profile_dir, &parsed)
-                .and_then(|value| parse_service_reply(name.as_str(), Some(&value.to_string()))),
-            None => Err(EngineError::MissingService(name.as_str().to_owned())),
-        };
-        if secret {
-            wipe_value(&mut parsed);
-        }
-        answer
     }
 
     pub fn simulate_page_message(
@@ -1305,7 +1285,7 @@ impl BrowserEngine for MockBrowserEngine {
                 state.pages_pick_display_media = *enabled
             }
             GlobalCommand::AllowDesktopCapture { tab, .. } => {
-                state.tab(*tab)?;
+                state.grant_capture(*tab)?;
             }
             GlobalCommand::AnswerTerminate { .. } if state.refuses_terminate_answers => {
                 return Err(EngineError::failed("the engine refused the answer"));
@@ -2638,6 +2618,15 @@ impl BrowserEngine for MockBrowserEngine {
         self.gate.pass(
             kind,
             Reply::ready(self.run_service(name, profile_dir, args_json, false)),
+        )
+    }
+
+    fn call_service_raw(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Vec<u8>> {
+        let kind = crate::mock_gate::HeldKind::service(name, profile_dir, args_json);
+        let result = self.run_service(name, profile_dir, args_json, false);
+        self.gate.pass(
+            kind,
+            Reply::ready(result.map(|value| value.to_string().into_bytes())),
         )
     }
 

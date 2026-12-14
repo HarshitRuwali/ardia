@@ -14,6 +14,7 @@ use gpui::{Hsla, SharedString};
 use crate::keybindings::hint;
 use crate::msg::{Msg, RenameTarget};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
+pub use crate::popovers::menu_symbols::with_symbols;
 use crate::popovers::tab_menu_extras::{
     TabExtras, container_entries, new_tab_container_entries, pip_entries, unread_entries,
 };
@@ -29,7 +30,7 @@ fn hint_when(on: bool, state: &BrowserState, id: &str) -> Option<String> {
     if on { hint(state, id) } else { None }
 }
 
-fn plural(n: usize, word: &str) -> String {
+pub(crate) fn plural(n: usize, word: &str) -> String {
     if n == 1 {
         format!("1 {word}")
     } else {
@@ -39,9 +40,9 @@ fn plural(n: usize, word: &str) -> String {
 
 pub fn copied_link_message(url: &str) -> &'static str {
     if clean_url(url) != url {
-        "Copied a clean link without trackers"
+        crate::i18n::t("Copied a clean link without trackers")
     } else {
-        "Copied Current URL"
+        crate::i18n::t("Copied Current URL")
     }
 }
 
@@ -448,37 +449,6 @@ pub const SIDEBAR_SYMBOLS: &[(&str, &str)] = &[
     ("closeDuplicates", "square.on.square"),
     ("closeAll", "xmark"),
 ];
-
-fn symbol_for(key: &str, table: &[(&str, &'static str)]) -> Option<&'static str> {
-    table.iter().find(|(k, _)| *k == key).map(|(_, s)| *s)
-}
-
-fn item_with_symbol(mut item: MenuItem, table: &[(&str, &'static str)]) -> MenuItem {
-    if let Some(symbol) = symbol_for(&item.key, table) {
-        item.symbol = Some(SharedString::new_static(symbol));
-    }
-    item.alternate = item
-        .alternate
-        .map(|alternate| Box::new(item_with_symbol(*alternate, table)));
-    item
-}
-
-pub fn with_symbols(entries: Vec<MenuEntry>, table: &[(&str, &'static str)]) -> Vec<MenuEntry> {
-    entries
-        .into_iter()
-        .map(|entry| match entry {
-            MenuEntry::Item(item) => MenuEntry::Item(item_with_symbol(item, table)),
-            MenuEntry::Submenu(mut sub) => {
-                if let Some(symbol) = symbol_for(&sub.key, table) {
-                    sub.symbol = Some(SharedString::new_static(symbol));
-                }
-                sub.children = with_symbols(sub.children, table);
-                MenuEntry::Submenu(sub)
-            }
-            other => other,
-        })
-        .collect()
-}
 
 pub const SEND_TAB: &str = "syncSendTab:";
 pub const OPEN_SYNCED_TAB: &str = "syncOpenTab:";
@@ -1372,7 +1342,7 @@ const GROUP_COLOR_ORDER: [GroupColor; 9] = [
     GroupColor::Orange,
 ];
 
-fn color_name(color: GroupColor) -> &'static str {
+pub(crate) fn color_name(color: GroupColor) -> &'static str {
     match color {
         GroupColor::Grey => "Grey",
         GroupColor::Blue => "Blue",

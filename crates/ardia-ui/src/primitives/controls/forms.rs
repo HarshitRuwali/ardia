@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::scale::px;
+use crate::sidebar::motion_clock;
 use gpui::{
     AnyElement, App, Bounds, DragMoveEvent, ElementId, Hsla, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div,
@@ -17,7 +18,7 @@ use crate::primitives::icons::{Icon, icon};
 use crate::primitives::tokens::press_scale;
 use crate::primitives::tokens::{
     Curve, DISABLED_OPACITY, SNAPPY, SpringPair, THICK_HAIRLINE, Tween, capsule, duration,
-    hover_fade, line_height, radius, space, swatch, type_size,
+    hover_fade, line_height, radius, space, spacing, swatch, type_size,
 };
 
 use super::*;
@@ -216,7 +217,7 @@ impl Toggle {
 
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let now = Instant::now();
+        let now = motion_clock::now();
         let on = self.on;
         let look = self.look;
         let m = look.metrics();
@@ -249,7 +250,7 @@ impl RenderOnce for Toggle {
                 this.on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     let next = state.update(cx, |motion, cx| {
-                        let next = motion.press(Instant::now(), asks_first);
+                        let next = motion.press(motion_clock::now(), asks_first);
                         cx.notify();
                         next
                     });
@@ -540,8 +541,8 @@ impl SegmentedMotion {
         if selected == self.shown {
             return;
         }
-        let from = if self.thumb.running(now, SNAPPY) {
-            Some(self.thumb.value(now, SNAPPY))
+        let from = if self.thumb.running(now) {
+            Some(self.thumb.value(now))
         } else {
             self.slot(self.shown)
         };
@@ -606,7 +607,7 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use segmented_metrics as seg;
-        let now = Instant::now();
+        let now = motion_clock::now();
         let reduce = cx.reduce_motion();
         let p = self.p;
         let selected = self.selected;
@@ -620,10 +621,7 @@ impl RenderOnce for Segmented {
         let (slots, row_left, thumb) = state.update(cx, |motion, _| {
             motion.slots.borrow_mut().resize(count, None);
             motion.sync(selected, now, reduce);
-            let thumb = motion
-                .thumb
-                .running(now, SNAPPY)
-                .then(|| motion.thumb.value(now, SNAPPY));
+            let thumb = motion.thumb.running(now).then(|| motion.thumb.value(now));
             (Rc::clone(&motion.slots), Rc::clone(&motion.row_left), thumb)
         });
         if thumb.is_some() {
@@ -709,7 +707,7 @@ impl RenderOnce for Segmented {
                                     .items_center()
                                     .justify_center()
                                     .when(image, |this| this.w(px(seg::IMAGE_WIDTH)))
-                                    .when(!image, |this| this.px(px(space::M)))
+                                    .when(!image, |this| this.px(px(spacing(space::M))))
                                     .when(fill && !image, |this| this.flex_1())
                                     .when(on && thumb.is_none(), |this| {
                                         this.rounded(px(thumb_radius)).bg(p.form_accent)
@@ -979,7 +977,7 @@ impl RenderOnce for Checkbox {
         })
         .flex()
         .items_center()
-        .gap(px(space::M))
+        .gap(px(spacing(space::M)))
         .text_size(px(type_size::body()))
         .text_color(p.text)
         .when(self.disabled, |this| {
@@ -1011,7 +1009,7 @@ fn ring_check(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let now = Instant::now();
+    let now = motion_clock::now();
     let (side, glyph) = size.ring();
     let state = window.use_keyed_state(
         ElementId::NamedChild(std::sync::Arc::new(id), "ring".into()),
@@ -1247,7 +1245,7 @@ impl RenderOnce for Swatch {
                         .children(self.children),
                 );
         }
-        let now = Instant::now();
+        let now = motion_clock::now();
         let selected = self.selected;
         let state = window.use_keyed_state(self.id, cx, |_, _| SwatchMotion {
             selected,
@@ -1328,6 +1326,7 @@ pub struct PopUp {
     disabled: bool,
     native: bool,
     label: Option<SharedString>,
+    widest_of: Vec<SharedString>,
     p: Palette,
     on_click: Option<ClickHandler>,
 }
@@ -1345,9 +1344,15 @@ impl PopUp {
             disabled: false,
             native: false,
             label: None,
+            widest_of: Vec::new(),
             p: *p,
             on_click: None,
         }
+    }
+
+    pub fn widest_of(mut self, choices: Vec<SharedString>) -> Self {
+        self.widest_of = choices;
+        self
     }
 
     pub fn min_width(mut self, min_width: f32) -> Self {
@@ -1414,11 +1419,13 @@ impl RenderOnce for PopUp {
             .when_some(self.on_click.filter(|_| enabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             });
+        let fitted = plain_width_of_widest(&self.widest_of, window);
         base.max_w(px(m::PLAIN_MAX_WIDTH))
-            .pl(px(space::S))
-            .pr(px(space::XXS))
+            .when_some(fitted, |this, width| this.min_w(px(width)))
+            .pl(px(spacing(space::S)))
+            .pr(px(spacing(space::XXS)))
             .justify_end()
-            .gap(px(space::XS))
+            .gap(px(spacing(space::XS)))
             .child(div().flex_shrink(1.).min_w_0().truncate().child(self.title))
             .child(
                 div()
@@ -1435,6 +1442,10 @@ impl RenderOnce for PopUp {
             })
             .into_any_element()
     }
+}
+
+fn plain_width_of_widest(choices: &[SharedString], window: &mut Window) -> Option<f32> {
+    super::popup_width::plain_width_of_widest(choices, window)
 }
 
 impl PopUp {
@@ -1468,9 +1479,9 @@ impl PopUp {
             .flex()
             .flex_row()
             .items_center()
-            .pl(px(space::M))
-            .pr(px(space::XS))
-            .gap(px(space::S))
+            .pl(px(spacing(space::M)))
+            .pr(px(spacing(space::XS)))
+            .gap(px(spacing(space::S)))
             .bg(fill)
             .border(px(THICK_HAIRLINE))
             .border_color(p.control_border)
@@ -1519,8 +1530,8 @@ fn pressing(
     cx: &mut App,
 ) -> (gpui::Stateful<gpui::Div>, Interaction) {
     let state = press_state(&key, window, cx);
-    let shown = resolve_interaction(&state, |_, _| false, true, window, cx);
-    (track_press(element, &state, scale, cx), shown)
+    let shown = resolve_interaction(&state, scale, |_, _| false, true, window, cx);
+    (track_press(element, &state), shown)
 }
 
 pub mod field_metrics {
@@ -1543,7 +1554,7 @@ pub fn field_box(p: &Palette) -> gpui::Div {
 pub fn text_field_box(p: &Palette, invalid: bool) -> gpui::Div {
     div()
         .h(px(field_metrics::TEXT_HEIGHT))
-        .px(px(space::M))
+        .px(px(spacing(space::M)))
         .rounded(px(radius::control()))
         .bg(p.field)
         .border(px(THICK_HAIRLINE))
@@ -1561,7 +1572,7 @@ pub fn text_field_box(p: &Palette, invalid: bool) -> gpui::Div {
 pub fn multiline_field_box(p: &Palette, invalid: bool) -> gpui::Div {
     text_field_box(p, invalid)
         .h(px(field_metrics::MULTILINE_HEIGHT))
-        .py(px(space::M))
+        .py(px(spacing(space::M)))
         .items_start()
         .line_height(px(line_height::PROSE_BODY))
 }

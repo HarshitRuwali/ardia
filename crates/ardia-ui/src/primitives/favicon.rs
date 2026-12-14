@@ -1,14 +1,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use crate::scale::px;
 use ardia_state::ProfileId;
 use base64::Engine as _;
 use gpui::{
-    AnyElement, FontWeight, Image, ImageFormat, IntoElement, ObjectFit, SharedString, div, img,
-    prelude::*,
+    AnyElement, FontWeight, Image, ImageFormat, IntoElement, ObjectFit, RenderImage, SharedString,
+    div, img, prelude::*,
 };
 
 use crate::host::UiHost;
@@ -59,22 +59,44 @@ impl<K: Eq + Hash + Clone, V> BoundedLru<K, V> {
         Some(&entry.value)
     }
 
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        let removed = self.entries.remove(key)?;
+        self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+        Some(removed.value)
+    }
+
     pub(crate) fn insert(&mut self, key: K, value: V) {
         self.insert_sized(key, value, 0);
     }
 
+    pub(crate) fn insert_evicting(&mut self, key: K, value: V, on_evict: impl FnMut(V)) {
+        self.insert_sized_evicting(key, value, 0, on_evict);
+    }
+
     pub(crate) fn insert_sized(&mut self, key: K, value: V, bytes: usize) {
+        self.insert_sized_evicting(key, value, bytes, |_| {});
+    }
+
+    pub(crate) fn insert_sized_evicting(
+        &mut self,
+        key: K,
+        value: V,
+        bytes: usize,
+        mut on_evict: impl FnMut(V),
+    ) {
         if let Some(previous) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(previous.bytes);
+            on_evict(previous.value);
         }
         if bytes > self.max_bytes {
+            on_evict(value);
             return;
         }
         if self.entries.len() >= self.cap {
-            self.evict_oldest_batch();
+            self.evict_oldest_batch(&mut on_evict);
         }
         if self.total_bytes > self.max_bytes - bytes {
-            self.evict_for_bytes(bytes);
+            self.evict_for_bytes(bytes, &mut on_evict);
         }
         self.clock = self.clock.wrapping_add(1);
         self.total_bytes = self.total_bytes.saturating_add(bytes);
@@ -105,7 +127,7 @@ impl<K: Eq + Hash + Clone, V> BoundedLru<K, V> {
         self.clock = 0;
     }
 
-    fn evict_oldest_batch(&mut self) {
+    fn evict_oldest_batch(&mut self, on_evict: &mut impl FnMut(V)) {
         let target_evict = (self.cap / 4).max(1).min(self.entries.len());
         let mut stamps: Vec<(u64, K)> = self
             .entries
@@ -117,11 +139,12 @@ impl<K: Eq + Hash + Clone, V> BoundedLru<K, V> {
         for (_, key) in stamps.into_iter().take(target_evict) {
             if let Some(removed) = self.entries.remove(&key) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                on_evict(removed.value);
             }
         }
     }
 
-    fn evict_for_bytes(&mut self, incoming: usize) {
+    fn evict_for_bytes(&mut self, incoming: usize, on_evict: &mut impl FnMut(V)) {
         let max_kept = self.max_bytes - incoming;
         let target = (self.max_bytes - self.max_bytes / 4).min(max_kept);
         let mut stamps: Vec<(u64, K)> = self
@@ -136,30 +159,41 @@ impl<K: Eq + Hash + Clone, V> BoundedLru<K, V> {
             }
             if let Some(removed) = self.entries.remove(&key) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                on_evict(removed.value);
             }
         }
     }
 }
 
-thread_local! {
-    static DECODED: RefCell<BoundedLru<u64, Option<Arc<Image>>>> =
-        RefCell::new(BoundedLru::with_max_bytes(MAX_CACHED, MAX_DECODED_BYTES));
-}
+mod pinned_site_icons;
+pub(crate) use pinned_site_icons::pinned_site_mark;
+pub use pinned_site_icons::{PinnedFace, pinned_tile_face};
 
-pub type InkFn = dyn Fn([u8; 4]) -> Option<Arc<Image>> + Send + Sync;
+mod data_uri;
+mod svg_icon;
+mod svg_variables;
+pub use svg_icon::{
+    MAX_SVG_ICON_BYTES, SVG_ICON_SIDE, cached_svg_icon, ink_context_paint, inked_svg_icon,
+    svg_icon_of_data_uri,
+};
+pub use data_uri::{
+    cached_data_theme, cached_data_uri, decode_data_uri, prime_data_uri, start_data_uri_decoder,
+};
+
+pub type InkFn = dyn Fn([u8; 4]) -> Option<Arc<RenderImage>> + Send + Sync;
 
 #[derive(Clone)]
 pub enum FaviconInker {
     Light(Arc<InkFn>),
-    DarkClassic(Arc<Image>),
+    DarkClassic(Arc<RenderImage>),
 }
 
 impl FaviconInker {
-    pub fn new(ink: impl Fn([u8; 4]) -> Option<Arc<Image>> + Send + Sync + 'static) -> Self {
+    pub fn new(ink: impl Fn([u8; 4]) -> Option<Arc<RenderImage>> + Send + Sync + 'static) -> Self {
         Self::Light(Arc::new(ink))
     }
 
-    pub fn ink(&self, color: [u8; 4]) -> Option<Arc<Image>> {
+    pub fn ink(&self, color: [u8; 4]) -> Option<Arc<RenderImage>> {
         match self {
             Self::Light(ink) => ink(color),
             Self::DarkClassic(_) => None,
@@ -195,9 +229,9 @@ pub fn template_ink(p: &Palette) -> Option<[u8; 4]> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Favicon {
-    Image(Arc<Image>),
+    Image(Arc<RenderImage>),
     Template {
-        image: Arc<Image>,
+        image: Arc<RenderImage>,
         inker: FaviconInker,
     },
     Remote {
@@ -281,19 +315,85 @@ fn data_uri_image(uri: &str) -> Option<(ImageFormat, Vec<u8>)> {
     Some((format, data_uri_payload(meta, payload)?))
 }
 
-pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
+fn data_uri_raster(uri: &str) -> Option<image::RgbaImage> {
     let (format, bytes) = data_uri_image(uri)?;
-    let raster = if format == ImageFormat::Svg {
-        svg_raster(&bytes, DATA_URI_SIDE)?
+    if format == ImageFormat::Svg {
+        svg_raster(&bytes, DATA_URI_SIDE)
     } else {
-        super::web_image::thumbnail(&bytes, DATA_URI_SIDE)?
-    };
+        super::web_image::thumbnail(&bytes, DATA_URI_SIDE)
+    }
+}
+
+pub fn encoded_data_uri(uri: &str) -> Option<Arc<Image>> {
+    let raster = data_uri_raster(uri)?;
     let mut png = std::io::Cursor::new(Vec::new());
     raster.write_to(&mut png, image::ImageFormat::Png).ok()?;
-    Some(Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        png.into_inner(),
-    )))
+    let image = Image::from_bytes(ImageFormat::Png, png.into_inner());
+    Some(Arc::new(image))
+}
+
+pub const FAVICON_TONES_KEPT: usize = 4096;
+
+fn favicon_tones()
+-> &'static parking_lot::Mutex<BoundedLru<gpui::ImageId, Option<ardia_theme::FaviconTone>>> {
+    static TONES: std::sync::OnceLock<
+        parking_lot::Mutex<BoundedLru<gpui::ImageId, Option<ardia_theme::FaviconTone>>>,
+    > = std::sync::OnceLock::new();
+    TONES.get_or_init(|| parking_lot::Mutex::new(BoundedLru::new(FAVICON_TONES_KEPT)))
+}
+
+pub fn tone_of_raster(raster: &image::RgbaImage) -> Option<ardia_theme::FaviconTone> {
+    ardia_theme::favicon_tone(ardia_theme::IconPixels {
+        width: raster.width() as usize,
+        height: raster.height() as usize,
+        rgba: raster.as_raw(),
+    })
+}
+
+pub fn render_image_from_rgba(raster: image::RgbaImage) -> Arc<RenderImage> {
+    let bgra = crate::content::drag_card::bgra_from_rgba(raster);
+    Arc::new(RenderImage::new([image::Frame::new(bgra)]))
+}
+
+pub fn favicon_from_rgba(raster: image::RgbaImage) -> Arc<RenderImage> {
+    let tone = tone_of_raster(&raster);
+    let image = render_image_from_rgba(raster);
+    favicon_tones().lock().insert(image.id, tone);
+    image
+}
+
+pub fn favicon_tone(image: &RenderImage) -> Option<ardia_theme::FaviconTone> {
+    if let Some(tone) = favicon_tones().lock().get(&image.id).copied() {
+        return tone;
+    }
+    let tone = tone_of_raster(&rgba_from_render_image(image)?);
+    favicon_tones().lock().insert(image.id, tone);
+    tone
+}
+
+pub fn rgba_from_render_image(image: &RenderImage) -> Option<image::RgbaImage> {
+    let size = image.size(0);
+    if size.width.0.max(size.height.0) as u32 > super::web_image::MAX_SOURCE_SIDE {
+        return None;
+    }
+    let bgra = image::RgbaImage::from_raw(
+        size.width.0 as u32,
+        size.height.0 as u32,
+        image.bgra8_bytes(0)?.into_owned(),
+    )?;
+    Some(crate::content::drag_card::bgra_from_rgba(bgra))
+}
+
+pub fn drawn_image<'a>(favicon: &'a Favicon, p: &Palette) -> Option<&'a Arc<RenderImage>> {
+    match favicon {
+        Favicon::Image(image)
+        | Favicon::Template {
+            image,
+            inker: FaviconInker::DarkClassic(_),
+        } => Some(image),
+        Favicon::Template { image, .. } => template_ink(p).is_none().then_some(image),
+        _ => None,
+    }
 }
 
 pub fn percent_decode(payload: &str) -> Vec<u8> {
@@ -326,16 +426,12 @@ fn flat_svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let document = usvg::roxmltree::Document::parse_with_options(
-        text,
-        usvg::roxmltree::ParsingOptions {
-            allow_dtd: false,
-            nodes_limit: MAX_SVG_NODES,
-            ..usvg::roxmltree::ParsingOptions::default()
-        },
-    )
-    .ok()?;
+    let document = svg_variables::parse(text.strip_prefix('\u{feff}').unwrap_or(text))?;
+    let resolved = svg_variables::resolve_fallbacks(&document);
+    let document = resolved
+        .as_deref()
+        .and_then(svg_variables::parse)
+        .unwrap_or(document);
     let mut elements: u32 = 0;
     let mut stops: u32 = 0;
     for node in document.descendants().filter(|node| node.is_element()) {
@@ -417,266 +513,6 @@ pub fn svg_raster(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     image::RgbaImage::from_raw(out_width, out_height, rgba)
 }
 
-fn decoded_entry_bytes(decoded: &Option<Arc<Image>>) -> usize {
-    std::mem::size_of::<u64>()
-        + std::mem::size_of::<Option<Arc<Image>>>()
-        + decoded.as_ref().map_or(0, |image| image.bytes().len())
-}
-
-pub fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
-    let mut hasher = DefaultHasher::new();
-    uri.hash(&mut hasher);
-    let key = hasher.finish();
-    DECODED.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some(found) = cache.get(&key) {
-            return found.clone();
-        }
-        let decoded = decode_data_uri(uri);
-        let bytes = decoded_entry_bytes(&decoded);
-        cache.insert_sized(key, decoded.clone(), bytes);
-        decoded
-    })
-}
-
-pub const MAX_SVG_ICON_BYTES: usize = 256 * 1024;
-pub const SVG_ICON_SIDE: u32 = 64;
-pub const SVG_ICONS_KEPT: usize = 256;
-
-pub fn svg_icon_of_data_uri(uri: &str) -> Option<Arc<Image>> {
-    if uri.len() > MAX_SVG_ICON_BYTES * 2 {
-        return None;
-    }
-    let (meta, payload) = uri.strip_prefix("data:")?.split_once(',')?;
-    if format_of(meta.split(';').next()?)? != ImageFormat::Svg {
-        return None;
-    }
-    let bytes = data_uri_payload(meta, payload)?;
-    if bytes.len() > MAX_SVG_ICON_BYTES {
-        return None;
-    }
-    let text = std::str::from_utf8(&bytes).ok()?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let tree = flat_svg_tree(ink_context_paint(text, "#000", false).as_bytes())?;
-    let size = tree.size();
-    let (width, height) = (size.width(), size.height());
-    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
-        return None;
-    }
-    let document = usvg::roxmltree::Document::parse_with_options(
-        text,
-        usvg::roxmltree::ParsingOptions {
-            allow_dtd: false,
-            nodes_limit: MAX_SVG_NODES,
-            ..usvg::roxmltree::ParsingOptions::default()
-        },
-    )
-    .ok()?;
-    let root = text.get(document.root_element().range())?;
-    let side = SVG_ICON_SIDE;
-    let boxed = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side}\" height=\"{side}\" viewBox=\"0 0 {width} {height}\">{root}</svg>"
-    );
-    Some(Arc::new(Image::from_bytes(
-        ImageFormat::Svg,
-        boxed.into_bytes(),
-    )))
-}
-
-fn svg_icons() -> &'static parking_lot::Mutex<BoundedLru<u64, Option<Arc<Image>>>> {
-    static ICONS: std::sync::OnceLock<parking_lot::Mutex<BoundedLru<u64, Option<Arc<Image>>>>> =
-        std::sync::OnceLock::new();
-    ICONS.get_or_init(|| {
-        parking_lot::Mutex::new(BoundedLru::with_max_bytes(
-            SVG_ICONS_KEPT,
-            MAX_DECODED_BYTES,
-        ))
-    })
-}
-
-pub fn cached_svg_icon(uri: &str, on_decode: impl FnOnce(bool)) -> Option<Arc<Image>> {
-    let mut hasher = DefaultHasher::new();
-    uri.hash(&mut hasher);
-    let key = hasher.finish();
-    if let Some(found) = svg_icons().lock().get(&key) {
-        return found.clone();
-    }
-    let decoded = svg_icon_of_data_uri(uri);
-    on_decode(decoded.is_some());
-    let bytes = decoded_entry_bytes(&decoded);
-    svg_icons().lock().insert_sized(key, decoded.clone(), bytes);
-    decoded
-}
-
-const CONTEXT_PAINTS: [(&str, [&str; 2], bool); 4] = [
-    (
-        "context-fill-opacity",
-        ["fill-opacity", "stroke-opacity"],
-        true,
-    ),
-    (
-        "context-stroke-opacity",
-        ["fill-opacity", "stroke-opacity"],
-        true,
-    ),
-    ("context-fill", ["fill", "stroke"], false),
-    ("context-stroke", ["fill", "stroke"], false),
-];
-
-fn ends_value(after: &str) -> bool {
-    after
-        .chars()
-        .next()
-        .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-}
-
-fn value_of_property(before: &str, name: &str) -> bool {
-    let before = before.trim_end_matches(|c: char| c.is_ascii_whitespace());
-    let named = match before.strip_suffix(['"', '\'']) {
-        Some(quoted) => quoted
-            .trim_end_matches(|c: char| c.is_ascii_whitespace())
-            .strip_suffix('='),
-        None => before.strip_suffix(':'),
-    };
-    let Some(named) = named else {
-        return false;
-    };
-    let Some(head) = named
-        .trim_end_matches(|c: char| c.is_ascii_whitespace())
-        .strip_suffix(name)
-    else {
-        return false;
-    };
-    head.chars()
-        .next_back()
-        .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ';' | '{'))
-}
-
-const LIGHT_DARK: &str = "light-dark(";
-
-fn light_dark_choices(args: &str) -> Option<(&str, &str, usize)> {
-    let mut depth = 0usize;
-    let mut comma = None;
-    for (at, c) in args.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth == 0 => {
-                let comma = comma?;
-                let light = args[..comma].trim();
-                let dark = args[comma + 1..at].trim();
-                return (!light.is_empty() && !dark.is_empty()).then_some((light, dark, at + 1));
-            }
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
-                if comma.replace(at).is_some() {
-                    return None;
-                }
-            }
-            '"' | '\'' | '<' | '>' | ';' | '{' | '}' => return None,
-            _ => {}
-        }
-    }
-    None
-}
-
-fn paint_at<'a>(svg: &'a str, at: usize, ink: &'a str, dark: bool) -> Option<(usize, &'a str)> {
-    let tail = &svg[at..];
-    if let Some(args) = tail.strip_prefix(LIGHT_DARK) {
-        if !["fill", "stroke"]
-            .iter()
-            .any(|name| value_of_property(&svg[..at], name))
-        {
-            return None;
-        }
-        let (light, dark_choice, used) = light_dark_choices(args)?;
-        return Some((
-            LIGHT_DARK.len() + used,
-            if dark { dark_choice } else { light },
-        ));
-    }
-    let (value, names, opacity) = CONTEXT_PAINTS
-        .iter()
-        .find(|(value, _, _)| tail.starts_with(value) && ends_value(&tail[value.len()..]))?;
-    names
-        .iter()
-        .any(|name| value_of_property(&svg[..at], name))
-        .then_some((value.len(), if *opacity { "1" } else { ink }))
-}
-
-fn next_paint_word(svg: &str, from: usize) -> Option<usize> {
-    let tail = &svg[from..];
-    [tail.find("context-"), tail.find(LIGHT_DARK)]
-        .into_iter()
-        .flatten()
-        .min()
-        .map(|found| from + found)
-}
-
-pub fn ink_context_paint(svg: &str, ink: &str, dark: bool) -> String {
-    let mut out = String::with_capacity(svg.len());
-    let mut copied = 0;
-    let mut from = 0;
-    while let Some(at) = next_paint_word(svg, from) {
-        from = at + 1;
-        let Some((used, paint)) = paint_at(svg, at, ink, dark) else {
-            continue;
-        };
-        out.push_str(&svg[copied..at]);
-        out.push_str(paint);
-        copied = at + used;
-        from = copied;
-    }
-    out.push_str(&svg[copied..]);
-    out
-}
-
-pub fn ink_is_on_dark(ink: gpui::Hsla) -> bool {
-    let rgba = ink.to_rgb();
-    ardia_theme::RgbaColor::new(rgba.r, rgba.g, rgba.b, 1.0).is_light()
-}
-
-pub fn svg_ink(color: gpui::Hsla) -> String {
-    let [r, g, b, a] = ink_rgba(color);
-    format!("rgba({r},{g},{b},{:.3})", f32::from(a) / 255.0)
-}
-
-type InkedSvgIcons = BoundedLru<(u64, [u8; 4]), Arc<Image>>;
-
-fn inked_svg_icons() -> &'static parking_lot::Mutex<InkedSvgIcons> {
-    static ICONS: std::sync::OnceLock<parking_lot::Mutex<InkedSvgIcons>> =
-        std::sync::OnceLock::new();
-    ICONS.get_or_init(|| {
-        parking_lot::Mutex::new(BoundedLru::with_max_bytes(
-            SVG_ICONS_KEPT,
-            MAX_DECODED_BYTES,
-        ))
-    })
-}
-
-pub fn inked_svg_icon(image: &Arc<Image>, ink: gpui::Hsla) -> Arc<Image> {
-    if image.format != ImageFormat::Svg {
-        return Arc::clone(image);
-    }
-    let key = (image.id, ink_rgba(ink));
-    if let Some(found) = inked_svg_icons().lock().get(&key) {
-        return Arc::clone(found);
-    }
-    let inked = std::str::from_utf8(&image.bytes)
-        .ok()
-        .filter(|svg| svg.contains("context-") || svg.contains(LIGHT_DARK))
-        .map(|svg| ink_context_paint(svg, &svg_ink(ink), ink_is_on_dark(ink)))
-        .filter(|inked| inked.as_bytes() != image.bytes.as_slice())
-        .map_or_else(
-            || Arc::clone(image),
-            |inked| Arc::new(Image::from_bytes(ImageFormat::Svg, inked.into_bytes())),
-        );
-    let bytes = std::mem::size_of::<(u64, [u8; 4])>() + inked.bytes.len();
-    inked_svg_icons()
-        .lock()
-        .insert_sized(key, Arc::clone(&inked), bytes);
-    inked
-}
-
 fn looks_like_emoji(text: &str) -> bool {
     let Some(first) = text.chars().next() else {
         return false;
@@ -688,7 +524,16 @@ pub fn favicon_of(
     url: &str,
     favicon: Option<&str>,
     custom_icon: Option<&str>,
-    label: &str,
+    _label: &str,
+) -> Favicon {
+    lookup_favicon(url, favicon, custom_icon, cached_data_uri)
+}
+
+fn lookup_favicon(
+    url: &str,
+    favicon: Option<&str>,
+    custom_icon: Option<&str>,
+    mut data_image: impl FnMut(&str) -> Option<Arc<RenderImage>>,
 ) -> Favicon {
     if let Some(custom) = custom_icon.map(str::trim).filter(|c| !c.is_empty()) {
         if let Some(name) = crate::icon_picker::symbols::icon_symbol(Some(custom))
@@ -702,13 +547,12 @@ pub fn favicon_of(
         }
         if let Some(image) = custom
             .starts_with("data:")
-            .then(|| cached_data_uri(custom))
+            .then(|| data_image(custom))
             .flatten()
         {
             return Favicon::Image(image);
         }
     }
-    let _ = label;
     if ardia_state::tabs::is_new_tab_url(url) {
         return Favicon::NewTab;
     }
@@ -716,9 +560,9 @@ pub fn favicon_of(
     let site = site_icon(url);
     let fallback = fallback_favicon(site, letter);
     match favicon.map(str::trim).filter(|f| !f.is_empty()) {
-        Some(data) if data.starts_with("data:") => cached_data_uri(data)
-            .map(Favicon::Image)
-            .unwrap_or(fallback),
+        Some(data) if data.starts_with("data:") => {
+            data_image(data).map(Favicon::Image).unwrap_or(fallback)
+        }
         Some(remote) if is_remote_icon(remote) => Favicon::Remote {
             url: SharedString::from(remote.to_owned()),
             letter,
@@ -737,7 +581,9 @@ struct TabFaviconMemo {
 
 fn favicon_bytes(favicon: &Favicon) -> usize {
     match favicon {
-        Favicon::Image(image) | Favicon::Template { image, .. } => image.bytes().len(),
+        Favicon::Image(image) | Favicon::Template { image, .. } => {
+            image.as_bytes(0).unwrap_or_default().len()
+        }
         Favicon::Remote { url, .. } => url.len(),
         Favicon::Emoji(text) | Favicon::Symbol(text) => text.len(),
         Favicon::Letter(_) | Favicon::Glyph(_) | Favicon::Site(_) | Favicon::NewTab => 0,
@@ -765,6 +611,10 @@ thread_local! {
 }
 
 pub fn tab_favicon_of(tab: &ardia_state::tabs::Tab) -> Favicon {
+    tab_favicon_with_pending(tab).0
+}
+
+pub(crate) fn tab_favicon_with_pending(tab: &ardia_state::tabs::Tab) -> (Favicon, bool) {
     let favicon = tab.favicon.as_deref();
     let custom_icon = tab.custom_icon.as_deref();
     let hit = TAB_FAVICONS.with(|memo| {
@@ -778,9 +628,17 @@ pub fn tab_favicon_of(tab: &ardia_state::tabs::Tab) -> Favicon {
             .map(|memo| memo.shown.clone())
     });
     if let Some(shown) = hit {
-        return shown;
+        return (shown, false);
     }
-    let shown = favicon_of(&tab.url, favicon, custom_icon, "");
+    let mut pending = false;
+    let shown = lookup_favicon(&tab.url, favicon, custom_icon, |uri| {
+        let result = data_uri::lookup(uri);
+        pending |= result.is_none();
+        result.flatten()
+    });
+    if pending {
+        return (shown, true);
+    }
     let entry = TabFaviconMemo {
         url: tab.url.clone(),
         favicon: tab.favicon.clone(),
@@ -791,7 +649,7 @@ pub fn tab_favicon_of(tab: &ardia_state::tabs::Tab) -> Favicon {
     TAB_FAVICONS.with(|memo| {
         memo.borrow_mut().insert_sized(tab.id.clone(), entry, bytes);
     });
-    shown
+    (shown, false)
 }
 
 fn fallback_favicon(site: Option<SiteIcon>, letter: Option<char>) -> Favicon {
@@ -814,56 +672,28 @@ pub fn favicon_radius(side: f32) -> f32 {
     }
 }
 
-pub fn white_glyph_pixels(source: &image::RgbaImage) -> image::RgbaImage {
-    image::RgbaImage::from_fn(source.width(), source.height(), |x, y| {
-        image::Rgba([255, 255, 255, source.get_pixel(x, y)[3]])
-    })
-}
-
-fn white_glyphs() -> &'static parking_lot::Mutex<BoundedLru<u64, Option<Arc<gpui::RenderImage>>>> {
-    static GLYPHS: std::sync::OnceLock<
-        parking_lot::Mutex<BoundedLru<u64, Option<Arc<gpui::RenderImage>>>>,
-    > = std::sync::OnceLock::new();
-    GLYPHS.get_or_init(|| {
-        parking_lot::Mutex::new(BoundedLru::with_max_bytes(
-            WHITE_GLYPHS_KEPT,
-            MAX_WHITE_GLYPHS_BYTES,
-        ))
-    })
-}
-
 pub const WHITE_GLYPHS_KEPT: usize = 256;
 
-fn white_glyph_entry_bytes(glyph: &Option<Arc<gpui::RenderImage>>) -> usize {
-    std::mem::size_of::<u64>()
-        + std::mem::size_of::<Option<Arc<gpui::RenderImage>>>()
-        + glyph
-            .as_ref()
-            .and_then(|image| image.as_bytes(0))
-            .map_or(0, <[u8]>::len)
+thread_local! {
+    static WHITE_GLYPHS: RefCell<BoundedLru<gpui::ImageId, Arc<RenderImage>>> =
+        RefCell::new(BoundedLru::with_max_bytes(WHITE_GLYPHS_KEPT, MAX_WHITE_GLYPHS_BYTES));
 }
 
-pub fn white_glyph_image(source: &Image) -> Option<Arc<gpui::RenderImage>> {
-    if let Some(found) = white_glyphs().lock().get(&source.id) {
-        return found.clone();
+pub fn white_glyph_image(source: &RenderImage) -> Option<Arc<RenderImage>> {
+    if let Some(found) = WHITE_GLYPHS.with_borrow_mut(|cache| cache.get(&source.id).cloned()) {
+        return Some(found);
     }
-    if !matches!(
-        source.format,
-        gpui::ImageFormat::Png | gpui::ImageFormat::Jpeg | gpui::ImageFormat::Webp
-    ) {
-        return None;
+    let size = source.size(0);
+    let mut pixels = source.as_bytes(0)?.to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[..3].fill(255);
     }
-    let made = super::web_image::thumbnail(&source.bytes, DATA_URI_SIDE)
-        .map(|decoded| white_glyph_pixels(&decoded))
-        .map(|pixels| Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)])));
-    if made.is_some() {
-        ardia_telemetry::counts::count("tile_white_glyphs");
-    }
-    let bytes = white_glyph_entry_bytes(&made);
-    white_glyphs()
-        .lock()
-        .insert_sized(source.id, made.clone(), bytes);
-    made
+    let bytes = pixels.len();
+    let white = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)?;
+    let glyph = Arc::new(RenderImage::new([image::Frame::new(white)]));
+    ardia_telemetry::counts::count("tile_white_glyphs");
+    WHITE_GLYPHS.with_borrow_mut(|cache| cache.insert_sized(source.id, Arc::clone(&glyph), bytes));
+    Some(glyph)
 }
 
 pub fn white_glyph(favicon: &Favicon, side: f32) -> Option<AnyElement> {
@@ -882,7 +712,7 @@ pub fn white_glyph(favicon: &Favicon, side: f32) -> Option<AnyElement> {
     )
 }
 
-fn rounded_image(image: Arc<Image>, side: f32) -> AnyElement {
+fn rounded_image(image: impl Into<gpui::ImageSource>, side: f32) -> AnyElement {
     img(image)
         .flex_none()
         .size(px(side))
@@ -1070,12 +900,23 @@ pub fn render_favicon(favicon: &Favicon, side: f32, p: &Palette) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use super::data_uri::DECODED;
     use super::*;
 
     const DOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
     #[test]
-    fn an_inline_icon_reaches_the_ui_as_a_small_png_of_our_own() {
+    fn an_evicted_tone_is_restored_from_the_live_frame() {
+        let raster = image::RgbaImage::from_pixel(8, 8, image::Rgba([69, 13, 4, 255]));
+        let expected = tone_of_raster(&raster).unwrap();
+        let image = favicon_from_rgba(raster);
+        favicon_tones().lock().remove(&image.id);
+        assert_eq!(favicon_tone(&image), Some(expected));
+        assert_eq!(favicon_tones().lock().get(&image.id), Some(&Some(expected)));
+    }
+
+    #[test]
+    fn an_inline_icon_reaches_the_ui_as_a_bounded_frame() {
         use base64::Engine as _;
         let uri_of = |width: u32, height: u32| {
             let mut out = std::io::Cursor::new(Vec::new());
@@ -1088,8 +929,8 @@ mod tests {
             )
         };
         let image = decode_data_uri(&uri_of(1200, 600)).expect("decoded");
-        assert_eq!(image.format, ImageFormat::Png);
-        let shown = image::load_from_memory(&image.bytes).unwrap();
+        assert_eq!(image.frame_count(), 1);
+        let shown = rgba_from_render_image(&image).unwrap();
         assert_eq!(
             (shown.width(), shown.height()),
             (DATA_URI_SIDE, DATA_URI_SIDE / 2)
@@ -1103,12 +944,13 @@ mod tests {
     #[test]
     fn data_uris_decode_once_and_reject_garbage() {
         let image = decode_data_uri(DOT).expect("a png");
-        assert_eq!(image.format, ImageFormat::Png);
+        assert_eq!(image.frame_count(), 1);
         assert!(decode_data_uri("data:image/png;base64,@@@").is_none());
         assert!(decode_data_uri("data:text/html,<b>").is_none());
         assert!(decode_data_uri("https://example.com").is_none());
         let huge = format!("data:image/png;base64,{}", "A".repeat(MAX_DATA_URI));
         assert!(decode_data_uri(&huge).is_none());
+        prime_data_uri(DOT);
         let first = cached_data_uri(DOT);
         let second = cached_data_uri(DOT);
         assert!(Arc::ptr_eq(
@@ -1123,9 +965,7 @@ mod tests {
         let (format, bytes) = data_uri_image(uri).expect("an svg");
         assert_eq!(format, ImageFormat::Svg);
         let image = decode_data_uri(uri).expect("a rendered svg");
-        let shown = image::load_from_memory(&image.bytes)
-            .expect("a png")
-            .to_rgba8();
+        let shown = rgba_from_render_image(&image).unwrap();
         assert_eq!(shown.dimensions(), (DATA_URI_SIDE, DATA_URI_SIDE));
         let center = shown.get_pixel(DATA_URI_SIDE / 2, DATA_URI_SIDE / 2).0;
         assert!(
@@ -1183,10 +1023,10 @@ mod tests {
 
     const SVGZ_BASE64: &str = "H4sIAAAAAAAC/x2M0QqDMBAEf+WgD/vmXQ1YKUke/JUQbSDWEsWzf28UFgaGYe26T3TM+bs6fLbt92ZW1UZNs5SJWxHhWoD2FHVYDgchoWdXB29DKiFHClX3oPC/URxeoDHl7PCIxoC9vT78CQspAgFrAAAA";
 
-    fn shown_side(image: &Image) -> (u32, u32) {
-        assert_eq!(image.format, ImageFormat::Png);
-        let shown = image::load_from_memory(&image.bytes).expect("a png");
-        (shown.width(), shown.height())
+    fn shown_side(image: &RenderImage) -> (u32, u32) {
+        assert_eq!(image.frame_count(), 1);
+        let size = image.size(0);
+        (size.width.0 as u32, size.height.0 as u32)
     }
 
     fn svg_uri(svg: &str) -> String {
@@ -1308,6 +1148,65 @@ mod tests {
         assert_eq!(shown_side(&image), (DATA_URI_SIDE, DATA_URI_SIDE));
     }
 
+    const CONSOLE_ICON: &str = "data:image/svg+xml;charset=UTF-8;base64,PHN2ZyBkYXRhLWljb24tbmFtZT0ibG9nc1NlY3Rpb25JY29uIiB2aWV3Qm94PSIwIDAgMzIgMzIiIHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiIgZmlsbD0ibm9uZSIgZmlsbC1ydWxlPSJldmVub2RkIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxwYXRoIGZpbGw9InZhcigtLWNtLXN5cy1jb2xvci1sb2dvLWJsdWUtZGVlcC10b25lLCAjMzM2N2Q2KSIgZD0iTTUgMThoNy40Njd2LTJINXptMCAxMGg3LjQ2N3YtMkg1eiI+PC9wYXRoPjxwYXRoIGZpbGw9InZhcigtLWNtLXN5cy1jb2xvci1sb2dvLWJsdWUtZGVlcC10b25lLCAjMzM2N2Q2KSIgZD0iTTUgMjdoMlY5LjYzMkg1eiI+PC9wYXRoPjxwYXRoIGZpbGw9InZhcigtLWNtLXN5cy1jb2xvci1sb2dvLWJsdWUtbWVkaXVtLXRvbmUsICM1Yzg1ZGUpIiBkPSJNMTIgMTBoMThWNEgxMnptMCAxMGgxOHYtNkgxMnptMCAxMGgxOHYtNkgxMnoiPjwvcGF0aD48cGF0aCBmaWxsPSJ2YXIoLS1jbS1zeXMtY29sb3ItbG9nby1ibHVlLXNvZnQtdG9uZSwgIzg1YTRlNikiIGQ9Ik0yIDExaDhWM0gyeiI+PC9wYXRoPjwvc3ZnPg==";
+
+    fn drawn_pixel(svg: &str) -> [u8; 4] {
+        let raster = svg_raster(svg.as_bytes(), 16).unwrap_or_else(|| panic!("{svg}"));
+        raster.get_pixel(8, 8).0
+    }
+
+    fn square(attributes: &str) -> String {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path {attributes} d='M0 0h16v16H0z'/></svg>"
+        )
+    }
+
+    #[test]
+    fn a_google_console_icon_keeps_the_colors_behind_its_css_variables() {
+        let image = decode_data_uri(CONSOLE_ICON).expect("the icon");
+        let shown = rgba_from_render_image(&image).expect("rendered pixels");
+        let at = |x: u32, y: u32| shown.get_pixel(x * 8 + 4, y * 8 + 4).0;
+        assert_eq!(at(6, 16), [0x33, 0x67, 0xd6, 255]);
+        assert_eq!(at(20, 7), [0x5c, 0x85, 0xde, 255]);
+        assert_eq!(at(5, 6), [0x85, 0xa4, 0xe6, 255]);
+    }
+
+    #[test]
+    fn a_fallback_that_closes_cdata_keeps_the_original_icon() {
+        let svg = square("fill='#00f'").replace(
+            "<path",
+            "<style><![CDATA[:root{--unused:[[]]var(--x,>);}]]></style><path",
+        );
+        assert_eq!(drawn_pixel(&svg), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn css_variables_in_an_svg_take_their_fallback() {
+        let red = [255, 0, 0, 255];
+        for attributes in [
+            "fill='var(--a, #f00)'",
+            "fill='var(--a,#f00)'",
+            "fill='var(--💙, #f00)'",
+            "fill='var( --a , rgb(255, 0, 0) )'",
+            "fill='var(--a, var(--b, #f00))'",
+            "style='fill: var(--a, #f00)'",
+            "fill='none' stroke='var(--a, #f00)' stroke-width='var(--w, 32)'",
+            "fill='VAR(--a, #f00)'",
+        ] {
+            assert_eq!(drawn_pixel(&square(attributes)), red, "{attributes}");
+        }
+        let styled = square("class='a'").replace(
+            "<path",
+            "<style>.a{fill:var(--a, #f00);stroke:var(--b, none)}</style><path",
+        );
+        assert_eq!(drawn_pixel(&styled), red);
+        let gradient = square("fill='var(--a, url(\"#g\"))'").replace(
+            "<path",
+            "<linearGradient id='g'><stop stop-color='var(--b, #f00)'/><stop offset='1' stop-color='#f00'/></linearGradient><path",
+        );
+        assert_eq!(drawn_pixel(&gradient), red);
+    }
+
     #[test]
     fn a_gzip_compressed_svg_data_uri_is_refused() {
         let svgz = format!("data:image/svg+xml;base64,{SVGZ_BASE64}");
@@ -1381,9 +1280,10 @@ mod tests {
             "data:image/svg+xml,{}",
             SVG.replace('<', "%3C").replace('#', "%23")
         );
+        prime_data_uri(&encoded);
         assert!(matches!(
             favicon_of("https://example.com", Some(&encoded), None, "example.com"),
-            Favicon::Image(image) if image.format == ImageFormat::Png
+            Favicon::Image(image) if image.frame_count() == 1
         ));
     }
 
@@ -1446,6 +1346,7 @@ mod tests {
                 "{new_tab}"
             );
         }
+        prime_data_uri(DOT);
         assert!(matches!(
             favicon_of("https://x.com", Some(DOT), None, "x.com"),
             Favicon::Image(_)
@@ -1513,7 +1414,7 @@ mod tests {
             resolve_page_favicon(bare.clone(), page, host.as_ref(), &profile),
             Favicon::Letter('X')
         );
-        let stored = Arc::new(Image::from_bytes(ImageFormat::Png, vec![4, 5, 6]));
+        let stored = decode_data_uri(DOT).unwrap();
         host.set_page_favicon(page, Arc::clone(&stored));
         assert_eq!(
             resolve_page_favicon(bare, page, host.as_ref(), &profile),
@@ -1529,7 +1430,7 @@ mod tests {
         let src = "https://ardia.dev/favicon.svg";
         let remote = favicon_of(page, Some(src), None, "ardia.dev");
         let downloaded = decode_data_uri(DOT).unwrap();
-        let stored = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]));
+        let stored = decode_data_uri(DOT).unwrap();
         assert_eq!(
             resolve_tab_favicon(remote.clone(), page, false, host.as_ref(), &profile),
             Favicon::Letter('A')
@@ -1582,7 +1483,7 @@ mod tests {
         let profile = ProfileId::default_profile();
         let url = "https://github.githubassets.com/favicons/favicon-dark.png";
         let plain = decode_data_uri(DOT).unwrap();
-        let inked = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]));
+        let inked = decode_data_uri(DOT).unwrap();
         host.set_favicon_image(url, Arc::clone(&plain));
         let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let seen = Arc::clone(&asked);
@@ -1678,9 +1579,12 @@ mod tests {
             )
         };
         let hot: Vec<String> = (0..500).map(uri_of).collect();
-        let first: Vec<Arc<Image>> = hot
+        let first: Vec<Arc<RenderImage>> = hot
             .iter()
-            .map(|uri| cached_data_uri(uri).expect("decoded"))
+            .map(|uri| {
+                prime_data_uri(uri);
+                cached_data_uri(uri).expect("decoded")
+            })
             .collect();
         for _ in 0..3 {
             for (i, uri) in hot.iter().enumerate() {
@@ -1689,7 +1593,7 @@ mod tests {
             }
         }
         for cold_id in 500..(500 + MAX_CACHED) {
-            let _ = cached_data_uri(&uri_of(cold_id));
+            prime_data_uri(&uri_of(cold_id));
             if cold_id % 128 == 0 {
                 for (i, uri) in hot.iter().take(64).enumerate() {
                     let hit = cached_data_uri(uri).expect("hot kept");
@@ -1779,9 +1683,9 @@ mod tests {
 
         let cycles = 100usize;
         let mut first_uri = String::new();
-        let mut first_image: Option<Arc<Image>> = None;
+        let mut first_image: Option<Arc<RenderImage>> = None;
         let mut last_uri = String::new();
-        let mut last_image: Option<Arc<Image>> = None;
+        let mut last_image: Option<Arc<RenderImage>> = None;
         let mut total_attempted_decoded = 0usize;
 
         for i in 0..cycles {
@@ -1794,16 +1698,17 @@ mod tests {
                 format!("https://site-{i}.example/"),
                 0,
             );
+            prime_data_uri(&uri);
             tab.favicon = Some(uri.clone());
             let Favicon::Image(image) = tab_favicon_of(&tab) else {
                 panic!("large data URI {i} should decode to Favicon::Image");
             };
             assert!(
-                image.bytes().len() >= 150 * 1024,
+                image.as_bytes(0).unwrap_or_default().len() >= 150 * 1024,
                 "expected large noisy PNG, got {} bytes",
-                image.bytes().len()
+                image.as_bytes(0).unwrap_or_default().len()
             );
-            total_attempted_decoded += image.bytes().len();
+            total_attempted_decoded += image.as_bytes(0).unwrap_or_default().len();
             if i == 0 {
                 first_uri = uri;
                 first_image = Some(image);
@@ -1834,221 +1739,12 @@ mod tests {
         let newest_hit = cached_data_uri(&last_uri).expect("newest cached");
         assert!(Arc::ptr_eq(&newest_hit, last_image.as_ref().unwrap()));
 
+        assert!(cached_data_uri(&first_uri).is_none());
+        prime_data_uri(&first_uri);
         let oldest_redecoded = cached_data_uri(&first_uri).expect("oldest redecodes");
         assert!(!Arc::ptr_eq(
             &oldest_redecoded,
             first_image.as_ref().unwrap()
         ));
-    }
-
-    fn svg_icon_pixels(image: &Image) -> resvg::tiny_skia::Pixmap {
-        assert_eq!(image.format, ImageFormat::Svg);
-        let tree = usvg::Tree::from_data(&image.bytes, &usvg::Options::default())
-            .expect("the boxed svg parses");
-        assert_eq!(
-            (tree.size().width(), tree.size().height()),
-            (SVG_ICON_SIDE as f32, SVG_ICON_SIDE as f32)
-        );
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(SVG_ICON_SIDE, SVG_ICON_SIDE).unwrap();
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pixmap.as_mut(),
-        );
-        pixmap
-    }
-
-    fn base64_svg(svg: &str) -> String {
-        format!(
-            "data:image/svg+xml;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(svg)
-        )
-    }
-
-    #[test]
-    fn an_svg_icon_stays_vector_and_fills_a_fixed_box_whatever_its_own_size() {
-        let wide = "<?xml version='1.0' encoding='UTF-8'?>\n<!-- group icon -->\n<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='2000'><rect width='4000' height='2000' fill='#e33'/></svg>";
-        let image = svg_icon_of_data_uri(&base64_svg(wide)).expect("an svg icon");
-        let pixels = svg_icon_pixels(&image);
-        let at = |x: u32, y: u32| pixels.pixel(x, y).unwrap();
-        let center = at(SVG_ICON_SIDE / 2, SVG_ICON_SIDE / 2);
-        assert!(
-            center.red() > 200 && center.green() < 90 && center.alpha() == 255,
-            "{center:?}"
-        );
-        assert_eq!(
-            at(SVG_ICON_SIDE / 2, 2).alpha(),
-            0,
-            "letterboxed, not stretched"
-        );
-        let square = svg_icon_of_data_uri(&svg_uri(SVG)).expect("a percent-encoded svg icon");
-        assert!(svg_icon_pixels(&square).pixel(32, 32).unwrap().alpha() == 255);
-    }
-
-    #[test]
-    fn svg_icons_that_are_not_svg_too_big_or_unsafe_are_refused() {
-        assert!(svg_icon_of_data_uri(DOT).is_none());
-        assert!(svg_icon_of_data_uri("https://example.com/icon.svg").is_none());
-        assert!(
-            svg_icon_of_data_uri(&base64_svg("<svg xmlns='http://www.w3.org/2000/svg'><rect"))
-                .is_none()
-        );
-        let refused = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><foreignObject width='16' height='16'/></svg>";
-        assert!(svg_icon_of_data_uri(&base64_svg(refused)).is_none());
-        let padding = "x".repeat(MAX_SVG_ICON_BYTES);
-        let oversized = format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><desc>{padding}</desc><rect width='16' height='16'/></svg>"
-        );
-        assert!(svg_icon_of_data_uri(&base64_svg(&oversized)).is_none());
-        let just_fits = format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><desc>{}</desc><rect width='16' height='16'/></svg>",
-            &padding[..MAX_SVG_ICON_BYTES - 200]
-        );
-        assert!(svg_icon_of_data_uri(&base64_svg(&just_fits)).is_some());
-    }
-
-    #[test]
-    fn an_svg_icon_decodes_once_per_distinct_value() {
-        let uri = base64_svg(
-            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='7' fill='#123'/></svg>",
-        );
-        let decodes = std::cell::Cell::new(0);
-        let first = cached_svg_icon(&uri, |drawn| {
-            assert!(drawn);
-            decodes.set(decodes.get() + 1);
-        })
-        .expect("drawn");
-        let second = cached_svg_icon(&uri, |_| decodes.set(decodes.get() + 1)).expect("cached");
-        assert!(Arc::ptr_eq(&first, &second));
-        let bad = base64_svg("<svg");
-        let refusals = std::cell::Cell::new(0);
-        for _ in 0..3 {
-            assert!(
-                cached_svg_icon(&bad, |drawn| {
-                    assert!(!drawn);
-                    refusals.set(refusals.get() + 1);
-                })
-                .is_none()
-            );
-        }
-        assert_eq!((decodes.get(), refusals.get()), (1, 1));
-    }
-
-    const MAIN_SQUARES: &str = "<svg width=\"128\" height=\"128\" xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\"><g fill=\"context-fill\" fill-opacity=\"context-fill-opacity\"><rect height=\"32\" width=\"32\"/><rect height=\"32\" width=\"32\" x=\"96\" y=\"96\"/></g><rect height=\"32\" width=\"32\" x=\"48\" y=\"48\" fill=\"#e33\"/></svg>";
-
-    fn appearance_icon_ink(appearance: gpui::WindowAppearance) -> gpui::Hsla {
-        let state = ardia_state::BrowserState::from_session(
-            ardia_state::persistence::session::SessionData::fresh(
-                ardia_state::persistence::session::LoadOptions::default(),
-            ),
-            0,
-        );
-        crate::look::Look::new(&state, "missing", appearance).p.icon
-    }
-
-    fn drawn_rgba(image: &Image, x: u32, y: u32) -> [u8; 4] {
-        let pixel = svg_icon_pixels(image).pixel(x, y).unwrap().demultiply();
-        [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
-    }
-
-    fn close(a: [u8; 4], b: [u8; 4]) -> bool {
-        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
-    }
-
-    #[test]
-    fn context_paint_takes_the_toolbar_icon_colour_of_each_appearance() {
-        let icon = svg_icon_of_data_uri(&base64_svg(MAIN_SQUARES)).expect("an svg icon");
-        let light = appearance_icon_ink(gpui::WindowAppearance::Light);
-        let dark = appearance_icon_ink(gpui::WindowAppearance::Dark);
-        assert_ne!(ink_rgba(light), ink_rgba(dark));
-        let mut drawn = Vec::new();
-        for ink in [light, dark] {
-            let inked = inked_svg_icon(&icon, ink);
-            let svg = std::str::from_utf8(&inked.bytes).unwrap();
-            assert!(!svg.contains("context-"), "{svg}");
-            assert!(svg.contains("fill-opacity=\"1\""), "{svg}");
-            let corner = drawn_rgba(&inked, 8, 8);
-            assert!(
-                close(corner, ink_rgba(ink)),
-                "{corner:?} vs {:?}",
-                ink_rgba(ink)
-            );
-            let group = drawn_rgba(&inked, 32, 32);
-            assert!(close(group, [0xee, 0x33, 0x33, 255]), "{group:?}");
-            assert!(Arc::ptr_eq(&inked, &inked_svg_icon(&icon, ink)));
-            drawn.push(inked);
-        }
-        assert!(!Arc::ptr_eq(&drawn[0], &drawn[1]));
-        assert_ne!(drawn_rgba(&drawn[0], 8, 8), drawn_rgba(&drawn[1], 8, 8));
-    }
-
-    #[test]
-    fn an_svg_without_context_paint_is_drawn_as_it_came() {
-        let plain = svg_icon_of_data_uri(&base64_svg(SVG)).expect("an svg icon");
-        let png = decode_data_uri(DOT).expect("a png");
-        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
-            let ink = appearance_icon_ink(appearance);
-            assert!(Arc::ptr_eq(&inked_svg_icon(&plain, ink), &plain));
-            assert!(Arc::ptr_eq(&inked_svg_icon(&png, ink), &png));
-        }
-        let untouched = "<svg><desc>context-fill context-stroke</desc><rect id=\"context-fill\" data-fill=\"context-fill\" class='fill:context-fillx'/></svg>";
-        assert_eq!(ink_context_paint(untouched, "red", false), untouched);
-        assert_eq!(
-            ink_context_paint(
-                "<rect fill = 'context-stroke' style=\"stroke: context-stroke;fill-opacity:context-fill-opacity\" stroke-opacity=\"context-stroke-opacity\"/>",
-                "red",
-                true
-            ),
-            "<rect fill = 'red' style=\"stroke: red;fill-opacity:1\" stroke-opacity=\"1\"/>"
-        );
-    }
-
-    const STG_BUILT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" style="color-scheme: light dark;" fill="light-dark(#5b5b66,#fbfbfe)">
-    <rect height="32" width="32" />
-    <rect height="32" width="32" x="48" />
-    <rect height="32" width="32" x="96" y="48" />
-    <rect height="32" width="32" y="48" />
-    <rect height="32" width="32" x="48" y="48" />
-    <rect height="32" width="32" x="96" />
-    <rect height="32" width="32" y="96" />
-    <rect height="32" width="32" x="48" y="96" />
-    <rect height="32" width="32" x="96" y="96" />
-    <polygon points="16,128 128,16 128,128" fill="transparent" />
-</svg>
-"#;
-
-    #[test]
-    fn light_dark_paint_follows_the_toolbar_appearance() {
-        let icon = svg_icon_of_data_uri(&base64_svg(STG_BUILT_ICON)).expect("an svg icon");
-        for (appearance, square) in [
-            (gpui::WindowAppearance::Light, [0x5b, 0x5b, 0x66, 255]),
-            (gpui::WindowAppearance::Dark, [0xfb, 0xfb, 0xfe, 255]),
-        ] {
-            let inked = inked_svg_icon(&icon, appearance_icon_ink(appearance));
-            let svg = std::str::from_utf8(&inked.bytes).unwrap();
-            assert!(!svg.contains("light-dark"), "{svg}");
-            let drawn = drawn_rgba(&inked, 8, 8);
-            assert!(close(drawn, square), "{appearance:?}: {drawn:?}");
-        }
-    }
-
-    #[test]
-    fn light_dark_is_resolved_only_as_a_fill_or_stroke_value() {
-        let untouched = "<svg><desc>light-dark(#000,#fff)</desc><rect id=\"light-dark(a,b)\" data-fill=\"light-dark(red,blue)\" fill=\"light-dark(red)\" stroke=\"light-dark(red,blue,green)\"/></svg>";
-        assert_eq!(ink_context_paint(untouched, "red", true), untouched);
-        let painted = "<rect fill=\"light-dark(#5b5b66,#fbfbfe)\" style=\"stroke: light-dark( rgb(1, 2, 3) , rgba(4,5,6,0.5) );fill:light-dark(black,white)\" stroke='light-dark(navy, ivory)'/>";
-        assert_eq!(
-            ink_context_paint(painted, "red", false),
-            "<rect fill=\"#5b5b66\" style=\"stroke: rgb(1, 2, 3);fill:black\" stroke='navy'/>"
-        );
-        assert_eq!(
-            ink_context_paint(painted, "red", true),
-            "<rect fill=\"#fbfbfe\" style=\"stroke: rgba(4,5,6,0.5);fill:white\" stroke='ivory'/>"
-        );
-        let plain = svg_icon_of_data_uri(&base64_svg(SVG)).expect("an svg icon");
-        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
-            let ink = appearance_icon_ink(appearance);
-            assert!(Arc::ptr_eq(&inked_svg_icon(&plain, ink), &plain));
-        }
     }
 }

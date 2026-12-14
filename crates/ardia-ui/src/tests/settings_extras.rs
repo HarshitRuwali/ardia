@@ -6,7 +6,8 @@ use gpui::{Modifiers, SharedString, TestAppContext, VisualTestContext, WindowHan
 
 use super::support::{click_selector as click, send_settings_command as send, shown};
 use crate::host::{
-    OfficialPlugin, OfficialPluginState, PluginCommand, PluginDetail, UpdateChannel, UpdaterState,
+    OfficialPlugin, OfficialPluginState, PendingUpdate, PluginCommand, PluginDetail, SwitchPhase,
+    UpdateChannel, UpdaterReport, UpdaterState,
 };
 use crate::mock::{HostCall, MockUiHost};
 use crate::msg::Msg;
@@ -277,6 +278,90 @@ fn configured_updates_write_through_the_host(cx: &mut TestAppContext) {
             UpdateChannel::Stable
         )))
     );
+}
+
+#[gpui::test]
+fn check_now_turns_into_the_update_button_while_an_update_waits(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    host.set_updater(Some(updater(true)));
+    let handle = settings(cx, host.clone());
+    assert!(shown(cx, handle.into(), "updates-check-now:check"));
+    host.take_calls();
+    send(cx, handle, "settings:updates:install");
+    assert!(
+        !host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::Update(_)))
+    );
+    host.set_pending_update(Some(crate::host::PendingUpdate {
+        version: "0.3.0 Nightly 3".into(),
+        downloaded: true,
+    }));
+    assert!(shown(cx, handle.into(), "updates-check-now:install"));
+    assert!(!shown(cx, handle.into(), "updates-check-now:check"));
+    send(cx, handle, "settings:updates:check");
+    assert!(
+        !host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::Update(_)))
+    );
+    send(cx, handle, "settings:updates:install");
+    assert_eq!(
+        host.take_calls()
+            .into_iter()
+            .filter(|call| matches!(call, HostCall::Update(_)))
+            .collect::<Vec<_>>(),
+        [HostCall::Update(crate::host::UpdateCommand::Install)]
+    );
+    host.set_pending_update(None);
+    assert!(shown(cx, handle.into(), "updates-check-now:check"));
+}
+
+#[gpui::test]
+fn the_status_line_names_the_update_the_button_installs(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let checked = UpdaterState {
+        last_check_ms: Some(1_700_000_000_000.0),
+        ..updater(true)
+    };
+    host.set_updater(Some(UpdaterState {
+        switch_check: Some(UpdaterReport {
+            phase: SwitchPhase::Failed,
+            channel: UpdateChannel::Nightly,
+            version: None,
+        }),
+        ..checked.clone()
+    }));
+    let mut update = PendingUpdate {
+        version: "0.3.0 Nightly 3".into(),
+        downloaded: true,
+    };
+    host.set_pending_update(Some(update.clone()));
+    let window = settings(cx, host.clone()).into();
+    assert!(shown(cx, window, "updates-check-now:install"));
+    assert!(shown(
+        cx,
+        window,
+        "updates-status:Ardia 0.3.0 Nightly 3 is ready. Restart to finish updating."
+    ));
+    host.set_pending_update(None);
+    assert!(shown(cx, window, "updates-check-now:check"));
+    assert!(shown(
+        cx,
+        window,
+        "updates-status:Couldn't check Nightly. Try Check Now."
+    ));
+    host.set_updater(Some(checked));
+    update.downloaded = false;
+    host.set_pending_update(Some(update));
+    assert!(shown(cx, window, "updates-check-now:install"));
+    assert!(shown(
+        cx,
+        window,
+        "updates-status:Ardia 0.3.0 Nightly 3 is available."
+    ));
 }
 
 fn click_segment(
@@ -683,6 +768,38 @@ fn what_it_gets_always_lists_the_plugins_access(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_first_agent_task_requires_an_active_linked_official_command(cx: &mut TestAppContext) {
+    use crate::plugins::model::{PluginPrograms, ProgramsStatus};
+    let (host, handle) = plugins_pane(cx);
+    let mut listed = details();
+    listed[0].programs = vec!["ardia".into()];
+    host.set_plugin_details(listed.clone());
+    click(cx, handle.into(), "official:cli");
+    assert!(!shown(cx, handle.into(), "plugin-agent-task"));
+    host.set_plugin_programs(vec![PluginPrograms {
+        plugin: "cli".into(),
+        title: "Command Line".into(),
+        programs: vec!["ardia".into()],
+        status: ProgramsStatus::Linked {
+            linked: vec!["ardia".into()],
+            refused: vec![],
+            bin_dir: "~/.local/bin".into(),
+        },
+    }]);
+    handle.update(cx, |_, _, cx| cx.notify()).expect("open");
+    assert!(shown(cx, handle.into(), "plugin-agent-task"));
+    listed[0].active = false;
+    host.set_plugin_details(listed.clone());
+    handle.update(cx, |_, _, cx| cx.notify()).expect("open");
+    assert!(!shown(cx, handle.into(), "plugin-agent-task"));
+    listed[0].active = true;
+    listed[0].official = false;
+    host.set_plugin_details(listed);
+    handle.update(cx, |_, _, cx| cx.notify()).expect("open");
+    assert!(!shown(cx, handle.into(), "plugin-agent-task"));
+}
+
+#[gpui::test]
 fn the_command_line_page_holds_the_control_pill_switch_and_the_programs_you_let_in(
     cx: &mut TestAppContext,
 ) {
@@ -958,4 +1075,32 @@ fn a_ctrl_tab_taken_in_shortcuts_says_so_and_can_be_given_back(cx: &mut TestAppC
     );
     appearance(cx);
     assert!(!shown(cx, window, "ctrl-tab-custom-note"));
+}
+
+#[gpui::test]
+fn the_on_launch_popup_offers_three_choices_and_sets_both_keys(cx: &mut TestAppContext) {
+    use ardia_state::settings::OnLaunch;
+    let host = MockUiHost::fresh();
+    let handle = settings(cx, host.clone());
+    for (pick, expected) in [
+        ("unloaded", OnLaunch::KeepTabsUnloaded),
+        ("close", OnLaunch::StartFresh),
+        ("unloaded", OnLaunch::KeepTabsUnloaded),
+        ("keep", OnLaunch::KeepWindowsAndTabs),
+    ] {
+        host.set_menu_pick(Some(Some(pick.into())));
+        click(cx, handle.into(), "popup:general.windowsAndTabs");
+        let settings = host.store().snapshot().settings.clone();
+        assert_eq!(settings.on_launch(), expected, "{pick}");
+        assert_eq!(
+            settings.restore_tabs_unloaded,
+            expected == OnLaunch::KeepTabsUnloaded,
+            "{pick}"
+        );
+    }
+    let offered = host.calls().into_iter().rev().find_map(|call| match call {
+        HostCall::ShowMenu(items) => Some(items.len()),
+        _ => None,
+    });
+    assert_eq!(offered, Some(3));
 }

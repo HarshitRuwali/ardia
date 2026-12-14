@@ -1652,6 +1652,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn set_client_inset(&self, _inset: Pixels) {}
     fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
+    fn shapes_native_window(&self) -> bool {
+        false
+    }
     fn gpu_specs(&self) -> Option<GpuSpecs>;
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
@@ -2097,6 +2100,11 @@ pub trait PlatformAtlas {
         0
     }
 
+    #[allow(missing_docs)]
+    fn full_clear_generation(&self) -> u64 {
+        self.eviction_generation()
+    }
+
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false
@@ -2128,6 +2136,7 @@ pub trait AtlasBackend {
 pub struct AtlasState<Backend> {
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
     evictions: u64,
+    full_clears: u64,
     pub backend: Backend,
 }
 
@@ -2136,6 +2145,7 @@ impl<Backend> AtlasState<Backend> {
         Self {
             tiles_by_key: FxHashMap::default(),
             evictions: 0,
+            full_clears: 0,
             backend,
         }
     }
@@ -2148,7 +2158,12 @@ impl<Backend> AtlasState<Backend> {
         self.evictions
     }
 
+    pub fn full_clear_generation(&self) -> u64 {
+        self.full_clears
+    }
+
     pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
+        self.full_clears = self.full_clears.wrapping_add(1);
         if !self.tiles_by_key.is_empty() {
             self.evictions = self.evictions.wrapping_add(1);
         }
@@ -2246,6 +2261,10 @@ impl PlatformAtlas for HeadlessAtlas {
 
     fn eviction_generation(&self) -> u64 {
         self.0.lock().eviction_generation()
+    }
+
+    fn full_clear_generation(&self) -> u64 {
+        self.0.lock().full_clear_generation()
     }
 
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
@@ -3905,6 +3924,12 @@ pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
     }
 }
 
+impl Drop for Image {
+    fn drop(&mut self) {
+        crate::assets::IMAGE_DROPS.push(hash(self));
+    }
+}
+
 impl Hash for Image {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write_u64(self.id);
@@ -4286,12 +4311,16 @@ mod atlas_tests {
 
         state.remove(&key);
         state.remove(&key);
+        assert_eq!(state.eviction_generation(), 1);
+        assert_eq!(state.full_clear_generation(), 0);
         assert!(!state.contains(&key));
         assert!(state.contains(&other_key));
         assert_eq!(state.backend.removed_tiles, vec![tile]);
 
         let mut reset_calls = 0;
         state.clear(|_| reset_calls += 1);
+        assert_eq!(state.eviction_generation(), 2);
+        assert_eq!(state.full_clear_generation(), 1);
         assert_eq!(reset_calls, 1);
         assert!(!state.contains(&other_key));
         assert_eq!(state.backend.removed_tiles, vec![tile]);

@@ -287,6 +287,27 @@ impl Browser {
         }
     }
 
+    pub fn strip_moving(&self) -> bool {
+        crate::sidebar::strip_motion::with(&self.window, |m| {
+            m.running(crate::sidebar::motion_clock::now())
+        })
+    }
+
+    pub fn settle_strip(&self, cx: &mut TestAppContext) {
+        assert!(
+            crate::sidebar::motion_clock::stepped(),
+            "settle_strip steps the motion clock; hold a SteppedClock first"
+        );
+        self.redraw(cx);
+        let mut frames = 0;
+        while self.strip_moving() {
+            assert!(frames < 120, "the top strip never came to rest");
+            crate::sidebar::motion_clock::advance(FRAME);
+            self.redraw(cx);
+            frames += 1;
+        }
+    }
+
     pub fn settle_peek(&self, cx: &mut TestAppContext) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while self.bounds(cx, "peek-overlay").is_some() && std::time::Instant::now() < deadline {
@@ -315,6 +336,27 @@ impl Browser {
         let mut visual = VisualTestContext::from_window(self.handle.into(), cx);
         visual.simulate_click(bounds.center(), modifiers);
         visual.run_until_parked();
+    }
+
+    pub fn pick_from_menu(
+        &self,
+        cx: &mut TestAppContext,
+        opener: &'static str,
+        pick: Option<&str>,
+    ) -> Vec<crate::host::NativeMenuItem> {
+        self.host.set_menu_pick(Some(pick.map(str::to_owned)));
+        let before = self.host.calls().len();
+        self.click(cx, opener);
+        cx.run_until_parked();
+        self.host
+            .calls()
+            .into_iter()
+            .skip(before)
+            .find_map(|call| match call {
+                crate::mock::HostCall::ShowMenu(items) => Some(items),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{opener} shows a native menu"))
     }
 
     pub fn click_at(&self, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
