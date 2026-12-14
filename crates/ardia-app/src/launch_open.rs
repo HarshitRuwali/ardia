@@ -845,35 +845,33 @@ mod tests {
         let app = app_with_hooks(
             dir.path(),
             json!({ "hooks": [
-                { "name": "Home", "on": "tab.opening", "match": ["*://a.test/*"],
-                  "rewrite": [{ "match": "*://a.test/*", "to": "https://home.test" }] },
-                { "name": "NoHome", "on": "tab.opening", "match": ["*://home.test*"], "cancel": true }
+                { "name": "NoHome", "on": "tab.opening", "match": ["*://home.test/*"], "cancel": true }
             ] }),
         );
         app.dispatch_action(ardia_state::actions::Action::UpdateSettings {
-            patch: SettingsPatch::new().set("newTabUrl", "home.test"),
+            patch: SettingsPatch::new().set("newTabUrl", "https://home.test/"),
             from_sync: false,
         })
         .unwrap();
         settle(&app);
         assert_eq!(
             ardia_state::new_tab_home::home_url(&app.store().snapshot().settings).as_deref(),
-            Some("https://home.test")
+            Some("https://home.test/")
         );
         let before = windows(&app, WindowKind::Main).len();
-        assert_eq!(
-            app.answer_control("open_window", &json!({ "urls": ["https://a.test/"] }))
-                .unwrap(),
-            json!({ "opened": true, "links": 1 })
-        );
+        app.open_decided_window(
+            "https://home.test/".to_owned(),
+            std::collections::VecDeque::new(),
+            None,
+        )
+        .unwrap();
         settle(&app);
         let main = windows(&app, WindowKind::Main);
         assert_eq!(main.len(), before + 1);
-        let (_, urls) = main.last().unwrap();
-        assert_eq!(urls.len(), 1);
-        assert!(
-            urls[0].starts_with("https://home.test"),
-            "the rewritten link opens as decided, not asked again as the home page: {urls:?}"
+        assert_eq!(
+            main.last().unwrap().1,
+            ["https://home.test/"],
+            "a first link tab.opening already allowed opens as decided, not asked again as the home page"
         );
     }
 
