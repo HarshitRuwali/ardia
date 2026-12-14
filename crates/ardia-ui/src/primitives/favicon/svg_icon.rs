@@ -271,7 +271,7 @@ fn svg_ink(color: gpui::Hsla) -> String {
     format!("rgba({r},{g},{b},{:.3})", f32::from(a) / 255.0)
 }
 
-type InkedSvgIcons = BoundedLru<(u64, [u8; 4]), Arc<Image>>;
+type InkedSvgIcons = BoundedLru<(u64, [u8; 4]), Option<Arc<Image>>>;
 
 fn inked_svg_icons() -> &'static parking_lot::Mutex<InkedSvgIcons> {
     static ICONS: std::sync::OnceLock<parking_lot::Mutex<InkedSvgIcons>> =
@@ -290,7 +290,7 @@ pub fn inked_svg_icon(image: &Arc<Image>, ink: gpui::Hsla) -> Arc<Image> {
     }
     let key = (image.id, ink_rgba(ink));
     if let Some(found) = inked_svg_icons().lock().get(&key) {
-        return Arc::clone(found);
+        return found.clone().unwrap_or_else(|| Arc::clone(image));
     }
     let inked = std::str::from_utf8(&image.bytes)
         .ok()
@@ -298,15 +298,13 @@ pub fn inked_svg_icon(image: &Arc<Image>, ink: gpui::Hsla) -> Arc<Image> {
         .map(|svg| ink_context_paint(svg, &svg_ink(ink), ink_is_on_dark(ink)))
         .filter(|inked| inked.as_bytes() != image.bytes.as_slice())
         .filter(|inked| flat_svg_tree(inked.as_bytes()).is_some())
-        .map_or_else(
-            || Arc::clone(image),
-            |inked| Arc::new(Image::from_bytes(ImageFormat::Svg, inked.into_bytes())),
-        );
-    let bytes = std::mem::size_of::<(u64, [u8; 4])>() + inked.bytes.len();
+        .map(|inked| Arc::new(Image::from_bytes(ImageFormat::Svg, inked.into_bytes())));
+    let bytes = std::mem::size_of::<(u64, [u8; 4])>()
+        + inked.as_ref().map_or(0, |inked| inked.bytes.len());
     inked_svg_icons()
         .lock()
-        .insert_sized(key, Arc::clone(&inked), bytes);
-    inked
+        .insert_sized(key, inked.clone(), bytes);
+    inked.unwrap_or_else(|| Arc::clone(image))
 }
 
 #[cfg(test)]
