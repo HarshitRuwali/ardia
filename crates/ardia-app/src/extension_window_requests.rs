@@ -40,6 +40,21 @@ fn index_before(
         .unwrap_or(usize::MAX)
 }
 
+fn refuse_tabs_that_stay(state: &BrowserState, tabs: &[TabId]) -> Applied {
+    for tab in tabs {
+        let Some(listed) = state.tab(tab.as_str()) else {
+            return Err("no such tab".into());
+        };
+        if listed.profile_id.is_incognito() {
+            return Err("a private tab stays in its own window".into());
+        }
+        if ardia_state::tab_share::shares_tabs(state) || state.in_pinned_container(tab.as_str()) {
+            return Err("a tab shown in every window can't move to a new one".into());
+        }
+    }
+    Ok(())
+}
+
 impl AppCoordinator {
     pub(crate) fn on_extension_window_request(&self, request: ExtensionWindowRequest) {
         let Some(engine) = self.engine() else {
@@ -86,9 +101,9 @@ impl AppCoordinator {
                 state,
                 ..
             } => self.update_window_for_extension(&id, window, focused, state),
-            ExtensionWindowRequest::RemoveWindow { window, .. } => {
-                self.remove_window_for_extension(window)
-            }
+            ExtensionWindowRequest::RemoveWindow {
+                window, profile, ..
+            } => self.remove_window_for_extension(window, profile),
         };
         self.bridge.lock().extension_windows.applying = false;
         match applied {
@@ -181,14 +196,7 @@ impl AppCoordinator {
     ) -> (WindowKind, Option<ProfileId>) {
         let state = self.store().snapshot();
         if let Some(first) = tabs.first().and_then(|tab| state.tab(tab.as_str())) {
-            return if first.profile_id.is_incognito() {
-                (
-                    WindowKind::Incognito,
-                    Some(first.profile_id.incognito_original()),
-                )
-            } else {
-                (WindowKind::Main, Some(first.profile_id.clone()))
-            };
+            return (WindowKind::Main, Some(first.profile_id.clone()));
         }
         let owner = wanted
             .profile
@@ -205,6 +213,7 @@ impl AppCoordinator {
 
     fn create_window_for_extension(&self, request: &str, wanted: WindowWanted) -> Applied {
         let tabs = self.extension_tabs(&wanted.tabs)?;
+        refuse_tabs_that_stay(&self.store().snapshot(), &tabs)?;
         let (kind, profile) = self.extension_window_profile(&wanted, &tabs);
         let kind = if wanted.popup
             && tabs.is_empty()
@@ -356,8 +365,23 @@ impl AppCoordinator {
         Ok(())
     }
 
-    fn remove_window_for_extension(&self, engine_window: EngineWindowId) -> Applied {
+    fn remove_window_for_extension(
+        &self,
+        engine_window: EngineWindowId,
+        profile: Option<EngineProfileId>,
+    ) -> Applied {
         let window = self.extension_target(engine_window)?;
+        if let Some(profile) = profile {
+            let state = self.store().snapshot();
+            let listed = state.window(window.as_str()).ok_or("that window is closing")?;
+            if listed
+                .tab_ids
+                .iter()
+                .any(|tab| self.engine_profile_of(tab) != Some(profile))
+            {
+                return Err("that window also holds another profile's tabs".into());
+            }
+        }
         self.act_for_extension(Action::CloseWindow { window })?;
         Ok(())
     }

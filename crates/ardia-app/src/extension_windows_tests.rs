@@ -154,6 +154,7 @@ pub(crate) fn sidebar_engine_tabs(app: &AppCoordinator, window: &WindowId) -> Ve
 
 #[test]
 fn each_window_is_described_in_sidebar_order_with_pinned_tabs_first() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, window) = world(true);
     let engine_window = app.engine_window(&window).unwrap();
     let a = new_tab(&app, &window, "https://a.test/");
@@ -222,6 +223,7 @@ fn new_blank_tab(app: &AppCoordinator, window: &WindowId) -> TabId {
 
 #[test]
 fn selecting_a_native_new_tab_sends_it_as_active() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, window) = world(true);
     let engine_window = app.engine_window(&window).unwrap();
     let page = new_tab(&app, &window, "https://a.test/");
@@ -249,6 +251,7 @@ fn selecting_a_native_new_tab_sends_it_as_active() {
 
 #[test]
 fn switching_away_sends_the_newly_selected_tab() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, window) = world(true);
     let engine_window = app.engine_window(&window).unwrap();
     let blank = new_blank_tab(&app, &window);
@@ -271,6 +274,7 @@ fn switching_away_sends_the_newly_selected_tab() {
 
 #[test]
 fn a_selected_tab_with_no_engine_tab_sends_null() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, window) = world(true);
     let engine_window = app.engine_window(&window).unwrap();
     let page = new_tab(&app, &window, "https://a.test/");
@@ -286,6 +290,7 @@ fn a_selected_tab_with_no_engine_tab_sends_null() {
 
 #[test]
 fn nothing_is_sent_again_while_nothing_changed() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, window) = world(true);
     new_tab(&app, &window, "https://a.test/");
     new_window(&app, "https://b.test/");
@@ -299,6 +304,7 @@ fn nothing_is_sent_again_while_nothing_changed() {
 
 #[test]
 fn a_reorder_or_a_move_describes_only_the_windows_it_touched() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let a = new_tab(&app, &first, "https://a.test/");
     new_tab(&app, &first, "https://b.test/");
@@ -363,6 +369,7 @@ fn a_reorder_or_a_move_describes_only_the_windows_it_touched() {
 
 #[test]
 fn one_window_is_focused_while_the_app_is_and_none_once_it_isnt() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let second = new_window(&app, "https://b.test/");
     let (first_ew, second_ew) = (
@@ -415,6 +422,7 @@ fn one_window_is_focused_while_the_app_is_and_none_once_it_isnt() {
 
 #[test]
 fn a_state_change_describes_only_that_window() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let second = new_window(&app, "https://b.test/");
     let (first_ew, second_ew) = (
@@ -486,6 +494,7 @@ fn closing_comes_before_its_tabs(
 
 #[test]
 fn closing_a_window_is_announced_before_any_of_its_tabs_close() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, _) = world(true);
     let second = new_window(&app, "https://b.test/");
     let extra = new_tab(&app, &second, "https://c.test/");
@@ -526,6 +535,7 @@ fn closing_a_window_is_announced_before_any_of_its_tabs_close() {
 
 #[test]
 fn nothing_is_sent_to_a_host_without_extension_windows() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(false);
     new_tab(&app, &first, "https://a.test/");
     let second = new_window(&app, "https://b.test/");

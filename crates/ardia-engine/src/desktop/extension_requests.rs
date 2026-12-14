@@ -1,5 +1,5 @@
 use super::{
-    DesktopShared, DesktopState, EngineEvent, EngineTabId, ExtensionWindowRequest,
+    DesktopShared, DesktopState, EngineEvent, EngineProfileId, EngineTabId, ExtensionWindowRequest,
     ExtensionWindowState, Value,
 };
 
@@ -105,10 +105,7 @@ fn resolve_extension_request(
                 focused: flag("focused").unwrap_or(true),
                 state: requested_state(payload.get("state"))?.unwrap_or_default(),
                 popup: payload.get("type").and_then(Value::as_str) == Some("popup"),
-                profile: payload
-                    .get("profile")
-                    .and_then(Value::as_str)
-                    .and_then(|name| state.profile_id(name)),
+                profile: profile_named(state, payload),
                 incognito: flag("incognito").unwrap_or(false),
             }
         }
@@ -121,6 +118,14 @@ fn resolve_extension_request(
         _ => ExtensionWindowRequest::RemoveWindow {
             request,
             window: window()?,
+            profile: profile_named(state, payload),
         },
     })
+}
+
+fn profile_named(state: &DesktopState, payload: &Value) -> Option<EngineProfileId> {
+    payload
+        .get("profile")
+        .and_then(Value::as_str)
+        .and_then(|name| state.profile_id(name))
 }

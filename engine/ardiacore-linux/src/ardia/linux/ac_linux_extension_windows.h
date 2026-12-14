@@ -75,7 +75,8 @@ class ExtensionWindows : public extensions::ardia_app_windows::Host {
                         std::optional<bool> focused,
                         std::optional<std::string> state) override;
   bool SendRemoveWindow(const std::string& request,
-                        uint64_t app_window) override;
+                        uint64_t app_window,
+                        Profile* profile) override;
 
  private:
   struct Report {

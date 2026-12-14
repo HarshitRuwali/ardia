@@ -270,6 +270,7 @@ pub enum ExtensionWindowRequest {
     RemoveWindow {
         request: String,
         window: EngineWindowId,
+        profile: Option<EngineProfileId>,
     },
     Unresolvable {
         request: String,
@@ -285,6 +286,30 @@ impl ExtensionWindowRequest {
             | Self::UpdateWindow { request, .. }
             | Self::RemoveWindow { request, .. }
             | Self::Unresolvable { request, .. } => request,
+        }
+    }
+
+    pub fn weight(&self) -> usize {
+        let tab = std::mem::size_of::<EngineTabId>();
+        match self {
+            Self::MoveTabs { request, tabs, .. } => request.len() + tabs.len() * tab,
+            Self::CreateWindow {
+                request,
+                tabs,
+                urls,
+                ..
+            } => {
+                request.len()
+                    + tabs.len() * tab
+                    + urls
+                        .iter()
+                        .map(|url| std::mem::size_of::<String>() + url.len())
+                        .sum::<usize>()
+            }
+            Self::UpdateWindow { request, .. } | Self::RemoveWindow { request, .. } => {
+                request.len()
+            }
+            Self::Unresolvable { request, error } => request.len() + error.len(),
         }
     }
 }

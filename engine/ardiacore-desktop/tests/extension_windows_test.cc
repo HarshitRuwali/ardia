@@ -88,6 +88,24 @@ void DuplicatesInAListCountOnce() {
   EXPECT((placed == Placed{{{7, 1}, {1, 2}}}));
 }
 
+void AReservedWindowStaysEmptyUntilItsFirstTabThenLeaves() {
+  Membership membership;
+  membership.Reserve(9, 1);
+  EXPECT(membership.Place({}).empty());
+  membership.SetList(7, {});
+  membership.Reserve(7, 1);
+  EXPECT((membership.Place({}) == Placed{{{7, 1}, {}}}));
+  EXPECT((membership.Place({{.tab = 5, .parent = 8, .profile = 2}}) ==
+          Placed{{{7, 1}, {}}, {{8, 2}, {5}}}));
+  membership.SetList(7, {5});
+  EXPECT((membership.Place({{.tab = 5, .parent = 8, .profile = 1}}) ==
+          Placed{{{7, 1}, {5}}}));
+  EXPECT(membership.Place({}).empty());
+  membership.Reserve(7, 2);
+  membership.Forget(7);
+  EXPECT(membership.Place({}).empty());
+}
+
 void TheShownTabIsActiveElseTheFirst() {
   EXPECT(windows::ChooseActive({1, 2, 3}, {}) == 1);
   EXPECT(windows::ChooseActive({1, 2, 3}, {3}) == 3);
@@ -241,6 +259,7 @@ int main() {
   TheLastListNamingATabWinsOverItsParent();
   ProfilesSplitAnAppWindowKeepingTheListOrder();
   DuplicatesInAListCountOnce();
+  AReservedWindowStaysEmptyUntilItsFirstTabThenLeaves();
   TheShownTabIsActiveElseTheFirst();
   TheAppsSelectedTabIsActiveWhenListed();
   SelectingAnAppDrawnTabActivatesItWhileTheShownOneStays();
