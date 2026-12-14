@@ -162,17 +162,17 @@ fn a_pinned_group_keeps_its_place_among_pinned_tabs() {
     let loose = new_tab(&app, &window, "https://loose.test/");
     act(
         &app,
-        Action::PinTabs {
-            tabs: vec![pinned.clone()],
-            pin: Some(ardia_state::model::TabPin::Row),
-        },
-    );
-    act(
-        &app,
         Action::GroupTabs {
             tabs: vec![grouped.clone()],
             name: "Kept".into(),
             pinned: true,
+        },
+    );
+    act(
+        &app,
+        Action::PinTabs {
+            tabs: vec![pinned.clone()],
+            pin: Some(ardia_state::model::TabPin::Row),
         },
     );
     settle(&app);
@@ -199,9 +199,12 @@ fn a_pinned_group_keeps_its_place_among_pinned_tabs() {
     };
     assert!(sent_at(&grouped) < sent_at(&loose));
     assert!(sent_at(&pinned) < sent_at(&loose));
-    assert_eq!(
-        sent_at(&grouped) < sent_at(&pinned),
+    assert!(
         at(&grouped) < at(&pinned),
+        "the pinned group came first in the sidebar"
+    );
+    assert!(
+        sent_at(&grouped) < sent_at(&pinned),
         "pinned tabs and pinned groups keep the sidebar's order"
     );
 }
