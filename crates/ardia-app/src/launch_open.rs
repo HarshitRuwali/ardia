@@ -54,6 +54,12 @@ enum WindowLinks {
     Cancelled,
 }
 
+fn count_opened(counts: &[&'static str]) {
+    for name in counts {
+        ardia_telemetry::counts::count(name);
+    }
+}
+
 fn admitted_first(first: String, verdict: Option<Opening>) -> Option<String> {
     match verdict {
         Some(Opening::Cancel) => None,
@@ -149,9 +155,7 @@ impl AppCoordinator {
             }
         };
         let urls = launch_urls(OPEN_WINDOW, params, false)?;
-        let opened = self.open_window_with_links(private, &urls)?;
-        ardia_telemetry::counts::count(WINDOWS_OPENED);
-        match opened {
+        match self.open_window_with_links(private, &urls, &[WINDOWS_OPENED])? {
             WindowLinks::Opened(links) => Ok(json!({ "opened": true, "links": links })),
             WindowLinks::Pending => Ok(json!({ "opened": false, "pending": true, "links": 0 })),
             WindowLinks::Cancelled => Err(ControlError::new("refused", EVERY_LINK_CANCELLED)),
@@ -162,6 +166,7 @@ impl AppCoordinator {
         &self,
         private: bool,
         urls: &[String],
+        counts: &'static [&'static str],
     ) -> Result<WindowLinks, ControlError> {
         let search = self.store().snapshot().default_search_engine().url;
         let targets: Vec<String> = urls
@@ -176,19 +181,21 @@ impl AppCoordinator {
         }
         if !private && urls.is_empty() {
             self.open_home_window_now(None);
+            count_opened(counts);
             return Ok(WindowLinks::Opened(0));
         }
         if private {
             return self
-                .open_window_holding(true, targets)
+                .open_window_holding(true, targets, counts)
                 .map(WindowLinks::Opened);
         }
-        self.open_regular_window_deciding(targets.into())
+        self.open_regular_window_deciding(targets.into(), counts)
     }
 
     fn open_regular_window_deciding(
         &self,
         mut targets: VecDeque<String>,
+        counts: &'static [&'static str],
     ) -> Result<WindowLinks, ControlError> {
         while let Some(first) = targets.pop_front() {
             let ask = OpeningAsk {
@@ -200,7 +207,9 @@ impl AppCoordinator {
             };
             let (later_first, later_rest) = (first.clone(), targets.clone());
             let settled = self.decide_now_or_later(ask, move |me, verdict| {
-                if let Err(problem) = me.open_decided_window(later_first, later_rest, verdict) {
+                if let Err(problem) =
+                    me.open_decided_window(later_first, later_rest, verdict, counts)
+                {
                     log::warn!("a launch's new window couldn't open: {}", problem.message);
                 }
             });
@@ -210,7 +219,7 @@ impl AppCoordinator {
             if let Some(first) = admitted_first(first, verdict) {
                 targets.push_front(first);
                 return self
-                    .open_window_holding(false, targets.into())
+                    .open_window_holding(false, targets.into(), counts)
                     .map(WindowLinks::Opened);
             }
         }
@@ -222,6 +231,7 @@ impl AppCoordinator {
         first: String,
         mut rest: VecDeque<String>,
         verdict: Option<Opening>,
+        counts: &'static [&'static str],
     ) -> Result<WindowLinks, ControlError> {
         if self.is_shutting_down() {
             return Err(ControlError::new("failed", QUITTING));
@@ -229,10 +239,10 @@ impl AppCoordinator {
         match admitted_first(first, verdict) {
             Some(first) => {
                 rest.push_front(first);
-                self.open_window_holding(false, rest.into())
+                self.open_window_holding(false, rest.into(), counts)
                     .map(WindowLinks::Opened)
             }
-            None => self.open_regular_window_deciding(rest),
+            None => self.open_regular_window_deciding(rest, counts),
         }
     }
 
@@ -240,6 +250,7 @@ impl AppCoordinator {
         &self,
         private: bool,
         targets: Vec<String>,
+        counts: &'static [&'static str],
     ) -> Result<usize, ControlError> {
         let holds_links = !targets.is_empty();
         let mut targets = targets.into_iter();
@@ -278,6 +289,7 @@ impl AppCoordinator {
             tabs += usize::from(added.tab.is_some());
             last = added.tab.or(last);
         }
+        count_opened(counts);
         Ok(tabs)
     }
 
@@ -289,16 +301,20 @@ impl AppCoordinator {
         };
         match asked {
             Some(LaunchWindow::Private) => {
-                self.after_first_windows(move |app| app.open_switch_window(true, &urls));
+                self.after_first_windows(move |app| {
+                    app.open_switch_window(true, &urls, &[SWITCH_WINDOWS_OPENED])
+                });
             }
             Some(LaunchWindow::New) if !urls.is_empty() => {
-                self.after_first_windows(move |app| app.open_switch_window(false, &urls));
+                self.after_first_windows(move |app| {
+                    app.open_switch_window(false, &urls, &[SWITCH_WINDOWS_OPENED])
+                });
             }
             _ => self.queue_urls(urls),
         }
     }
 
-    fn open_switch_window(&self, private: bool, urls: &[String]) {
+    fn open_switch_window(&self, private: bool, urls: &[String], counts: &'static [&'static str]) {
         if self.is_shutting_down() {
             log::info!("a launch asked for a window while Ardia quits");
             return;
@@ -311,21 +327,17 @@ impl AppCoordinator {
         }
         let urls = &urls[..urls.len().min(LAUNCH_URLS)];
         let opened = self
-            .open_window_with_links(private, urls)
+            .open_window_with_links(private, urls, counts)
             .or_else(|problem| {
                 log::warn!("a launch's links couldn't open: {}", problem.message);
                 if private {
-                    self.open_window_with_links(true, &[])
+                    self.open_window_with_links(true, &[], counts)
                 } else {
                     Err(problem)
                 }
             });
-        match opened {
-            Ok(WindowLinks::Opened(_) | WindowLinks::Pending) => {
-                ardia_telemetry::counts::count(SWITCH_WINDOWS_OPENED);
-            }
-            Ok(WindowLinks::Cancelled) => log::info!("{EVERY_LINK_CANCELLED}, so no window opened"),
-            Err(_) => {}
+        if matches!(opened, Ok(WindowLinks::Cancelled)) {
+            log::info!("{EVERY_LINK_CANCELLED}, so no window opened");
         }
     }
 
@@ -334,11 +346,11 @@ impl AppCoordinator {
             log::info!("another launch asked for a window while Ardia quits");
             return;
         }
-        ardia_telemetry::counts::count(WINDOWS_OPENED);
         if private || !urls.is_empty() {
-            self.open_switch_window(private, urls);
+            self.open_switch_window(private, urls, &[WINDOWS_OPENED, SWITCH_WINDOWS_OPENED]);
             return;
         }
+        ardia_telemetry::counts::count(WINDOWS_OPENED);
         if self.store().snapshot().main_window_for(None).is_none() {
             self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
         } else {
@@ -780,6 +792,7 @@ mod tests {
     #[test]
     fn a_new_window_asks_tab_opening_before_its_first_link() {
         let _scope = crate::control_scope::ControlScope::isolated();
+        let _started = crate::telemetry::test_client::start_isolated(true);
         let dir = tempfile::tempdir().expect("dir");
         let app = app_with_hooks(
             dir.path(),
@@ -787,6 +800,7 @@ mod tests {
                 { "name": "Block", "on": "tab.opening", "match": ["*://b.test/*"], "cancel": true }
             ] }),
         );
+        let _ = taken_counts();
         let before = windows(&app, WindowKind::Main).len();
         assert_eq!(
             app.answer_control(
@@ -829,6 +843,10 @@ mod tests {
         assert_eq!(main.len(), before + 2);
         assert_eq!(main.last().unwrap().1, ["https://c.test/"]);
 
+        app.open_relaunch_window(false, &["https://b.test/gone".to_owned()]);
+        settle(&app);
+        assert_eq!(windows(&app, WindowKind::Main).len(), before + 2);
+
         app.open_relaunch_window(true, &["https://b.test/private".to_owned()]);
         settle(&app);
         assert_eq!(
@@ -836,6 +854,22 @@ mod tests {
             [vec!["https://b.test/private".to_owned()]],
             "tab.opening never applies to private windows"
         );
+        assert_eq!(
+            taken_counts(),
+            (3, 2),
+            "only windows that opened are counted: three opened, two of them for a relaunch"
+        );
+    }
+
+    fn taken_counts() -> (u64, u64) {
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        let of = |name: &str| {
+            counts
+                .get(name)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        (of(super::WINDOWS_OPENED), of(super::SWITCH_WINDOWS_OPENED))
     }
 
     #[test]
@@ -863,6 +897,7 @@ mod tests {
             "https://home.test/".to_owned(),
             std::collections::VecDeque::new(),
             None,
+            &[],
         )
         .unwrap();
         settle(&app);
@@ -873,6 +908,91 @@ mod tests {
             ["https://home.test/"],
             "a first link tab.opening already allowed opens as decided, not asked again as the home page"
         );
+    }
+
+    struct Lines(Arc<parking_lot::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_new_window_waiting_on_a_hook_program_answers_pending_then_opens_when_it_decides() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let dir = tempfile::tempdir().expect("dir");
+        let hooks = json!({ "hooks": [
+            { "name": "Ask", "on": "tab.opening", "run": ["/bin/cat"] }
+        ] });
+        let app = app_with_hooks(dir.path(), hooks.clone());
+        let connection = 9_389_001;
+        let lines = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let writer: crate::control_events::Writer =
+            Arc::new(parking_lot::Mutex::new(Box::new(Lines(lines.clone()))));
+        crate::control_events::connected(connection, writer);
+        let (loaded, _) = app.active_decide_hooks();
+        let (served, _) =
+            crate::control_decide::serve_hooks(connection, Some(&hooks["hooks"]), &loaded)
+                .expect("served");
+        assert_eq!(served, ["Ask"]);
+        let before = windows(&app, WindowKind::Main).len();
+        assert_eq!(
+            app.answer_control("open_window", &json!({ "urls": ["https://a.test/"] }))
+                .unwrap(),
+            json!({ "opened": false, "pending": true, "links": 0 })
+        );
+        settle(&app);
+        assert_eq!(
+            windows(&app, WindowKind::Main).len(),
+            before,
+            "nothing opens while the program decides"
+        );
+        assert_eq!(taken_counts(), (0, 0), "a pending window isn't counted yet");
+        let asked_line = || {
+            String::from_utf8(lines.lock().clone())
+                .expect("utf-8")
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|line| line["event"] == "tab.opening")
+        };
+        let mut asked = None;
+        for _ in 0..200 {
+            asked = asked_line();
+            if asked.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let asked = asked.expect("the program was asked");
+        assert_eq!(asked["data"]["url"], "https://a.test/");
+        crate::control_decide::answer(
+            connection,
+            &json!({ "decide": asked["decide"], "answer": {} }),
+        )
+        .expect("answered");
+        for _ in 0..100 {
+            settle(&app);
+            if windows(&app, WindowKind::Main).len() > before {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let main = windows(&app, WindowKind::Main);
+        assert_eq!(
+            main.len(),
+            before + 1,
+            "the window opens once the program answers"
+        );
+        assert_eq!(main.last().unwrap().1, ["https://a.test/"]);
+        assert_eq!(taken_counts(), (1, 0), "it is counted once it opens");
+        crate::control_decide::serve_hooks(connection, None, &loaded).expect("stopped");
     }
 
     #[test]
@@ -886,6 +1006,7 @@ mod tests {
                 "https://a.test/".to_owned(),
                 std::collections::VecDeque::new(),
                 None,
+                &[],
             )
             .err()
             .expect("a window decided after quit begins doesn't open");
