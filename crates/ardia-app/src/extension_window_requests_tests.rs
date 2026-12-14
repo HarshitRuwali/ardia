@@ -254,11 +254,12 @@ fn a_new_window_takes_its_tabs_or_urls_and_its_first_snapshot_carries_the_reques
         Some(a)
     );
     let made_ew = app.engine_window(&made).unwrap();
-    let first_snapshot = snapshots_since(&engine, since)
-        .into_iter()
-        .find(|(window, _)| *window == made_ew)
-        .expect("the new window was described");
-    assert_eq!(first_snapshot.1, vec!["c1".to_owned()]);
+    assert!(
+        done_in(&engine, since, "c1").is_empty(),
+        "a focused create waits for focus"
+    );
+    app.follow_platform_focus(Some(&made));
+    assert_eq!(done_in(&engine, since, "c1"), vec![made_ew]);
 
     let known = windows(&app);
     let since = engine.calls().len();
@@ -284,6 +285,7 @@ fn a_new_window_takes_its_tabs_or_urls_and_its_first_snapshot_carries_the_reques
     assert_eq!(urls.len(), 2, "{urls:?}");
     assert!(urls[0].starts_with("https://x.test"), "{urls:?}");
     assert!(urls[1].starts_with("https://y.test"), "{urls:?}");
+    app.follow_platform_focus(Some(&made));
     assert_eq!(
         done_in(&engine, since, "c2"),
         vec![app.engine_window(&made).unwrap()]
@@ -340,6 +342,7 @@ fn a_new_window_takes_its_tabs_or_urls_and_its_first_snapshot_carries_the_reques
         vec![one, two],
         "tabs from two windows"
     );
+    app.follow_platform_focus(Some(&made));
     assert_eq!(
         done_in(&engine, since, "c5"),
         vec![app.engine_window(&made).unwrap()]
@@ -471,6 +474,42 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             .iter()
             .any(|effect| matches!(effect, crate::coordinator::ShellEffect::FocusWindow { .. })),
         "another app keeps focus"
+    );
+}
+
+#[test]
+fn an_unfocused_create_that_empties_the_focused_window_still_answers() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, _) = world(true);
+    let lone = new_window(&app, "https://lone.test/");
+    let tab = tab_ids(&app, &lone)[0].clone();
+    app.follow_platform_focus(Some(&lone));
+    let known = windows(&app);
+    let since = engine.calls().len();
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::CreateWindow {
+            request: "c1".into(),
+            tabs: vec![engine_tab(&app, &tab)],
+            urls: Vec::new(),
+            focused: false,
+            state: ExtensionWindowState::Normal,
+            popup: false,
+            profile: None,
+            incognito: false,
+        },
+    );
+    assert!(failures_since(&engine, since).is_empty());
+    let made = windows(&app)
+        .into_iter()
+        .find(|window| !known.contains(window))
+        .expect("a new window");
+    assert_eq!(tab_ids(&app, &made), vec![tab]);
+    assert!(app.store().snapshot().window(lone.as_str()).is_none());
+    assert_eq!(
+        done_in(&engine, since, "c1"),
+        vec![app.engine_window(&made).unwrap()]
     );
 }
 

@@ -144,12 +144,66 @@ pub(crate) fn sidebar_engine_tabs(app: &AppCoordinator, window: &WindowId) -> Ve
     let (pinned, rest): (Vec<&TabId>, Vec<&TabId>) = listed
         .tab_ids
         .iter()
-        .partition(|id| state.tab(id.as_str()).is_some_and(|tab| tab.is_pinned()));
+        .partition(|id| state.in_pinned_container(id.as_str()));
     pinned
         .into_iter()
         .chain(rest)
         .filter_map(|id| bridge.tabs.by_left(id).copied())
         .collect()
+}
+
+#[test]
+fn a_pinned_group_keeps_its_place_among_pinned_tabs() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, window) = world(true);
+    let engine_window = app.engine_window(&window).unwrap();
+    let grouped = new_tab(&app, &window, "https://grouped.test/");
+    let pinned = new_tab(&app, &window, "https://pinned.test/");
+    let loose = new_tab(&app, &window, "https://loose.test/");
+    act(
+        &app,
+        Action::PinTabs {
+            tabs: vec![pinned.clone()],
+            pin: Some(ardia_state::model::TabPin::Row),
+        },
+    );
+    act(
+        &app,
+        Action::GroupTabs {
+            tabs: vec![grouped.clone()],
+            name: "Kept".into(),
+            pinned: true,
+        },
+    );
+    settle(&app);
+    let state = app.store().snapshot();
+    let listed = state.window(window.as_str()).unwrap();
+    let at = |tab: &TabId| listed.tab_ids.iter().position(|id| id == tab).unwrap();
+    let sent = engine
+        .calls()
+        .iter()
+        .rev()
+        .find_map(|call| match call {
+            MockCall::Window(w, WindowCommand::ExtensionWindow { tabs, .. })
+                if *w == engine_window =>
+            {
+                Some(tabs.clone())
+            }
+            _ => None,
+        })
+        .expect("a snapshot");
+    let sent_at = |tab: &TabId| {
+        sent.iter()
+            .position(|id| *id == engine_tab(&app, tab))
+            .unwrap()
+    };
+    assert!(sent_at(&grouped) < sent_at(&loose));
+    assert!(sent_at(&pinned) < sent_at(&loose));
+    assert_eq!(
+        sent_at(&grouped) < sent_at(&pinned),
+        at(&grouped) < at(&pinned),
+        "pinned tabs and pinned groups keep the sidebar's order"
+    );
 }
 
 #[test]

@@ -282,7 +282,10 @@ impl AppCoordinator {
                 },
             })?;
         }
-        let keep_focus = focused_before.filter(|previous| !wanted.focused && *previous != window);
+        let still_open = self.store().snapshot();
+        let keep_focus = focused_before.filter(|previous| {
+            !wanted.focused && *previous != window && still_open.window(previous.as_str()).is_some()
+        });
         if let Some(previous) = keep_focus {
             self.act_for_extension(Action::FocusWindow {
                 window: previous.clone(),
@@ -298,7 +301,7 @@ impl AppCoordinator {
             self.want_window_look(&window, look);
         }
         let awaits = awaits.filter(|look| *look != ExtensionWindowState::Minimized);
-        self.note_extension_request_done(&window, request, awaits, false);
+        self.note_extension_request_done(&window, request, awaits, wanted.focused);
         Ok(())
     }
 

@@ -217,6 +217,40 @@ void MovesOfSeveralTabsReplayToTheFinalOrder() {
   }
 }
 
+std::vector<int> ReplayWindow(int window, std::vector<int> tabs, const std::vector<Event>& events) {
+  for (const Event& event : events) {
+    if (event.window != window) {
+      continue;
+    }
+    if (event.change == Change::kDetached || event.change == Change::kMoved) {
+      EXPECT(event.index >= 0 && static_cast<size_t>(event.index) < tabs.size());
+      EXPECT(tabs[static_cast<size_t>(event.index)] == event.tab);
+      tabs.erase(tabs.begin() + event.index);
+    }
+    if (event.change == Change::kAttached) {
+      tabs.insert(tabs.begin() + event.index, event.tab);
+    }
+    if (event.change == Change::kMoved) {
+      tabs.insert(tabs.begin() + event.to_index, event.tab);
+    }
+  }
+  return tabs;
+}
+
+void DetachesAndAttachesReplayAgainstTheOrderBetweenThem() {
+  Snapshot before;
+  before.windows = {{.id = 5, .tabs = {7, 1, 8}, .active = 7}, {.id = 6, .tabs = {2, 3}, .active = 2}};
+  Snapshot after;
+  after.windows = {{.id = 5, .tabs = {7}, .active = 7}, {.id = 6, .tabs = {3, 1, 8, 2}, .active = 2}};
+  const std::vector<Event> events = windows::Diff(before, after);
+  EXPECT(ReplayWindow(5, {7, 1, 8}, events) == std::vector<int>({7}));
+  EXPECT(ReplayWindow(6, {2, 3}, events) == std::vector<int>({3, 1, 8, 2}));
+  before.windows = {{.id = 5, .tabs = {10, 11}, .active = 10}, {.id = 6, .tabs = {12}, .active = 12}};
+  after.windows = {{.id = 5, .tabs = {11, 12, 10}, .active = 10}, {.id = 6, .tabs = {}, .active = kNoTab}};
+  const std::vector<Event> joined = windows::Diff(before, after);
+  EXPECT(ReplayWindow(5, {10, 11}, joined) == std::vector<int>({11, 12, 10}));
+}
+
 void AMoveAcrossWindowsDetachesThenAttachesOnce() {
   Snapshot before;
   before.windows = {{.id = 5, .tabs = {1, 2}, .active = 2}, {.id = 6, .tabs = {3}, .active = 3}};
@@ -293,6 +327,7 @@ int main() {
   ActivationCarriesThePreviousTabWhileItIsOpen();
   AReorderMovesOnlyTheDraggedTab();
   MovesOfSeveralTabsReplayToTheFinalOrder();
+  DetachesAndAttachesReplayAgainstTheOrderBetweenThem();
   AMoveAcrossWindowsDetachesThenAttachesOnce();
   MovingTheLastTabOutRemovesTheWindowAfterTheTabEvents();
   LosingFocusEverywhereSaysNone();
