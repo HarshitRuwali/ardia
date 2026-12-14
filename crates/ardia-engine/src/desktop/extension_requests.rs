@@ -21,7 +21,7 @@ impl DesktopState {
 }
 
 impl DesktopShared {
-    fn deliver_extension_request(&self, topic: &str, json: &str) {
+    pub(super) fn deliver_extension_request(&self, topic: &str, json: &str) {
         let Ok(payload) = serde_json::from_str::<Value>(json) else {
             return self.reject("an extension window request that isn't JSON");
         };
