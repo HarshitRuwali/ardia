@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::{MockBrowserEngine, MockCall};
 use crate::error::EngineError;
@@ -10,6 +11,7 @@ use crate::{
 };
 
 type HeldTabMenu = (Responder<Vec<ExtensionMenuItem>>, Vec<ExtensionMenuItem>);
+type AskHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 pub(super) struct MockTabMenus {
@@ -17,6 +19,7 @@ pub(super) struct MockTabMenus {
     items: HashMap<EngineTabId, Vec<ExtensionMenuItem>>,
     holds: bool,
     held: Vec<HeldTabMenu>,
+    on_ask: Option<AskHook>,
 }
 
 impl MockBrowserEngine {
@@ -31,6 +34,10 @@ impl MockBrowserEngine {
 
     pub fn set_extension_tab_menu(&self, tab: EngineTabId, items: Vec<ExtensionMenuItem>) {
         self.state.lock().tab_menus.items.insert(tab, items);
+    }
+
+    pub fn on_extension_tab_menu(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.state.lock().tab_menus.on_ask = Some(Arc::new(hook));
     }
 
     pub fn hold_extension_tab_menus(&self, held: bool) {
@@ -50,6 +57,10 @@ impl MockBrowserEngine {
         &self,
         tab: EngineTabId,
     ) -> Reply<Vec<ExtensionMenuItem>> {
+        let hook = self.state.lock().tab_menus.on_ask.clone();
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut state = self.state.lock();
         if let Err(error) = state.tab(tab) {
             return Reply::err(error);

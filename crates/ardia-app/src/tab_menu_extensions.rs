@@ -340,6 +340,31 @@ mod tests {
     }
 
     #[test]
+    fn the_budget_runs_from_the_ask_even_when_the_engine_call_itself_is_slow() {
+        let world = capable_world();
+        let (woken, _subscription) = wakes(&world);
+        let (start, now) = held_clock(&world);
+        world.engine.hold_extension_tab_menus(true);
+        let slow = Arc::clone(&now);
+        world
+            .engine
+            .on_extension_tab_menu(move || *slow.lock() += Duration::from_millis(60));
+        world.app.open_tab_menu_extensions_for(&world.front);
+        *now.lock() = start + TAB_MENU_EXTENSIONS_BUDGET;
+        world.app.clock().moved();
+        world.app.poll_parked();
+        assert_eq!(
+            woken.load(AtomicOrdering::Relaxed),
+            1,
+            "the window is woken 150 ms after the ask, not 150 ms after the engine call returned"
+        );
+        assert_eq!(
+            world.app.tab_menu_extensions_for(&world.front),
+            TabMenuExtensions::Absent
+        );
+    }
+
+    #[test]
     fn a_host_answering_within_the_budget_fills_the_menu_and_wakes_the_window() {
         let world = capable_world();
         let (woken, _subscription) = wakes(&world);
