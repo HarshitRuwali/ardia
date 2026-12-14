@@ -932,6 +932,8 @@ mod tests {
             { "name": "Ask", "on": "tab.opening", "run": ["/bin/cat"] }
         ] });
         let app = app_with_hooks(dir.path(), hooks.clone());
+        let held = std::time::Instant::now();
+        app.set_clock(move || held);
         let connection = 9_389_001;
         let lines = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let writer: crate::control_events::Writer =
