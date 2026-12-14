@@ -67,9 +67,10 @@ exec it, is passed over, so `~/.local/bin/ardia` is linked and the old `~/.local
 over. Any other `ardia` there still keeps it off PATH. Where `~/.local/bin` comes first on PATH, `ardia` runs the
 command; the desktop entries start the browser by the launcher's full path. Where the launcher comes first, it hands a
 command word to the command only when `${ARDIA_CLI_HOME:-$XDG_DATA_HOME/ardia/cli}/current/bin/ardia` is an executable
-file, which an old install taken over keeps pointing into the store; taking over never creates that link
-(`scripts/linux/linux-port.md`). `usage_counts.plugin_programs_linked_over_ardia_launcher` counts the links put in
-front of the launcher.
+file (with `$HOME/.local/share` for an unset or relative `XDG_DATA_HOME`), which an old install taken over keeps
+pointing into the store; taking over never creates that link (`scripts/linux/linux-port.md`).
+`usage_counts.plugin_programs_linked_over_ardia_launcher` counts the links written while Ardia's launcher of the same
+name sits in a system folder, whichever of the two comes first on PATH.
 
 While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, `spec/control-socket.md`):
 - **The control socket** (`ArdiaControl.sock`, mode 0600) carries the owner's methods. It has no token: the server
