@@ -549,6 +549,7 @@ fn a_new_window_asked_maximized_answers_once_it_is() {
         opened.clone(),
         ExtensionWindowState::Maximized,
     )]));
+    app.follow_platform_focus(Some(&opened));
     assert_eq!(
         done_in(&engine, since, "c1"),
         vec![app.engine_window(&opened).unwrap()]
