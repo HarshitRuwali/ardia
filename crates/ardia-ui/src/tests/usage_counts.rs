@@ -57,10 +57,25 @@ fn a_press_outside_the_command_bar_closes_it_and_is_counted(cx: &mut TestAppCont
     assert_eq!(sharing.take_one("command_bar_outside_press_closes"), 1);
 
     send(&browser, cx, Msg::TogglePopover(Popover::SiteControls));
+    browser.keys(cx, "cmd-l");
+    assert!(command_bar_open(&browser, cx));
+    assert_eq!(popover(&browser), Some(Popover::SiteControls));
     let _ = sharing.taken();
     press_far_corner(&browser, cx);
+    assert!(!command_bar_open(&browser, cx));
+    assert_eq!(
+        sharing.take_one("command_bar_outside_press_closes"),
+        1,
+        "a press that closes the bar over an occluding popover counts"
+    );
+
+    press_far_corner(&browser, cx);
     assert_eq!(popover(&browser), None);
-    assert_eq!(sharing.take_one("command_bar_outside_press_closes"), 0);
+    assert_eq!(
+        sharing.take_one("command_bar_outside_press_closes"),
+        0,
+        "a press that closes only the popover doesn't"
+    );
 }
 
 #[gpui::test]

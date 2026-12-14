@@ -1064,7 +1064,7 @@ test("the X11 command bar check opens the bar with Ctrl+T and passes once a clic
   assert.deepEqual(chords, ["ctrl+t"]);
   assert.deepEqual(presses, [{ ...pagePressAway(PAGE_RECT), button: 1 }]);
   assert.match(results[0], /^PASS {2}command bar: Ctrl\+T over the page opened the command bar over it on X11, covering 40000 of the page's pixels/);
-  assert.match(results[1], /^PASS {2}command bar: a click on the page at \(990,775\) closed it and the page shows whole again; the page took that click 1 time/);
+  assert.match(results[1], /^PASS {2}command bar: a click on the page at \(990,775\) closed it and the page shows whole again, and the page took that click once/);
   assert.ok(existsSync(join(outRoot, X11_COMMAND_BAR_SHOTS.open)) && existsSync(join(outRoot, X11_COMMAND_BAR_SHOTS.pageClick)));
   assert.equal(existsSync(join(outRoot, "x11-frame.ppm")), false, "the raw frame is cleaned up");
 });
@@ -1075,9 +1075,11 @@ test("the X11 command bar check fails when a click on the page leaves the comman
   assert.equal(results.length, 1);
 });
 
-test("the X11 command bar check fails when the click reaches the page twice or the chord reaches its field", async (t) => {
+test("the X11 command bar check fails when the click reaches the page other than once or the chord reaches its field", async (t) => {
   const twice = x11CommandBarRun(t, { pageClickClosesBar: true, pageClicks: 2 });
-  await assert.rejects(twice.run, /command bar: a click on the page at \(990,775\) reached the page 2 times/);
+  await assert.rejects(twice.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 2 times, not once/);
+  const never = x11CommandBarRun(t, { pageClickClosesBar: true, pageClicks: 0 });
+  await assert.rejects(never.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 0 times, not once/);
   const typed = x11CommandBarRun(t, { pageClickClosesBar: true, chordReachesField: true });
   await assert.rejects(typed.run, /command bar: Ctrl\+T and the click reached the page's field/);
 });

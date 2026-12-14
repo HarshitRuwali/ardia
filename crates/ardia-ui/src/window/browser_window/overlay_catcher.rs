@@ -1,18 +1,27 @@
-use gpui::{IntoElement, MouseButton, Styled, deferred, div, prelude::*};
+use std::cell::Cell;
+
+use gpui::{App, IntoElement, MouseButton, Styled, Window, deferred, div, prelude::*};
 
 use crate::msg::{Emit, Msg};
+
+thread_local! {
+    static PRESSING_OUTSIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn pressing_outside() -> bool {
+    PRESSING_OUTSIDE.with(Cell::get)
+}
+
+fn close_on_press(emit: &Emit, window: &mut Window, cx: &mut App) {
+    PRESSING_OUTSIDE.with(|pressing| pressing.set(true));
+    emit.send(Msg::CloseOverlays, window, cx);
+    PRESSING_OUTSIDE.with(|pressing| pressing.set(false));
+}
 
 pub(super) struct OverlayCatcher {
     pub(super) emit: Emit,
     pub(super) occludes: bool,
     pub(super) closes_popover: bool,
-    pub(super) closes_command_bar: bool,
-}
-
-fn count_command_bar_press(closes_command_bar: bool) {
-    if closes_command_bar {
-        ardia_telemetry::counts::count("command_bar_outside_press_closes");
-    }
 }
 
 impl OverlayCatcher {
@@ -21,7 +30,6 @@ impl OverlayCatcher {
             emit,
             occludes,
             closes_popover,
-            closes_command_bar,
         } = self;
         let right_emit = emit.clone();
         deferred(
@@ -41,12 +49,10 @@ impl OverlayCatcher {
                     if closes_popover {
                         ardia_telemetry::counts::count("popover_press_closes");
                     }
-                    count_command_bar_press(closes_command_bar);
-                    emit.send(Msg::CloseOverlays, window, cx);
+                    close_on_press(&emit, window, cx);
                 })
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                    count_command_bar_press(closes_command_bar);
-                    right_emit.send(Msg::CloseOverlays, window, cx);
+                    close_on_press(&right_emit, window, cx);
                 }),
         )
         .with_priority(1)
