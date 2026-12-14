@@ -23,12 +23,15 @@ struct PendingDone {
     request: String,
     awaits: Option<ExtensionWindowState>,
     from: Option<ExtensionWindowState>,
+    awaits_focus: bool,
 }
 
 impl PendingDone {
-    fn settled_by(&self, look: ExtensionWindowState) -> bool {
-        self.awaits
-            .is_none_or(|wanted| wanted == look || self.from.is_some_and(|from| from != look))
+    fn settled_by(&self, look: ExtensionWindowState, focused: bool) -> bool {
+        (focused || !self.awaits_focus)
+            && self
+                .awaits
+                .is_none_or(|wanted| wanted == look || self.from.is_some_and(|from| from != look))
     }
 }
 
@@ -76,6 +79,18 @@ impl AppCoordinator {
             .is_some_and(|engine| engine.is_started() && engine.presents_extension_windows())
     }
 
+    pub fn follow_key_utility(&self, kind: Option<ardia_ui::UtilityWindowKind>) {
+        let is_key = kind.is_some();
+        let was_key = std::mem::replace(&mut *self.key_utility.lock(), kind).is_some();
+        if was_key != is_key {
+            self.sync_extension_windows_now();
+        }
+    }
+
+    pub(crate) fn has_key_utility(&self) -> bool {
+        self.key_utility.lock().is_some()
+    }
+
     pub(crate) fn follow_window_looks(&self, looks: HashMap<WindowId, ExtensionWindowState>) {
         let changed = {
             let mut bridge = self.bridge.lock();
@@ -96,6 +111,7 @@ impl AppCoordinator {
         window: &WindowId,
         request: &str,
         awaits: Option<ExtensionWindowState>,
+        awaits_focus: bool,
     ) {
         let mut bridge = self.bridge.lock();
         let from = bridge.extension_windows.looks.get(window).copied();
@@ -108,13 +124,18 @@ impl AppCoordinator {
                 request: request.to_owned(),
                 awaits,
                 from,
+                awaits_focus,
             });
     }
 
     pub(crate) fn want_window_look(&self, window: &WindowId, look: ExtensionWindowState) {
         let mut bridge = self.bridge.lock();
         let windows = &mut bridge.extension_windows;
-        if windows.wanted_looks.insert(window.clone(), look).is_some() {
+        if windows
+            .wanted_looks
+            .insert(window.clone(), look)
+            .is_some_and(|replaced| replaced != look)
+        {
             for pending in windows.done.get_mut(window).into_iter().flatten() {
                 pending.awaits = None;
             }
@@ -247,7 +268,7 @@ impl AppCoordinator {
                         .get(id)
                         .into_iter()
                         .flatten()
-                        .filter(|pending| pending.settled_by(wanted.state))
+                        .filter(|pending| pending.settled_by(wanted.state, wanted.focused))
                         .map(|pending| pending.request.clone())
                         .collect();
                     (bridge.extension_windows.sent.get(id) != Some(&wanted) || !done.is_empty())

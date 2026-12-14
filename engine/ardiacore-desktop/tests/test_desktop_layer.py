@@ -1334,19 +1334,76 @@ class TabRevealTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
 class ExtensionWindowsTests(unittest.TestCase):
-    def test_the_extension_windows_program_passes(self):
+    def build_and_run(self, scratch, name, extra):
         compiler = os.environ.get('CXX', 'c++')
+        binary = pathlib.Path(scratch, name)
+        built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', *extra, '-I', str(SOURCE),
+                                str(ROOT / 'tests' / 'extension_windows_test.cc'), '-o', str(binary)],
+                               capture_output=True, text=True, timeout=180)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'})
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stdout, 'ok\n')
+
+    def test_the_extension_windows_program_passes(self):
         with tempfile.TemporaryDirectory(prefix='ardia-desktop-extension-windows-') as scratch:
-            binary = pathlib.Path(scratch, 'extension_windows_test')
-            built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
-                                    '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', str(SOURCE),
-                                    str(ROOT / 'tests' / 'extension_windows_test.cc'), '-o', str(binary)],
-                                   capture_output=True, text=True, timeout=180)
+            self.build_and_run(scratch, 'extension_windows_test', ['-O1'])
+
+    def test_the_extension_windows_program_passes_under_sanitizers(self):
+        compiler = os.environ.get('CXX', 'c++')
+        sanitize = ['-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-extension-windows-san-') as scratch:
+            probe = pathlib.Path(scratch, 'probe.cc')
+            probe.write_text('int main() { return 0; }\n')
+            linked = subprocess.run([compiler, *sanitize, str(probe), '-o', str(pathlib.Path(scratch, 'probe'))],
+                                    capture_output=True, text=True, timeout=120)
+            if linked.returncode != 0:
+                self.skipTest('the compiler has no address and undefined sanitizers')
+            self.build_and_run(scratch, 'extension_windows_test_sanitized', sanitize)
+
+
+MEDIA_POLICY_PROGRAM = r"""
+#include <cassert>
+#include <limits>
+#include <string>
+
+#include "ardia/desktop/ac_desktop_media_policy.h"
+
+namespace media = ardia::desktop_media;
+
+int main() {
+  assert(media::IsValidPlaybackRate(0.0625));
+  assert(media::IsValidPlaybackRate(1.0));
+  assert(media::IsValidPlaybackRate(1.5));
+  assert(media::IsValidPlaybackRate(16.0));
+  assert(!media::IsValidPlaybackRate(0.0));
+  assert(!media::IsValidPlaybackRate(-1.0));
+  assert(!media::IsValidPlaybackRate(0.0624));
+  assert(!media::IsValidPlaybackRate(16.01));
+  assert(!media::IsValidPlaybackRate(std::numeric_limits<double>::quiet_NaN()));
+  assert(!media::IsValidPlaybackRate(std::numeric_limits<double>::infinity()));
+  const std::string script = media::MediaCommandScript("{\"action\":\"rate\",\"seconds\":1.5}");
+  assert(script.find("case 'rate':") != std::string::npos);
+  assert(script.find("{\"action\":\"rate\",\"seconds\":1.5})") != std::string::npos);
+  return 0;
+}
+"""
+
+
+@unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+class MediaPolicyTests(unittest.TestCase):
+    def test_playback_rate_bounds_and_script_builder(self):
+        compiler = os.environ.get('CXX', 'c++')
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-media-') as scratch:
+            unit = pathlib.Path(scratch, 'media_policy_test.cc')
+            unit.write_text(MEDIA_POLICY_PROGRAM)
+            binary = pathlib.Path(scratch, 'media_policy_test')
+            built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE), str(unit),
+                                    '-o', str(binary)], capture_output=True, text=True, timeout=120)
             self.assertEqual(built.returncode, 0, built.stderr)
-            ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60,
-                                 env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'})
-            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-            self.assertEqual(ran.stdout, 'ok\n')
+            ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
 
 
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')

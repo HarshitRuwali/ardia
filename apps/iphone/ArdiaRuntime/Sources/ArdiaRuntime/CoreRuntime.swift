@@ -75,6 +75,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
   public static let setAsideDamagedAndReopen: Opener? = { config in try await CoreClient.setAsideAndReopen(config) }
 
   public var phase: CorePhase { state.withLock { $0.phase } }
+  public var isOpening: Bool { phase == .opening }
   public var client: CoreClient? { state.withLock { $0.client } }
 
   public func openedClient() async -> CoreClient? {
@@ -384,6 +385,23 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
   func applyMobile(_ action: TabAction, nowMs: Int64 = Date().unixMilliseconds) throws(ArdiaShell.CoreError) -> TabsChange {
     guard let client else { throw .storage(code: .busy) }
     return try applyMobileWithSnapshot(action, client: client, nowMs: nowMs).change
+  }
+
+  @discardableResult
+  func changeTabs(_ change: (CoreClient) throws -> TabsChange) throws(ArdiaShell.CoreError) -> TabsChange {
+    guard let client else { throw .storage(code: .busy) }
+    let result: TabsChange
+    do {
+      result = try change(client)
+    } catch {
+      throw CoreMapping.error(folding: error)
+    }
+    state.withLock { state in
+      guard state.client === client else { return }
+      state.cacheGeneration &+= 1
+      state.cachedTabs = nil
+    }
+    return result
   }
 
   private func applyMobileWithSnapshot(

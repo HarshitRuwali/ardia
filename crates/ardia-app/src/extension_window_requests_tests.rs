@@ -374,7 +374,15 @@ fn an_update_is_done_once_the_window_shows_the_state_it_asked_for() {
     assert!(app.take_effects().iter().any(
         |effect| matches!(effect, crate::coordinator::ShellEffect::FocusWindow { window } if *window == first)
     ));
-    app.follow_window_looks(HashMap::from([(first, ExtensionWindowState::Maximized)]));
+    app.follow_window_looks(HashMap::from([(
+        first.clone(),
+        ExtensionWindowState::Maximized,
+    )]));
+    assert!(
+        done_in(&engine, since, "u1").is_empty(),
+        "maximized but not focused yet"
+    );
+    app.follow_platform_focus(Some(&first));
     let done = snapshots_since(&engine, since)
         .into_iter()
         .filter(|(_, done)| done.contains(&"u1".to_owned()))
@@ -419,6 +427,7 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             window: first.clone(),
         },
     );
+    app.follow_platform_focus(Some(&first));
     app.take_effects();
     let before = windows(&app);
     let since = engine.calls().len();
@@ -442,6 +451,27 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
         |effect| matches!(effect, crate::coordinator::ShellEffect::FocusWindow { window } if *window == first)
     ));
     assert!(failures_since(&engine, since).is_empty());
+    app.follow_platform_focus(None);
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::CreateWindow {
+            request: "c2".into(),
+            tabs: Vec::new(),
+            urls: vec!["https://elsewhere.test/".into()],
+            focused: false,
+            state: ExtensionWindowState::Normal,
+            popup: false,
+            profile: None,
+            incognito: false,
+        },
+    );
+    assert!(
+        !app.take_effects()
+            .iter()
+            .any(|effect| matches!(effect, crate::coordinator::ShellEffect::FocusWindow { .. })),
+        "another app keeps focus"
+    );
 }
 
 #[test]

@@ -679,7 +679,7 @@ pub struct AppCoordinator {
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
     platform_focus: Mutex<Option<WindowId>>,
-    key_utility: Mutex<Option<UtilityWindowKind>>,
+    pub(crate) key_utility: Mutex<Option<UtilityWindowKind>>,
     #[cfg(target_os = "macos")]
     settings_window: Mutex<Option<(gpui::WindowId, isize)>>,
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
@@ -2670,18 +2670,6 @@ impl AppCoordinator {
             }
             self.sync_extension_windows_now();
         }
-    }
-
-    pub fn follow_key_utility(&self, kind: Option<UtilityWindowKind>) {
-        let is_key = kind.is_some();
-        let was_key = std::mem::replace(&mut *self.key_utility.lock(), kind).is_some();
-        if was_key != is_key {
-            self.sync_extension_windows_now();
-        }
-    }
-
-    pub(crate) fn has_key_utility(&self) -> bool {
-        self.key_utility.lock().is_some()
     }
 
     pub fn settings_is_key(&self) -> bool {
@@ -5532,9 +5520,11 @@ impl UiHost for AppCoordinator {
         let coordinator = self.weak();
         crate::system_probe::cached_default_browser(move || {
             if let Some(coordinator) = coordinator.upgrade() {
-                coordinator
-                    .signal
-                    .emit(ardia_ui::host_data::HostTopics::SYNC);
+                coordinator.post(|coordinator| {
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                });
             }
         })
     }
@@ -5553,9 +5543,11 @@ impl UiHost for AppCoordinator {
                     );
                 }
                 if let Some(coordinator) = coordinator.upgrade() {
-                    coordinator
-                        .signal
-                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                    coordinator.post(|coordinator| {
+                        coordinator
+                            .signal
+                            .emit(ardia_ui::host_data::HostTopics::SYNC);
+                    });
                 }
             });
         }
@@ -5566,9 +5558,11 @@ impl UiHost for AppCoordinator {
         let coordinator = self.weak();
         let item = crate::system_probe::cached_login_item(move || {
             if let Some(coordinator) = coordinator.upgrade() {
-                coordinator
-                    .signal
-                    .emit(ardia_ui::host_data::HostTopics::SYNC);
+                coordinator.post(|coordinator| {
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                });
             }
         })?;
         Some(ardia_ui::LoginItemState {

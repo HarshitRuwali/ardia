@@ -95,9 +95,6 @@ class Membership {
       }
       placed[{tab.parent, tab.profile}].push_back(tab.tab);
     }
-    std::erase_if(reserved_, [&placed](const WindowKey& key) {
-      return placed.contains(key);
-    });
     for (const WindowKey& key : reserved_) {
       placed[key];
     }
