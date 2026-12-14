@@ -1,6 +1,7 @@
 #if canImport(UIKit) && canImport(WebKit)
 import ArdiaDesign
 import ArdiaShell
+import AVKit
 import Foundation
 import Observation
 import UIKit
@@ -45,6 +46,8 @@ public final class WebSession {
   }
   @ObservationIgnored private var pictureInPictureReturn = PictureInPictureReturn()
   @ObservationIgnored private var appObservers: [any NSObjectProtocol] = []
+  @ObservationIgnored private var mediaDeparture = MediaDeparture()
+  @ObservationIgnored private var floatGrace: Task<Void, Never>?
   #if canImport(ActivityKit)
   @ObservationIgnored private let liveActivities = DownloadLiveActivities()
   #endif
@@ -170,13 +173,28 @@ public final class WebSession {
   }
 
   private func appDidEnterBackground() {
-    guard !mediaPreferences.keepsPlaying else { return }
+    floatGrace?.cancel()
+    let supported = AVPictureInPictureController.isPictureInPictureSupported()
+    guard let leaving = mediaDeparture.left(keepsPlaying: mediaPreferences.keepsPlaying, pictureInPictureSupported: supported) else { return }
+    sendToMedia(leaving.now)
+    guard let departed = leaving.checkAfterGrace else { return }
+    floatGrace = Task { [weak self] in
+      try? await Task.sleep(for: MediaDeparture.floatGrace)
+      guard !Task.isCancelled, let self, let command = self.mediaDeparture.afterGrace(departed, keepsPlaying: self.mediaPreferences.keepsPlaying) else { return }
+      self.sendToMedia(command)
+    }
+  }
+
+  private func sendToMedia(_ command: MediaCommand) {
     for tab in tabs.values where tab.state.media != nil {
-      tab.send(.pauseUnlessFloating)
+      tab.send(command)
     }
   }
 
   private func appDidBecomeActive() {
+    mediaDeparture.returned()
+    floatGrace?.cancel()
+    floatGrace = nil
     guard let id = pictureInPictureReturn.becameActive(at: ProcessInfo.processInfo.systemUptime) else { return }
     returnToTab(id)
   }
@@ -297,9 +315,9 @@ public final class WebSession {
       ?? shown.max { $0.lastShown < $1.lastShown }
   }
 
-  public func mediaTab(isPrivate: Bool) -> WebTab? {
+  public func mediaTab(isPrivate: Bool, where admits: (WebTab) -> Bool = { _ in true }) -> WebTab? {
     _ = mediaRevision
-    let shown = tabs.values.filter { $0.isPrivate == isPrivate && $0.state.media != nil && !$0.state.isMiniPlayerDismissed }
+    let shown = tabs.values.filter { $0.isPrivate == isPrivate && $0.state.media != nil && !$0.state.isMiniPlayerDismissed && admits($0) }
     return shown.filter { $0.state.media?.state == .playing }.max { $0.lastShown < $1.lastShown }
       ?? shown.max { $0.lastShown < $1.lastShown }
   }
