@@ -342,10 +342,12 @@ pub fn suggestion_icon(c: &Chrome, s: &Suggestion, tint: Hsla) -> AnyElement {
         Suggestion::Extension { id, .. } => {
             let list = c.host.extensions(&c.window.id);
             match list.find(id).and_then(|x| x.icon.as_ref()) {
-                Some(image) => gpui::img(crate::primitives::favicon::svg_icon::inked_svg_icon(image, c.p.icon))
-                    .flex_none()
-                    .size(px(ROW_ICON_BOX))
-                    .into_any_element(),
+                Some(image) => gpui::img(crate::primitives::favicon::svg_icon::inked_svg_icon(
+                    image, c.p.icon,
+                ))
+                .flex_none()
+                .size(px(ROW_ICON_BOX))
+                .into_any_element(),
                 None => glyph(Icon::PuzzleExtension, ROW_ICON),
             }
         }

@@ -44,7 +44,10 @@ pub fn overflow_entries(c: &Chrome) -> Vec<MenuEntry> {
         .map(|item| {
             let mut row = MenuItem::new(format!("extension:{}", item.id), item.name.clone())
                 .icon(Icon::PuzzleExtension);
-            row.image = item.icon.as_ref().map(|icon| crate::primitives::favicon::svg_icon::inked_svg_icon(icon, c.p.icon));
+            row.image = item
+                .icon
+                .as_ref()
+                .map(|icon| crate::primitives::favicon::svg_icon::inked_svg_icon(icon, c.p.icon));
             row.trailing_icon = item.pinned.then_some(Icon::PinFill);
             match c.active {
                 Some(tab) => row

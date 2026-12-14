@@ -239,10 +239,12 @@ pub fn pin_dialog(c: &Chrome, list: &ExtensionList) -> AnyElement {
                             }),
                         )
                         .children(item.icon.as_ref().map(|icon| {
-                            img(crate::primitives::favicon::svg_icon::inked_svg_icon(icon, p.icon))
-                                .size(px(16.))
-                                .flex_none()
-                                .object_fit(ObjectFit::Contain)
+                            img(crate::primitives::favicon::svg_icon::inked_svg_icon(
+                                icon, p.icon,
+                            ))
+                            .size(px(16.))
+                            .flex_none()
+                            .object_fit(ObjectFit::Contain)
                         }))
                         .child(
                             div()
