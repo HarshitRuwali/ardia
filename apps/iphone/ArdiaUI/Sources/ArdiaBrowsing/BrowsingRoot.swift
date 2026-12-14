@@ -129,45 +129,15 @@ public struct BrowsingRoot: View {
       ))
       miniPlayerBeside(geometry: geometry, presentation: presentation, barPage: shown.state)
         .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: miniPlayerState(presentation: presentation))
-      if let offer = page.saveOffer {
-        PasswordSaveBanner(offer: offer) { choice in
-          withAnimation(reduceMotion ? Motion.fade : Motion.depart.animation) { tab.answerSave(offer, save: choice ?? false) }
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .padding(.top, safeTop + 8)
-        .transition(.opacity.combined(with: .offset(y: -18)))
-      }
-      if let summary = page.summary {
-        SummaryStage(
-          phase: summary, title: page.title, host: page.barHost, isPrivate: page.isPrivate,
-          share: { text in TextShare.present(text) },
-          close: { withAnimation(.smooth(duration: 0.45)) { tab.closeSummary() } }
-        )
-        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+      SaveOfferLayer(tab: tab, safeTop: safeTop)
+      SummaryLayer(tab: tab)
         .zIndex(5)
-      }
       PagerCatcher(pager: pager) { event in barEvent(event, core: core, line: line, index: index, geometry: geometry) }
         .zIndex(6)
     }
-    .animation(.easeOut(duration: 0.22), value: page.saveOffer)
-    .animation(.smooth(duration: 0.5), value: page.summary == nil)
-    .overlay(alignment: .bottom) {
-      if let offer = page.loginOffer {
-        PasswordFillPill(offer: offer, fill: { tab.fill($0) }, dismiss: { tab.dismissLoginOffer() })
-          .padding(.bottom, geometry.screen.height - geometry.row.minY + 10)
-          .transition(.opacity)
-      }
-    }
+    .modifier(LoginOfferPill(tab: tab, bottomPadding: geometry.screen.height - geometry.row.minY + 10))
     .modifier(PageRequestPresenter(page: page))
-    .userActivity(NSUserActivityTypeBrowsingWeb, isActive: HandoffRules.webpage(page.shareableURL, isPrivate: page.isPrivate) != nil) { activity in
-      activity.webpageURL = HandoffRules.webpage(page.shareableURL, isPrivate: page.isPrivate)
-      activity.title = page.title
-      activity.targetContentIdentifier = core.id
-      activity.isEligibleForHandoff = true
-      activity.isEligibleForSearch = false
-      activity.isEligibleForPrediction = false
-      activity.isEligibleForPublicIndexing = false
-    }
+    .modifier(PageHandoff(page: page, tabID: core.id))
     .onChange(of: page.scrollDirection) { _, direction in
       if direction == .down { pillTapped = false }
     }
@@ -187,9 +157,7 @@ public struct BrowsingRoot: View {
       await Task.yield()
       if session.liveTabID != model.selectedTab?.id, let selected = model.selectedTab { session.show(selected) }
     }
-    .onChange(of: MiniPlayerDock(fold: presentation == .folded ? 1 : 0, hidden: presentation == .hidden || page.summary != nil, dark: barScheme(shown.state) == .dark), initial: true) { _, dock in
-      if model.miniPlayerDock != dock { model.miniPlayerDock = dock }
-    }
+    .modifier(MiniPlayerDockReport(page: page, presentation: presentation, dark: barScheme(shown.state) == .dark))
     .onChange(of: presentation, initial: true) { _, presentation in
       model.toastAnchor = presentation == .hidden ? .none : .barTop(fromBottom: presentation == .folded
         ? geometry.screen.height - geometry.pill(width: 0).minY
@@ -261,8 +229,9 @@ public struct BrowsingRoot: View {
     case .touched:
       pager.hold()
       model.haptics.begin(&drag.threshold)
-    case .began(let kind):
+    case .began(let kind, let slop):
       drag.kind = kind
+      drag.slop = slop
       switch kind {
       case .pager: pager.begin()
       case .deckPull: beginPull(core: core, geometry: geometry)
@@ -274,7 +243,7 @@ public struct BrowsingRoot: View {
         pager.drag(translation.width)
         model.haptics.track(&drag.threshold, armed: pager.isArmed)
       case .deckPull:
-        let travel = max(-translation.height, 0)
+        let travel = DeckPullDecision.travel(finger: -(translation.height + drag.slop.height))
         deckTransition?.updatePull(travel: travel, velocity: 0)
         let armed = deckTransition?.isArmed ?? DeckPullDecision.isArmed(travel: travel, wasArmed: drag.threshold.isArmed)
         model.haptics.track(&drag.threshold, armed: armed)
@@ -288,9 +257,9 @@ public struct BrowsingRoot: View {
       case .pager:
         settlePager(velocity: velocity.width, line: line, index: index)
       case .deckPull:
-        let travel = max(-translation.height, 0)
+        let travel = DeckPullDecision.travel(finger: -(translation.height + drag.slop.height))
         let outcome = deckTransition?.endPull(travel: travel, velocity: velocity.height)
-          ?? (DeckPullDecision.lands(travel: travel, velocityY: velocity.height, wasArmed: drag.threshold.isArmed) ? .deck : .page)
+          ?? (DeckPullDecision.lands(travel: travel, velocityY: velocity.height) ? .deck : .page)
         model.haptics.end(&drag.threshold, committed: outcome == .deck)
         if outcome == .deck { model.send(.openDeck) }
       case .none:
@@ -429,9 +398,16 @@ private struct PullFade: ViewModifier {
   let transition: (any DeckTransition)?
 
   func body(content: Content) -> some View {
-    let pulling = transition?.phase != .idle
-    let pose = pulling ? transition?.pose : nil
-    content.opacity(PullBarFade.glyphs(progress: pulling ? transition?.progress ?? 0 : 0, pose: pose))
+    content
+      .opacity(opacity)
+      .allowsHitTesting(transition?.bar?.handed != true)
+  }
+
+  private var opacity: Double {
+    guard let transition else { return 1 }
+    if let bar = transition.bar { return bar.handed ? 0 : 1 }
+    guard case .openingCard = transition.phase else { return 1 }
+    return Double(1 - min(max(transition.progress / 0.35, 0), 1))
   }
 }
 
@@ -468,6 +444,7 @@ final class BarDrag {
   static let bandPadding: CGFloat = 8
 
   var kind: BarGestureKind = .none
+  var slop: CGSize = .zero
   var threshold = HapticThreshold()
   var committedID: String?
   private var snapshot: CoreTabsSnapshot?
