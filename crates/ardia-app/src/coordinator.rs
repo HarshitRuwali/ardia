@@ -5532,9 +5532,11 @@ impl UiHost for AppCoordinator {
         let coordinator = self.weak();
         crate::system_probe::cached_default_browser(move || {
             if let Some(coordinator) = coordinator.upgrade() {
-                coordinator
-                    .signal
-                    .emit(ardia_ui::host_data::HostTopics::SYNC);
+                coordinator.post(|coordinator| {
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                });
             }
         })
     }
@@ -5553,9 +5555,11 @@ impl UiHost for AppCoordinator {
                     );
                 }
                 if let Some(coordinator) = coordinator.upgrade() {
-                    coordinator
-                        .signal
-                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                    coordinator.post(|coordinator| {
+                        coordinator
+                            .signal
+                            .emit(ardia_ui::host_data::HostTopics::SYNC);
+                    });
                 }
             });
         }
@@ -5566,9 +5570,11 @@ impl UiHost for AppCoordinator {
         let coordinator = self.weak();
         let item = crate::system_probe::cached_login_item(move || {
             if let Some(coordinator) = coordinator.upgrade() {
-                coordinator
-                    .signal
-                    .emit(ardia_ui::host_data::HostTopics::SYNC);
+                coordinator.post(|coordinator| {
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                });
             }
         })?;
         Some(ardia_ui::LoginItemState {
