@@ -562,6 +562,56 @@ fn a_window_whose_page_asks_before_closing_stays_or_goes_on_the_answer() {
 }
 
 #[test]
+fn duplicating_a_large_group_opens_only_the_copy_that_is_activated() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new("duplicate-group");
+    let window = h.window();
+    let tabs = (0..48)
+        .map(|i| h.open(&window, &format!("https://reading.example/{i}")))
+        .collect();
+    let group = h
+        .act(Action::CreateGroup {
+            tabs,
+            name: "Reading".into(),
+        })
+        .group
+        .unwrap();
+    let active = h.active(&window);
+    let before = h.engine.live_tabs();
+    let history = h.state().history.clone();
+    let events = h.engine.subscribe();
+    let inserted = || {
+        events
+            .drain()
+            .into_iter()
+            .filter_map(|event| match event {
+                EngineEvent::TabInserted { tab, .. } => Some(tab),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let copy = h.act(Action::DuplicateGroup { group }).group.unwrap();
+    let copies = h.state().groups[&copy].tab_ids.clone();
+    assert_eq!(copies.len(), 48);
+    assert_eq!(h.active(&window), active);
+    assert!(inserted().is_empty());
+    assert_eq!(h.engine.live_tabs(), before);
+    assert_eq!(h.state().history, history);
+    assert!(copies.iter().all(|id| h.app.engine_tab(id).is_none()));
+
+    let chosen = &copies[23];
+    let url = h.url(chosen);
+    h.act(Action::ActivateTab {
+        tab: chosen.clone(),
+    });
+    let live = h.live(chosen);
+    assert_eq!(inserted(), [live]);
+    assert_eq!(h.engine.live_tabs().len(), before.len() + 1);
+    assert_eq!(h.engine.tab_info(live).unwrap().url, url);
+}
+
+#[test]
 fn internal_pages_never_reach_the_engine() {
     let h = Harness::new("pages");
     let window = h.window();
@@ -595,7 +645,7 @@ fn internal_pages_never_reach_the_engine() {
         "stale page events are ignored"
     );
 
-    h.app.go_back(tab.clone());
+    h.app.send(ardia_ui::HostCommand::GoBack(tab.clone()));
     h.pump();
     assert_eq!(h.url(&tab), "https://news.example/");
     assert_eq!(
@@ -603,6 +653,11 @@ fn internal_pages_never_reach_the_engine() {
         Vec::<String>::new(),
         "going back reuses the page"
     );
+
+    let progress = "ardia://plugin/reading/progress";
+    let plugin = h.open(&window, progress);
+    assert_eq!(h.url(&plugin), progress);
+    assert_eq!(h.engine.tab_info(h.live(&plugin)).unwrap().url, "");
 
     let bookmarks = h.open(&window, "ardia://bookmarks");
     assert_eq!(h.url(&bookmarks), "ardia://bookmarks");

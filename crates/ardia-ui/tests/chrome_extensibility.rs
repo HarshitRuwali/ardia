@@ -30,6 +30,10 @@ use gpui::{
 use serde_json::json;
 
 mod common;
+#[path = "chrome_extensibility/sidebar.rs"]
+mod sidebar_slots;
+#[path = "chrome_extensibility/surfaces.rs"]
+mod surface_slots;
 
 use common::{Opened, handle_of, owner_of};
 
@@ -681,6 +685,274 @@ fn ardia_widgets_render_inside_a_shell_view_that_replaces_window_root(cx: &mut T
     assert!(runtime.shutdown(SHELL_TIMEOUT));
 }
 
+const FACES_SHELL: &str = r##"
+import { NativeSlot, PinnedFolder, PinnedTile, StripTab, TabGroup, TabHoverCard, TabRow } from "ardia/widgets";
+export default function Faces(_props: any, cx: any) {
+  const [open, setOpen] = cx.useState(true);
+  const [picked, setPicked] = cx.useState(null);
+  const tab = {
+    id: "plugin-tab",
+    windowId: "plugin-window",
+    url: "https://example.com/docs",
+    title: "Docs",
+    favicon: null,
+    active: false,
+    audible: true,
+    muted: false,
+    discarded: false,
+    loading: false,
+    unreadCount: 3,
+  };
+  const other = { ...tab, id: "plugin-other", url: "https://example.org/", title: "Other", audible: false };
+  return (
+    <div class="flex flex-row size-full">
+      <div class="w-64 h-full relative"><NativeSlot name="sidebar.root" /></div>
+      <div class="w-64 h-full flex flex-col">
+        <PinnedTile {...tab} active width={60} />
+        <TabRow {...tab} depth={1} loading />
+        <StripTab {...tab} active width={150} />
+        <PinnedFolder members={[tab, other]} width={60} />
+        <TabGroup title="Work" color="blue" open={open} onToggle={(next: boolean) => setOpen(next)}>
+          {open ? <TabRow {...other} /> : null}
+        </TabGroup>
+      </div>
+      <div class="w-72 h-full flex flex-col">
+        <TabHoverCard
+          {...tab}
+          homeUrl="https://example.com/"
+          discarded={picked === "sleep"}
+          actions={[
+            { id: "pin", icon: "pin", label: "Pin" },
+            { id: "sleep", icon: "moon.zzz", label: "Sleep", active: picked === "sleep" },
+          ]}
+          onAction={(id: string) => setPicked(id)}
+        />
+      </div>
+    </div>
+  );
+}
+"##;
+
+#[gpui::test]
+fn tab_face_widgets_draw_chrome_sized_faces_from_plain_tab_data(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    let source = MemorySource::new();
+    source.insert("faces.tsx", FACES_SHELL);
+    let runtime =
+        ShellRuntime::spawn(RuntimeConfig::memory(source).widgets(Arc::new(ardia_widgets())))
+            .expect("the shell runtime starts");
+    let shell = cx.update(|cx| {
+        cx.new(|cx| ShellView::manual(runtime.clone(), MountSpec::new("faces.tsx"), cx))
+    });
+    let root = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "faces",
+                SlotId::WindowRoot,
+                Composition::Replace,
+                shell.clone().into(),
+            ),
+            cx,
+        )
+    });
+    let deadline = Instant::now() + SHELL_TIMEOUT;
+    loop {
+        let live = cx.update(|cx| {
+            shell.update(cx, |view, cx| {
+                view.flush(SHELL_TIMEOUT, cx);
+                view.snapshot().is_some() || view.failure().is_some()
+            })
+        });
+        opened.settle(cx);
+        if live {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the shell view never rendered");
+    }
+    let failure = cx.read(|cx| shell.read(cx).failure().map(|f| f.error.message.clone()));
+    assert_eq!(failure, None);
+    let close = |a: Pixels, b: f32| (f32::from(a) - b).abs() < 0.5;
+    let tile = opened
+        .bounds(cx, "shell-pinned-tile")
+        .expect("the pinned tile face renders");
+    assert!(close(tile.size.width, 60.0), "{tile:?}");
+    assert!(
+        close(
+            tile.size.height,
+            ardia_theme::layout::sidebar::pinned_tile_height()
+        ),
+        "{tile:?}"
+    );
+    let live_row = opened
+        .bounds(cx, &format!("tab-row:{first}"))
+        .expect("the stock sidebar still renders in the slot");
+    let row = opened
+        .bounds(cx, "shell-tab-row")
+        .expect("the tab row face renders");
+    assert!(
+        close(row.size.height, f32::from(live_row.size.height)),
+        "{row:?} matches {live_row:?}"
+    );
+    assert!(
+        row.size.width > live_row.size.width * 0.5,
+        "a row without a width fills its container: {row:?}"
+    );
+    let chip = opened
+        .bounds(cx, "shell-strip-tab")
+        .expect("the strip tab face renders");
+    assert!(close(chip.size.width, 150.0), "{chip:?}");
+    assert!(
+        close(
+            chip.size.height,
+            ardia_ui::sidebar::strip_layout::STRIP_HEIGHT
+        ),
+        "{chip:?}"
+    );
+    let folder = opened
+        .bounds(cx, "shell-pinned-folder")
+        .expect("the pinned folder face renders");
+    assert!(close(folder.size.width, 60.0), "{folder:?}");
+    assert!(
+        close(folder.size.height, f32::from(tile.size.height)),
+        "{folder:?}"
+    );
+    use ardia_theme::layout::sidebar::{GROUP_BORDER, GROUP_INSET};
+    let row_height = f32::from(live_row.size.height);
+    let header = opened
+        .bounds(cx, "shell-tab-group-header")
+        .expect("the group header renders");
+    assert!(close(header.size.height, row_height), "{header:?}");
+    let group = opened
+        .bounds(cx, "shell-tab-group")
+        .expect("the tab group face renders");
+    assert!(
+        close(
+            group.size.height,
+            GROUP_BORDER + GROUP_INSET + 2.0 * row_height
+        ),
+        "an open group holds its header and member row like the sidebar: {group:?}"
+    );
+    click(&opened, cx, "shell-tab-group-header");
+    let deadline = Instant::now() + SHELL_TIMEOUT;
+    loop {
+        cx.update(|cx| shell.update(cx, |view, cx| view.flush(SHELL_TIMEOUT, cx)));
+        opened.settle(cx);
+        let closed = opened
+            .bounds(cx, "shell-tab-group")
+            .is_some_and(|group| close(group.size.height, 2.0 * GROUP_BORDER + row_height));
+        if closed {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "clicking the header asks the plugin to close the group"
+        );
+    }
+    use ardia_ui::sidebar::hover_card;
+    let card = opened
+        .bounds(cx, "shell-tab-hover-card")
+        .expect("the hover card face renders");
+    assert!(close(card.size.width, hover_card::WIDTH), "{card:?}");
+    let pin = opened
+        .bounds(cx, "shell-tab-hover-card-action:pin")
+        .expect("the card draws its buttons");
+    assert!(close(pin.size.height, hover_card::ACTION_HEIGHT), "{pin:?}");
+    click(&opened, cx, "shell-tab-hover-card-action:sleep");
+    let deadline = Instant::now() + SHELL_TIMEOUT;
+    loop {
+        cx.update(|cx| shell.update(cx, |view, cx| view.flush(SHELL_TIMEOUT, cx)));
+        opened.settle(cx);
+        let grown = opened
+            .bounds(cx, "shell-tab-hover-card")
+            .is_some_and(|asleep| {
+                f32::from(asleep.size.height) > f32::from(card.size.height) + 4.0
+            });
+        if grown {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pressing a card button hands its id to the plugin, which adds the sleeping note"
+        );
+    }
+    cx.update(|cx| assert!(root.dispose(cx)));
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "shell-tab-row").is_none());
+    assert!(runtime.shutdown(SHELL_TIMEOUT));
+}
+
+const CARD_FAVICON_SHELL: &str = r##"
+import { TabHoverCard } from "ardia/widgets";
+export default function Card(_props: any, _cx: any) {
+  return (
+    <div class="w-72 h-full flex flex-col">
+      <TabHoverCard url="https://maps.example/" title="Maps" favicon="https://icons.example/maps.png" />
+    </div>
+  );
+}
+"##;
+
+#[gpui::test]
+fn a_plugin_hover_card_asks_the_plugin_image_loader_for_its_favicon(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let loader: ardia_shell::ImageLoader = {
+        let asked = Arc::clone(&asked);
+        Arc::new(move |kind| {
+            if let ardia_shell::ImageKind::Uri(uri) = kind {
+                asked.lock().expect("the asked list").push(uri.to_string());
+            }
+            None
+        })
+    };
+    let source = MemorySource::new();
+    source.insert("card.tsx", CARD_FAVICON_SHELL);
+    let runtime = ShellRuntime::spawn(
+        RuntimeConfig::memory(source)
+            .widgets(Arc::new(ardia_widgets()))
+            .image_loader(loader),
+    )
+    .expect("the shell runtime starts");
+    let shell = cx.update(|cx| {
+        cx.new(|cx| ShellView::manual(runtime.clone(), MountSpec::new("card.tsx"), cx))
+    });
+    let root = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "card",
+                SlotId::WindowRoot,
+                Composition::Replace,
+                shell.clone().into(),
+            ),
+            cx,
+        )
+    });
+    let deadline = Instant::now() + SHELL_TIMEOUT;
+    loop {
+        cx.update(|cx| shell.update(cx, |view, cx| view.flush(SHELL_TIMEOUT, cx)));
+        opened.settle(cx);
+        if opened.bounds(cx, "shell-tab-hover-card").is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the hover card never rendered");
+    }
+    let failure = cx.read(|cx| shell.read(cx).failure().map(|f| f.error.message.clone()));
+    assert_eq!(failure, None);
+    assert!(
+        asked
+            .lock()
+            .expect("the asked list")
+            .iter()
+            .any(|uri| uri == "https://icons.example/maps.png"),
+        "the card loads its remote favicon through the plugin's image loader: {:?}",
+        asked.lock().expect("the asked list")
+    );
+    cx.update(|cx| assert!(root.dispose(cx)));
+    opened.settle(cx);
+    assert!(runtime.shutdown(SHELL_TIMEOUT));
+}
+
 const LIST_SHELL: &str = r##"
 import { VirtualList } from "ardia/widgets";
 export default function Lists(_props: any, _cx: any) {
@@ -760,6 +1032,12 @@ fn generated_types_declare_every_ardia_widget() {
     assert!(dts.contains("tabId: string"));
     assert!(dts.contains("onChange?: Handler<string>"));
     assert!(dts.contains("edge: \"left\" | \"right\" | \"top\" | \"bottom\""));
+    assert!(dts.contains("unreadCount?: number"));
+    assert!(dts.contains("depth?: number"));
+    assert!(dts.contains("onToggle?: Handler<boolean>"));
+    assert!(dts.contains("members?: Array<{ url?: string;"));
+    assert!(dts.contains("onAction?: Handler<string>"));
+    assert!(dts.contains("homeUrl?: string | null"));
 }
 
 fn feed(
@@ -904,6 +1182,142 @@ fn page_center(opened: &Opened, cx: &mut TestAppContext) -> gpui::Point<Pixels> 
         .read_with(cx, |view, _| view.chrome_layout().expect("a layout").page())
         .expect("the window is open");
     point(px(page.x + page.w / 2.0), px(page.y + page.h / 2.0))
+}
+
+#[gpui::test]
+fn a_plugin_chord_reaches_its_plugin_while_a_native_page_holds_keyboard_focus(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    opened
+        .host
+        .set_native_views(first, Some(handle_of(PAGE_A)), None);
+    opened.settle(cx);
+    let fired: Arc<parking_lot::Mutex<Vec<(String, String)>>> = Arc::default();
+    let seen = Arc::clone(&fired);
+    cx.update(|cx| {
+        ardia_ui::keybindings::plugins::set_command_sink(
+            Some(std::rc::Rc::new(
+                move |owner: &str, command: &str, _: &mut gpui::App| {
+                    seen.lock().push((owner.to_owned(), command.to_owned()));
+                    true
+                },
+            )),
+            cx,
+        );
+        let registry = cx.default_global::<PluginKeymapRegistry>();
+        for keys in ["mod-alt-y", "ctrl-alt-s"] {
+            let _bound = registry
+                .register(
+                    PluginBinding::new("plugin:youtube-summary", "youtube-summary.active", keys)
+                        .expect("a plugin chord"),
+                )
+                .expect("the chord binds");
+        }
+    });
+    let window: gpui::AnyWindowHandle = opened.handle.into();
+    let center = page_center(&opened, cx);
+    let page = cx
+        .hit_test_native_view(window, center)
+        .expect("the page's native view is under the page");
+    cx.simulate_native_view_focused(window, page);
+    cx.run_until_parked();
+
+    let mod_alt_y = if cfg!(target_os = "macos") {
+        "cmd-alt-y"
+    } else {
+        "ctrl-alt-y"
+    };
+    for keys in [mod_alt_y, "ctrl-alt-s"] {
+        assert!(
+            cx.simulate_key_down_before_native_view(window, key_down(keys)),
+            "{keys} is taken before the focused page sees it"
+        );
+    }
+    assert!(
+        !cx.simulate_key_down_before_native_view(window, key_down("ctrl-alt-q")),
+        "a chord no plugin bound stays with the page"
+    );
+    assert!(
+        !cx.simulate_key_down_before_native_view(window, key_down("y")),
+        "typing stays with the page"
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        *fired.lock(),
+        vec![
+            (
+                "plugin:youtube-summary".to_owned(),
+                "youtube-summary.active".to_owned()
+            );
+            2
+        ]
+    );
+
+    cx.update(|cx| {
+        cx.global_mut::<PluginKeymapRegistry>()
+            .unregister_owner("plugin:youtube-summary")
+    });
+    assert!(
+        !cx.simulate_key_down_before_native_view(window, key_down("ctrl-alt-s")),
+        "a released chord goes back to the page"
+    );
+    assert_eq!(fired.lock().len(), 2);
+}
+
+#[gpui::test]
+fn a_key_after_a_finished_plugin_prefix_stays_with_the_focused_page(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    opened
+        .host
+        .set_native_views(first, Some(handle_of(PAGE_A)), None);
+    opened.settle(cx);
+    let fired: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&fired);
+    cx.update(|cx| {
+        ardia_ui::keybindings::plugins::set_command_sink(
+            Some(std::rc::Rc::new(
+                move |_: &str, command: &str, _: &mut gpui::App| {
+                    seen.lock().push(command.to_owned());
+                    true
+                },
+            )),
+            cx,
+        );
+        let registry = cx.default_global::<PluginKeymapRegistry>();
+        for (command, keys) in [("demo.go", "ctrl-alt-g"), ("demo.go-to", "ctrl-alt-g t")] {
+            let _bound = registry
+                .register(PluginBinding::new("plugin:demo", command, keys).expect("a chord"))
+                .expect("the chord binds");
+        }
+    });
+    let window: gpui::AnyWindowHandle = opened.handle.into();
+    let center = page_center(&opened, cx);
+    let page = cx
+        .hit_test_native_view(window, center)
+        .expect("the page's native view is under the page");
+    cx.simulate_native_view_focused(window, page);
+    cx.run_until_parked();
+
+    assert!(
+        cx.simulate_key_down_before_native_view(window, key_down("ctrl-alt-g")),
+        "the first key of a longer chord waits"
+    );
+    assert!(
+        !cx.simulate_key_down_before_native_view(window, key_down("x")),
+        "a key that ends the chord without matching goes to the page"
+    );
+    assert_eq!(
+        *fired.lock(),
+        vec!["demo.go".to_owned()],
+        "the finished prefix still runs"
+    );
+    cx.update(|cx| {
+        cx.global_mut::<PluginKeymapRegistry>()
+            .unregister_owner("plugin:demo")
+    });
 }
 
 #[gpui::test]
@@ -1173,10 +1587,17 @@ fn an_idle_plugin_dropping_a_viewport_releases_the_page_and_remounts_with_a_fres
         )
     });
     opened.settle(cx);
+    let watched = second.clone();
     let watches = |cx: &mut TestAppContext| {
         opened
             .handle
-            .read_with(cx, |view, _| view.watches_page_focus(handle_of(PAGE_B)))
+            .read_with(cx, |view, cx| view.watches_page_focus(&watched, cx))
+            .expect("the window is open")
+    };
+    let keeps_a_watch = |cx: &mut TestAppContext| {
+        opened
+            .handle
+            .read_with(cx, |view, _| view.keeps_a_page_focus_watch(&watched))
             .expect("the window is open")
     };
     assert_eq!(owner_of(cx, PAGE_B), Some(me));
@@ -1196,6 +1617,10 @@ fn an_idle_plugin_dropping_a_viewport_releases_the_page_and_remounts_with_a_fres
         "the page is released without another render from Ardia"
     );
     assert!(!watches(cx), "releasing the page drops its focus watch");
+    assert!(
+        !keeps_a_watch(cx),
+        "no focus watch outlives the released page"
+    );
     assert!(opened.host.mounted_viewports(&opened.window).is_empty());
     assert!(opened.report(cx).mounted.is_empty());
 
@@ -1209,6 +1634,7 @@ fn an_idle_plugin_dropping_a_viewport_releases_the_page_and_remounts_with_a_fres
     opened.settle(cx);
     assert_eq!(owner_of(cx, PAGE_B), Some(me));
     assert!(watches(cx), "a remounted page watches its new focus handle");
+    assert!(keeps_a_watch(cx), "the remounted page keeps its new watch");
     assert_eq!(opened.active(), first, "mounting never activates the tab");
     cx.update(|cx| assert!(handle.dispose(cx)));
 }
@@ -2999,3 +3425,6 @@ fn a_footer_view_cannot_paint_outside_the_footer_while_the_profile_name_still_ca
     cx.update(|cx| assert!(mount.dispose(cx)));
     opened.settle(cx);
 }
+
+#[path = "chrome_extensibility/customization.rs"]
+mod customization;

@@ -62,6 +62,23 @@ impl SelectedTabGlowSetting {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnLaunch {
+    KeepWindowsAndTabs,
+    KeepTabsUnloaded,
+    StartFresh,
+}
+
+impl Settings {
+    pub const fn on_launch(&self) -> OnLaunch {
+        match (self.restore_session, self.restore_tabs_unloaded) {
+            (false, _) => OnLaunch::StartFresh,
+            (true, true) => OnLaunch::KeepTabsUnloaded,
+            (true, false) => OnLaunch::KeepWindowsAndTabs,
+        }
+    }
+}
+
 impl SleepUnusedTabsAfter {
     pub const fn hours(self) -> Option<u64> {
         match self {
@@ -269,26 +286,8 @@ fn empty_array() -> Value {
     Value::Array(Vec::new())
 }
 
-fn normalize_numbers(value: Value) -> Value {
-    match value {
-        Value::Number(n) => n
-            .as_f64()
-            .filter(|f| n.is_f64() && crate::json::is_integral(*f))
-            .map_or(Value::Number(n), crate::json::js_number),
-        Value::Array(list) => Value::Array(list.into_iter().map(normalize_numbers).collect()),
-        Value::Object(fields) => Value::Object(
-            fields
-                .into_iter()
-                .map(|(k, v)| (k, normalize_numbers(v)))
-                .collect(),
-        ),
-        other => other,
-    }
-}
-
-pub fn to_json<T: Serialize>(value: &T) -> Value {
-    normalize_numbers(serde_json::to_value(value).unwrap_or(Value::Null))
-}
+mod serialization;
+pub use serialization::to_json;
 
 fn parse_value<T: DeserializeOwned>(value: &Value, valid: fn(&T) -> bool) -> Option<T> {
     T::deserialize(value).ok().filter(valid)
@@ -311,6 +310,20 @@ macro_rules! settings {
         pub struct Settings {
             $(pub $field: $ty,)+
             pub extra: Fields,
+        }
+
+        impl Serialize for Settings {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(None)?;
+                $(map.serialize_entry($key, &to_json(&self.$field))?;)+
+                for (key, value) in &self.extra {
+                    if !matches!(key.as_str(), $($key)|+) {
+                        map.serialize_entry(key, value)?;
+                    }
+                }
+                map.end()
+            }
         }
 
         impl Default for Settings {
@@ -356,6 +369,7 @@ settings! {
     warn_before_quitting: "warnBeforeQuitting" => bool = false, any, true;
     warn_before_closing_window: "warnBeforeClosingWindow" => bool = true, any, true;
     restore_session: "restoreSession" => bool = true, any, false;
+    restore_tabs_unloaded: "restoreTabsUnloaded" => bool = false, any, false;
     separate_download_folders: "separateDownloadFolders" => bool = false, any, false;
     search_engine: "searchEngine" => String = "google".to_owned(), any, true;
     custom_search_url: "customSearchUrl" => String = String::new(), any, true;
@@ -448,7 +462,7 @@ settings! {
     extension_side_panel_width: "extensionSidePanelWidth" => f64 = 360.0, positive, false;
     show_full_url: "showFullUrl" => bool = false, any, true;
     allow_javascript_from_apple_events: "allowJavaScriptFromAppleEvents" => bool = false, any, false;
-    cli_control: "cliControl" => bool = false, any, false;
+    cli_control: "cliControl" => bool = true, any, false;
     show_cli_pill: "showCliPill" => bool = true, any, true;
     show_bookmarks: "showBookmarks" => bool = true, any, true;
     bookmarks_bar: "bookmarksBar" => BookmarksBar = BookmarksBar::Never, any, true;
@@ -907,7 +921,7 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 145);
+        assert_eq!(SETTINGS.len(), 146);
         assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 18);
     }
 

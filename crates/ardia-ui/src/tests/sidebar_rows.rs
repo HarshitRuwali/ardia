@@ -386,7 +386,9 @@ fn the_hover_card_wears_the_sidebar_backdrop(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn row_drag_cancels_with_escape_or_reorders_on_release(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
     let (b, [a, mid, c]) = H::open_hosts(cx, ["a", "b", "c"]);
+    b.settle_rows(cx);
     let (from, onto) = (b.row(cx, &a), b.row(cx, &c));
     let target = onto.center() + point(px(0.), px(8.));
     let mut v = b.visual(cx);
@@ -401,6 +403,7 @@ fn row_drag_cancels_with_escape_or_reorders_on_release(cx: &mut TestAppContext) 
     let ord = b.order();
     assert_before(&ord, &[(&a, &mid), (&a, &c)]);
 
+    b.settle_rows(cx);
     b.drag(cx, from.center(), target, 2);
     let ord = b.order();
     assert_before(&ord, &[(&mid, &a), (&c, &a)]);
@@ -431,6 +434,59 @@ fn tile_letters_save_cleaned_from_sidebar_and_top_strip(cx: &mut TestAppContext)
             Some("GH")
         );
         assert!(!b.shown(cx, "tile-letters"));
+    }
+}
+
+#[gpui::test]
+fn retired_image_evicts_only_its_tile_and_keeps_panes_and_parts(cx: &mut TestAppContext) {
+    use gpui::{AppContext, Styled};
+
+    for horizontal in [false, true] {
+        let (b, _) = H::open_hosts(cx, ["first", "second", "third"]);
+        if horizontal {
+            b.keys(cx, "shift-cmd-s");
+            assert!(b.shown(cx, "tab-strip"));
+        }
+        b.settle_rows(cx);
+        let raster = || RenderImage::new([image::Frame::new(image::RgbaImage::new(2, 2))]);
+        let image = Arc::new(raster());
+        let mut probe = raster();
+        probe.id = image.id;
+        b.visual(cx).draw(
+            Point::default(),
+            gpui::size(px(16.), px(16.)).map(gpui::AvailableSpace::Definite),
+            |_, _| gpui::img(Arc::clone(&image)).size(px(16.)),
+        );
+        let root = b.handle.entity(cx).unwrap();
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(b.handle.into(), |_, window, cx| {
+                window.invalidate_view_cache(root.entity_id());
+                window.draw(cx).clear(cx);
+                (
+                    root.read(cx).pane_render_counts(cx),
+                    window.scene_snapshot_epoch(),
+                    window.has_image_atlas_entry(&probe),
+                )
+            })
+            .unwrap()
+        };
+        for _ in 0..4 {
+            draw(cx);
+        }
+        let (warm, epoch, present) = draw(cx);
+        assert!(present);
+        assert!(warm[1].0 > 0);
+        if horizontal {
+            assert!(warm[2].0 > 0);
+        } else {
+            assert!(warm[0].0 > 0 && warm[0].1 > 0);
+        }
+        drop(image);
+        let (evicting, changed, present) = draw(cx);
+        assert!(!present);
+        assert_ne!(epoch, changed);
+        assert_eq!(warm, evicting);
+        assert_eq!(draw(cx).0, warm);
     }
 }
 

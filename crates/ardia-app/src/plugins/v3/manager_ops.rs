@@ -21,7 +21,7 @@ use super::{
 
 impl Manager {
     pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
-        self.grant(id, toggle, on, None)
+        self.grant(id, toggle, on, None).0
     }
 
     pub(super) fn grant(
@@ -30,31 +30,32 @@ impl Manager {
         toggle: AccessToggle,
         on: bool,
         reviewed: Option<&str>,
-    ) -> Result<bool, String> {
-        let mut book = self.book.lock();
-        let manifest = self.manifest(id);
-        if on && let Some(reviewed) = reviewed {
-            let matches = |manifest: &super::super::manifest::ManifestV3| {
-                manifest.capability_hash() == reviewed
-            };
-            let on_disk = self
-                .folder(id)
-                .and_then(|dir| discovery::load(&dir, id))
-                .and_then(Result::ok);
-            if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches) {
-                return Err(super::STALE_REVIEW.to_owned());
+    ) -> (Result<bool, String>, u64) {
+        let (changed, landed) = self.write_book_at(|book| {
+            let manifest = self.manifest(id);
+            if on && let Some(reviewed) = reviewed {
+                let matches = |manifest: &super::super::manifest::ManifestV3| {
+                    manifest.capability_hash() == reviewed
+                };
+                let on_disk = self
+                    .folder(id)
+                    .and_then(|dir| discovery::load(&dir, id))
+                    .and_then(Result::ok);
+                if !manifest.as_ref().is_some_and(matches) || !on_disk.as_ref().is_some_and(matches)
+                {
+                    return Err(super::STALE_REVIEW.to_owned());
+                }
             }
-        }
-        let changed = match manifest {
-            Some(manifest) => book.set(&manifest, toggle, on),
-            None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
-            None => Ok(false),
-        };
-        drop(book);
+            match manifest {
+                Some(manifest) => book.set(&manifest, toggle, on),
+                None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
+                None => Ok(false),
+            }
+        });
         if changed == Ok(true) {
             telemetry::note(Event::GrantChanged);
         }
-        changed
+        (changed, landed)
     }
 
     pub(super) fn watched_paths(&self) -> Vec<String> {
@@ -184,7 +185,7 @@ impl Manager {
         if installed.is_dir() {
             std::fs::remove_dir_all(&installed).map_err(|error| error.to_string())?;
         }
-        let forgotten = self.book.lock().forget(id);
+        let forgotten = self.write_book(|book| book.forget(id));
         self.plugins.lock().remove(id);
         self.discover_locked();
         self.env.changed();
@@ -267,10 +268,43 @@ impl Manager {
         let Some(ctx) = host::id_of_owner(owner).and_then(|id| self.running(id)) else {
             return false;
         };
+        self.deliver(&ctx, command)
+    }
+
+    pub fn deliver(&self, ctx: &PluginCtx, command: &str) -> bool {
+        if self.commands_paused() {
+            return false;
+        }
         let payload = json!({ "command": command });
         let shortcut = ctx.emit(host::shortcuts::MODULE, host::shortcuts::FIRED, &payload);
         let chrome = ctx.emit(host::chrome::MODULE, host::chrome::COMMAND, &payload);
         shortcut || chrome
+    }
+
+    pub fn declared_commands(&self) -> Vec<super::super::commands::Declared> {
+        self.plugins
+            .lock()
+            .values()
+            .filter_map(|entry| entry.running.as_ref())
+            .flat_map(|running| super::super::commands::listed(&running.ctx.manifest))
+            .collect()
+    }
+
+    pub fn resolve_declared(&self, target: &str) -> super::super::commands::Resolved {
+        super::super::commands::resolve(&self.declared_commands(), target)
+    }
+
+    pub fn run_declared(
+        &self,
+        ctx: &PluginCtx,
+        found: &super::super::commands::Declared,
+    ) -> Result<(), String> {
+        if self.deliver(ctx, &found.command) {
+            ardia_telemetry::counts::count("plugin_commands_run_from_control");
+            Ok(())
+        } else {
+            Err(format!("{} didn't take {}.", found.plugin, found.command))
+        }
     }
 
     pub fn set_theme(&self, palette: ThemePalette, dark: bool) -> bool {
@@ -331,7 +365,7 @@ impl Manager {
                         running: entry.running.is_some(),
                         needs_review: (entry.announced && book.get(&manifest.id).is_none())
                             || grants::needs_review(manifest, book.get(&manifest.id)),
-                        problems: entry.problems.clone(),
+                        problems: entry.problems(),
                         capability_hash: manifest.capability_hash(),
                     },
                     Err(problems) => AccessDisclosure {
@@ -382,6 +416,7 @@ impl Manager {
             }
             self.ui.send(UiOp::Slot(
                 Box::new(SlotMount {
+                    key: slot.key.clone(),
                     view: view(&slot.view, &slot.export),
                     slot: slot.slot,
                     mode: slot.mode,
@@ -390,6 +425,17 @@ impl Manager {
                 }),
                 None,
             ));
+        }
+        let commands = super::super::commands::listed(manifest);
+        if !commands.is_empty() {
+            self.ui.send(UiOp::Commands {
+                owner: owner.clone(),
+                commands: commands
+                    .into_iter()
+                    .map(|declared| (declared.command, declared.title))
+                    .collect(),
+                live: live.clone(),
+            });
         }
         for shortcut in &manifest.shortcuts {
             self.ui.send(UiOp::Bind(
@@ -412,7 +458,7 @@ impl Manager {
         on: bool,
         reviewed: &str,
     ) -> bool {
-        let saved = self.grant(id, toggle, on, Some(reviewed));
+        let (saved, landed) = self.grant(id, toggle, on, Some(reviewed));
         match &saved {
             Err(problem) if problem == STALE_REVIEW => {
                 self.env.toast("Plugin access wasn't saved", STALE_REVIEW);
@@ -420,7 +466,7 @@ impl Manager {
                 self.refresh_in_background();
                 return false;
             }
-            Err(problem) => self.report(id, problem),
+            Err(problem) => self.report(id, problem, landed),
             Ok(_) => {}
         }
         let stops_a_running_one = toggle == AccessToggle::Enabled && !on && self.is_running(id);
@@ -433,6 +479,7 @@ impl Manager {
 
     pub fn turn_on_with_access(self: &Arc<Self>, id: &str, reviewed: Option<&str>) -> bool {
         let Some(manifest) = self.manifest(id) else {
+            log::warn!(target: "ardia_app::plugins::v3", "{id} didn't turn on: check plugin.json in Settings › Plugins");
             return false;
         };
         let hash = manifest.capability_hash();
@@ -443,14 +490,15 @@ impl Manager {
         let current = reviewed.is_none_or(|seen| seen == hash)
             && on_disk.is_some_and(|found| found.capability_hash() == hash);
         if !current {
+            log::warn!(target: "ardia_app::plugins::v3", "{id} didn't turn on: {STALE_REVIEW}");
             self.env.toast("Plugin access wasn't saved", STALE_REVIEW);
             self.env.changed();
             self.refresh_in_background();
             return false;
         }
-        let saved = self.book.lock().turn_on_with_access(&manifest);
+        let (saved, landed) = self.write_book_at(|book| book.turn_on_with_access(&manifest));
         match &saved {
-            Err(problem) => self.report(id, problem),
+            Err(problem) => self.report(id, problem, landed),
             Ok(true) => telemetry::note(Event::GrantChanged),
             Ok(false) => {}
         }
@@ -492,12 +540,16 @@ impl Manager {
         }
     }
 
-    pub(super) fn report(&self, id: &str, problem: &str) {
-        if let Some(entry) = self.plugins.lock().get_mut(id)
-            && !entry.problems.iter().any(|known| known == problem)
+    pub(in super::super) fn report(&self, id: &str, problem: &str, failed_at: u64) {
+        log::warn!(target: "ardia_app::plugins::v3", "{id}: couldn't save access: {problem}");
+        let book = self.book.lock();
+        if book.landed() == failed_at
+            && let Some(entry) = self.plugins.lock().get_mut(id)
+            && !entry.unsaved.iter().any(|known| known == problem)
         {
-            entry.problems.push(problem.to_owned());
+            entry.unsaved.push(problem.to_owned());
         }
+        drop(book);
         self.env.toast("Plugin access wasn't saved", problem);
         self.env.changed();
     }

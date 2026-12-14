@@ -80,9 +80,7 @@ export function AppearancePage() {
   return (
     <SettingsPage title="Appearance" onBack={popSettings} revealRef={reveal}>
       {android ? (
-        <Group header="Interface style">
-          <AndroidInterfaceStyles material={material} selectedRef={selectedStyle} onMaterialYou={change} />
-        </Group>
+        <AndroidInterfaceStyles material={material} selectedRef={selectedStyle} onMaterialYou={change} />
       ) : (
         <Group>
           <View style={styles.previewBox}>
@@ -142,7 +140,7 @@ function BarTintGroup() {
   const choice = usePreferences((p) => p.barTint);
   const tintsMenu = usePreferences((p) => p.tintsNewTabMenu);
   return (
-    <Group footer={BAR_TINT_WORDS.footer}>
+    <Group footer={materialYouOffered() ? "Uses the current Space’s color for the bar or the new tab button. The start page already uses that color." : BAR_TINT_WORDS.footer}>
       <PickerRow title={BAR_TINT_WORDS.title} options={BAR_TINT_OPTIONS} selected={choice} divider onSelect={setBarTint} />
       <ToggleRow title={PLUS_MENU_TINT_WORDS.title} value={tintsMenu} onChange={setTintsNewTabMenu} />
     </Group>
@@ -152,7 +150,7 @@ function BarTintGroup() {
 function AndroidInterfaceStyles({ material, selectedRef, onMaterialYou }: { material: boolean; selectedRef: Ref<ViewInstance>; onMaterialYou: (value: boolean) => void }) {
   const interfaceStyle = usePreferences((p) => p.interfaceStyle);
   const stacks = androidInterfaceStylesStack(useWindowDimensions().fontScale, settingsLayout.accessibilityFontScale);
-  const selected = selectedAndroidInterfaceStyle(material, interfaceStyle);
+  const selected = selectedAndroidInterfaceStyle(material);
   const select = (choice: AndroidInterfaceStyle) => {
     const next = androidInterfaceStyleChange({ material, interfaceStyle }, choice);
     if (!next) return;
@@ -160,18 +158,20 @@ function AndroidInterfaceStyles({ material, selectedRef, onMaterialYou }: { mate
     if (next.materialYou !== undefined) onMaterialYou(next.materialYou);
   };
   return (
-    <View accessibilityRole="radiogroup" accessibilityLabel="Interface style" style={[styles.specimens, stacks ? styles.specimensStacked : null]}>
-      {ANDROID_INTERFACE_STYLES.map((choice) => (
-        <InterfaceSpecimen key={choice} choice={choice} selected={selected === choice} stacked={stacks} selectedRef={selected === choice ? selectedRef : undefined} onPress={() => select(choice)} />
-      ))}
-    </View>
+    <Group header="Interface style">
+      <View accessibilityRole="radiogroup" accessibilityLabel="Interface style" style={[styles.specimens, stacks ? styles.specimensStacked : null]}>
+        {ANDROID_INTERFACE_STYLES.map((choice) => (
+          <InterfaceSpecimen key={choice} choice={choice} selected={selected === choice} stacked={stacks} selectedRef={selected === choice ? selectedRef : undefined} onPress={() => select(choice)} />
+        ))}
+      </View>
+    </Group>
   );
 }
 
 function InterfaceSpecimen({ choice, selected, stacked, selectedRef, onPress }: { choice: AndroidInterfaceStyle; selected: boolean; stacked: boolean; selectedRef?: Ref<ViewInstance>; onPress: () => void }) {
   const theme = useTheme();
   const material = choice === "material";
-  const label = material ? "Material 3" : INTERFACE_STYLE_NAMES[choice];
+  const label = material ? "Material 3" : INTERFACE_STYLE_NAMES.classic;
   return (
     <Press
       kind="text"
@@ -184,7 +184,7 @@ function InterfaceSpecimen({ choice, selected, stacked, selectedRef, onPress }: 
       style={[styles.specimen, stacked ? styles.specimenStacked : null]}
     >
       <>
-          <View style={[styles.specimenRing, { borderColor: selected ? theme.formAccent : ink.clear }]}>
+          <View style={[styles.specimenRing, stacked ? styles.specimenRingStacked : null, { borderColor: selected ? theme.formAccent : ink.clear }]}>
             <InterfaceDeckPreview choice={choice} />
             {selected ? (
               <View pointerEvents="none" style={[styles.specimenCheck, { backgroundColor: theme.formAccent }]}>
@@ -192,7 +192,7 @@ function InterfaceSpecimen({ choice, selected, stacked, selectedRef, onPress }: 
               </View>
             ) : null}
           </View>
-          <Text style={[font.caption, styles.specimenLabel, selected ? styles.specimenLabelSelected : null, { color: selected ? theme.label : theme.secondaryLabel }]}>{label}</Text>
+          <Text style={[font.caption, styles.specimenLabel, stacked ? styles.specimenLabelStacked : null, selected ? styles.specimenLabelSelected : null, { color: selected ? theme.label : theme.secondaryLabel }]}>{label}</Text>
       </>
     </Press>
   );
@@ -349,9 +349,11 @@ const styles = StyleSheet.create({
   specimens: { flexDirection: "row", gap: space.s, paddingHorizontal: space.m, paddingTop: space.m, paddingBottom: space.s },
   specimensStacked: { flexDirection: "column" },
   specimen: { flex: 1, gap: space.xs, alignItems: "stretch" },
-  specimenStacked: { flex: 0 },
+  specimenStacked: { flex: 0, flexDirection: "row", alignItems: "center", gap: space.m },
   specimenRing: { padding: SPECIMEN_RING_GAP, borderWidth: SPECIMEN_RING, borderRadius: SPECIMEN_RADIUS + SPECIMEN_RING_GAP + SPECIMEN_RING },
+  specimenRingStacked: { width: "40%", maxWidth: 172 },
   specimenLabel: { textAlign: "center" },
+  specimenLabelStacked: { flex: 1, textAlign: "left" },
   specimenLabelSelected: { fontWeight: "600" },
   specimenCheck: { position: "absolute", top: SPECIMEN_RING_GAP + space.xs, left: SPECIMEN_RING_GAP + space.xs, width: 16, height: 16, borderRadius: capsule(16), alignItems: "center", justifyContent: "center", elevation: 2 },
   previewBox: { padding: space.m },

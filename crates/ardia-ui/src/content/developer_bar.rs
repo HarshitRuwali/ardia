@@ -358,7 +358,7 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
             div()
                 .absolute()
                 .inset_0()
-                .pl(px(LEADING_EDGE))
+                .pl(px(LEADING_EDGE + c.layout.toolbar_lights_inset()))
                 .pr(px(crate::window::caption_buttons::bar_trailing_edge(
                     c.layout,
                     crate::window::caption_buttons::platform(),
@@ -394,32 +394,23 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
                         .font_family(crate::look::mono_font())
                         .text_size(px(url_size()))
                         .text_color(ink.text)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click({
+                        .map(|field| {
                             let emit = c.emit.clone();
-                            move |_, window, cx| {
-                                emit.send(Msg::Count("developer_bar_address_opens"), window, cx);
-                                emit.send(
-                                    Msg::OpenCommandPanel {
-                                        new_tab: false,
-                                        text: None,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }
+                            c.ui.address_press
+                                .drags_window(field, move |_, window, cx| {
+                                    emit.send(
+                                        Msg::Count("developer_bar_address_opens"),
+                                        window,
+                                        cx,
+                                    );
+                                    emit.send(Msg::OPEN_COMMAND_BAR, window, cx);
+                                })
                         })
                         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                             cx.stop_propagation();
-                            let paste = cx
-                                .read_from_clipboard()
-                                .and_then(|item| item.text())
-                                .and_then(|text| ardia_state::omnibox::classify_paste(&text));
-                            menu_emit.send(
-                                Msg::Menu(Some((
-                                    crate::msg::MenuTarget::UrlBar(menu_tab.clone(), paste),
-                                    event.position,
-                                ))),
+                            menu_emit.open_url_bar_menu(
+                                menu_tab.clone(),
+                                event.position,
                                 window,
                                 cx,
                             );

@@ -5,6 +5,7 @@ use crate::host_data::ExtensionItem;
 use crate::msg::{Emit, Msg};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
 use crate::popovers::extensions::WEB_STORE_URL;
+use crate::primitives::icons::Icon;
 use crate::settings::SettingsDestination;
 use crate::window::chrome::Chrome;
 
@@ -38,18 +39,17 @@ pub fn cast_source_entries(c: &Chrome, tab: &TabId) -> Vec<MenuEntry> {
 pub fn overflow_entries(c: &Chrome) -> Vec<MenuEntry> {
     let list = c.host.extensions(&c.window.id);
     let enabled = list.menu();
-    let tab = c.active.map(|tab| tab.id.clone());
     let listed: Vec<MenuEntry> = enabled
         .iter()
         .map(|item| {
-            let mut row = MenuItem::new(format!("extension:{}", item.id), item.name.clone());
-            if item.pinned {
-                row = row.symbol("pin.fill");
-            }
-            match &tab {
+            let mut row = MenuItem::new(format!("extension:{}", item.id), item.name.clone())
+                .icon(Icon::PuzzleExtension);
+            row.image = item.icon.clone();
+            row.trailing_icon = item.pinned.then_some(Icon::PinFill);
+            match c.active {
                 Some(tab) => row
                     .msg(Msg::Extension {
-                        tab: tab.clone(),
+                        tab: tab.id.clone(),
                         extension: item.id.clone(),
                     })
                     .entry(),
