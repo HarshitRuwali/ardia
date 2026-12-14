@@ -36,7 +36,7 @@ companion or a host.
        TabRestoreServiceFactory::GetForProfile(browser_->GetProfile());
 --- a/chrome/browser/ui/unload_controller.cc
 +++ b/chrome/browser/ui/unload_controller.cc
-@@ -72,6 +72,9 @@
+@@ -73,6 +73,9 @@
  
  DEFINE_USER_DATA(UnloadController);
  
@@ -46,7 +46,7 @@ companion or a host.
  namespace {
  
  // Returns a pair [last_window, last_window_for_profile] indicating if `browser`
-@@ -86,7 +89,8 @@
+@@ -87,7 +90,8 @@
          // closing. Window closing may be delayed, and windows that are in the
          // process of closing don't count against our totals.
          if (other_browser == browser ||
@@ -56,7 +56,7 @@ companion or a host.
            return true;
          }
  
-@@ -239,7 +243,8 @@
+@@ -240,7 +244,8 @@
        (browser_type == BrowserWindowInterface::Type::TYPE_APP_POPUP);
  #endif
  
@@ -66,7 +66,7 @@ companion or a host.
      tab_restore_service->BrowserClosing(BrowserLiveTabContext::From(browser_));
    }
  
-@@ -1389,7 +1394,7 @@
+@@ -1391,7 +1396,7 @@
    // before-unload handlers by setting `force_skip_warning_user_on_close_` to
    // true or there are no pending downloads we need to prompt about) then
    // there's no need to warn.
@@ -75,7 +75,7 @@ companion or a host.
      return WarnBeforeClosingResult::kOkToClose;
    }
  
-@@ -1500,7 +1505,14 @@
+@@ -1502,7 +1507,14 @@
    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("close-confirmation"))
      return true;
  
@@ -91,7 +91,7 @@ companion or a host.
      return true;
  
    // If we've prompted, we need to hear from the user before we
-@@ -1519,7 +1531,8 @@
+@@ -1521,7 +1533,8 @@
      // Don't count this browser window or any other in the process of closing.
      // Window closing may be delayed, and windows that are in the process of
      // closing don't count against our totals.
@@ -101,7 +101,7 @@ companion or a host.
        total_window_count++;
      }
      return true;
-@@ -1529,7 +1542,7 @@
+@@ -1531,7 +1544,7 @@
    bool show_confirmation_last_window = flag_value == "last";
  
    if (show_confirmation_last_window) {
