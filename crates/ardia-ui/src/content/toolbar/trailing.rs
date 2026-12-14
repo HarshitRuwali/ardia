@@ -396,7 +396,7 @@ fn narrow_toolbar_uses_outer_padding_before_clipping_a_plugin_button() {
             true,
             false,
             0,
-            crate::sidebar::EmptyFieldButtons::default(),
+            super::NewTabTrail::default(),
         );
         plan.reserve_trailing(row, 10., minimum, leading, 28);
         plan.reserve_leading(leading, minimum);

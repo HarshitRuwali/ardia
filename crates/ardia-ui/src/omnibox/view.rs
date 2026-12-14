@@ -203,7 +203,12 @@ pub fn url_anchor(c: &Chrome) -> UrlAnchor {
         sidebar_toggle,
         casting,
         feed.actions_of(&c.window.profile_id).len(),
-        crate::content::toolbar::new_tab_menus(c, c.active.map(|tab| tab.as_ref()), in_split),
+        crate::content::toolbar::new_tab_trail(
+            c,
+            c.active.map(|tab| tab.as_ref()),
+            in_split,
+            crate::content::toolbar::shows_incognito_badge_for_active(c),
+        ),
     );
     if chrome_slots::any() && !in_split {
         plan.reserve_plugins(c, c.active.map(|tab| tab.as_ref()));
