@@ -5,6 +5,7 @@ pub mod commands;
 pub mod desktop;
 pub mod engine_api;
 pub mod error;
+mod event_weight;
 pub mod events;
 pub mod launch;
 pub mod loader;
@@ -13,6 +14,7 @@ pub mod mock_gate;
 pub mod policy;
 pub mod reply;
 pub mod services;
+mod tab_offer;
 pub mod types;
 mod wire_engine;
 

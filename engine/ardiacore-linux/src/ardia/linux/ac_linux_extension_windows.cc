@@ -266,10 +266,15 @@ bool ExtensionWindows::SendUpdateWindow(const std::string& request,
 }
 
 bool ExtensionWindows::SendRemoveWindow(const std::string& request,
-                                        uint64_t app_window) {
+                                        uint64_t app_window,
+                                        Profile* profile) {
+  if (!profile) {
+    return false;
+  }
   base::DictValue payload;
   payload.Set("request", request);
   payload.Set("window", HandleText(app_window));
+  payload.Set("profile", delegate_->DesktopNameOf(profile));
   delegate_->EmitToApp("extensionRemoveWindow", std::move(payload));
   return true;
 }

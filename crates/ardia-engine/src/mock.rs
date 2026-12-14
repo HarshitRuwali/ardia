@@ -127,7 +127,6 @@ struct MockState {
     video_upscaling: bool,
     pages_pick_display_media: bool,
     native_display_picker: bool,
-    presents_extension_windows: bool,
     native_display_picks: VecDeque<Option<String>>,
     hold_native_display_picks: bool,
     held_native_display_picks: Vec<Responder<Option<String>>>,
@@ -420,6 +419,7 @@ pub struct MockBrowserEngine {
     evaluator: RwLock<Option<Evaluator>>,
     gate: crate::mock_gate::ReplyGate,
     reported_backend: RwLock<EngineBackend>,
+    presents_extension_windows: std::sync::atomic::AtomicBool,
 }
 
 impl Default for MockBrowserEngine {
@@ -454,6 +454,7 @@ impl MockBrowserEngine {
             evaluator: RwLock::new(None),
             gate: crate::mock_gate::ReplyGate::default(),
             reported_backend: RwLock::new(EngineBackend::Mock),
+            presents_extension_windows: std::sync::atomic::AtomicBool::new(false),
         };
         engine.install_builtin_services();
         engine
@@ -512,7 +513,8 @@ impl MockBrowserEngine {
     }
 
     pub fn set_presents_extension_windows(&self, presents: bool) {
-        self.state.lock().presents_extension_windows = presents;
+        self.presents_extension_windows
+            .store(presents, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn set_native_display_picker(&self, enabled: bool) {
@@ -1580,7 +1582,8 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn presents_extension_windows(&self) -> bool {
-        self.state.lock().presents_extension_windows
+        self.presents_extension_windows
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo> {

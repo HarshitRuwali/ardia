@@ -53,13 +53,22 @@ class Membership {
   void Forget(uint64_t app_window) {
     SetList(app_window, {});
     lists_.erase(app_window);
+    std::erase_if(reserved_, [app_window](const WindowKey& key) {
+      return key.app_window == app_window;
+    });
+  }
+
+  void Reserve(uint64_t app_window, uint64_t profile) {
+    if (lists_.contains(app_window)) {
+      reserved_.insert({app_window, profile});
+    }
   }
 
   void ForgetTab(int tab) { listed_in_.erase(tab); }
 
   bool Listed(uint64_t app_window) const { return lists_.contains(app_window); }
 
-  std::map<WindowKey, std::vector<int>> Place(std::vector<HostedTab> tabs) const {
+  std::map<WindowKey, std::vector<int>> Place(std::vector<HostedTab> tabs) {
     std::sort(tabs.begin(), tabs.end(),
               [](const HostedTab& a, const HostedTab& b) { return a.tab < b.tab; });
     std::map<int, const HostedTab*> by_id;
@@ -86,12 +95,19 @@ class Membership {
       }
       placed[{tab.parent, tab.profile}].push_back(tab.tab);
     }
+    std::erase_if(reserved_, [&placed](const WindowKey& key) {
+      return placed.contains(key);
+    });
+    for (const WindowKey& key : reserved_) {
+      placed[key];
+    }
     return placed;
   }
 
  private:
   std::map<uint64_t, std::vector<int>> lists_;
   std::map<int, uint64_t> listed_in_;
+  std::set<WindowKey> reserved_;
 };
 
 inline int BeforeTab(const std::vector<int>& window_tabs,

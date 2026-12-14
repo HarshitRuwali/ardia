@@ -96,6 +96,7 @@ fn create(
 
 #[test]
 fn a_move_reorders_or_crosses_windows_and_its_target_snapshot_carries_it_last() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let a = new_tab(&app, &first, "https://a.test/");
     let b = new_tab(&app, &first, "https://b.test/");
@@ -152,6 +153,7 @@ fn a_move_reorders_or_crosses_windows_and_its_target_snapshot_carries_it_last() 
 
 #[test]
 fn a_move_keeps_pinned_and_unpinned_tabs_apart() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let pinned = new_tab(&app, &first, "https://pinned.test/");
     act(
@@ -192,6 +194,7 @@ fn a_move_keeps_pinned_and_unpinned_tabs_apart() {
 
 #[test]
 fn a_request_that_changes_nothing_is_still_marked_done() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let a = new_tab(&app, &first, "https://a.test/");
     let b = new_tab(&app, &first, "https://b.test/");
@@ -228,6 +231,7 @@ fn a_request_that_changes_nothing_is_still_marked_done() {
 
 #[test]
 fn a_new_window_takes_its_tabs_or_urls_and_its_first_snapshot_carries_the_request() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let a = new_tab(&app, &first, "https://a.test/");
     let known = windows(&app);
@@ -345,6 +349,7 @@ fn a_new_window_takes_its_tabs_or_urls_and_its_first_snapshot_carries_the_reques
 
 #[test]
 fn an_update_is_done_once_the_window_shows_the_state_it_asked_for() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let first_ew = app.engine_window(&first).unwrap();
     let since = engine.calls().len();
@@ -380,6 +385,7 @@ fn an_update_is_done_once_the_window_shows_the_state_it_asked_for() {
 
 #[test]
 fn a_remove_closes_the_window_as_the_user_would() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, _) = world(true);
     let second = new_window(&app, "https://b.test/");
     new_tab(&app, &second, "https://c.test/");
@@ -391,6 +397,7 @@ fn a_remove_closes_the_window_as_the_user_would() {
         ExtensionWindowRequest::RemoveWindow {
             request: "r1".into(),
             window: second_ew,
+            profile: None,
         },
     );
     assert!(app.store().snapshot().window(second.as_str()).is_none());
@@ -403,7 +410,101 @@ fn a_remove_closes_the_window_as_the_user_would() {
 }
 
 #[test]
+fn a_remove_for_one_profile_leaves_a_window_that_holds_another() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, _) = world(true);
+    let second = new_window(&app, "https://b.test/");
+    let second_ew = app.engine_window(&second).unwrap();
+    let holder = app.store().snapshot().window(second.as_str()).unwrap().tab_ids[0].clone();
+    let own = app.engine_profile_of(&holder).expect("the window's profile");
+    let other = EngineProfileId::from_raw(own.get() + 1_000).unwrap();
+    let since = engine.calls().len();
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::RemoveWindow {
+            request: "r1".into(),
+            window: second_ew,
+            profile: Some(other),
+        },
+    );
+    assert!(app.store().snapshot().window(second.as_str()).is_some());
+    assert_eq!(
+        failures_since(&engine, since),
+        vec![(
+            "r1".to_owned(),
+            "that window also holds another profile's tabs".to_owned()
+        )]
+    );
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::RemoveWindow {
+            request: "r2".into(),
+            window: second_ew,
+            profile: Some(own),
+        },
+    );
+    assert!(app.store().snapshot().window(second.as_str()).is_none());
+}
+
+#[test]
+fn a_new_window_never_opens_for_a_tab_that_cant_leave_its_own() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, first) = world(true);
+    let pinned = new_tab(&app, &first, "https://pinned.test/");
+    act(
+        &app,
+        Action::PinTabs {
+            tabs: vec![pinned.clone()],
+            pin: Some(TabPin::Row),
+        },
+    );
+    let private = app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: Some("https://private.test/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    settle(&app);
+    let private_tab = tab_ids(&app, &private)[0].clone();
+    let before = windows(&app);
+    let since = engine.calls().len();
+    ask(
+        &app,
+        &engine,
+        create("c1", vec![engine_tab(&app, &private_tab)], &[], false),
+    );
+    ask(
+        &app,
+        &engine,
+        create("c2", vec![engine_tab(&app, &pinned)], &[], false),
+    );
+    assert_eq!(windows(&app), before, "no window opened");
+    assert_eq!(
+        failures_since(&engine, since),
+        vec![
+            (
+                "c1".to_owned(),
+                "a private tab stays in its own window".to_owned()
+            ),
+            (
+                "c2".to_owned(),
+                "a tab shown in every window can't move to a new one".to_owned()
+            ),
+        ]
+    );
+    assert!(tab_ids(&app, &private).contains(&private_tab));
+    assert!(tab_ids(&app, &first).contains(&pinned));
+}
+
+#[test]
 fn requests_ardia_cant_apply_are_answered_with_a_failure() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
     let a = new_tab(&app, &first, "https://a.test/");
     let second = new_window(&app, "https://b.test/");
@@ -487,6 +588,7 @@ fn requests_ardia_cant_apply_are_answered_with_a_failure() {
 
 #[test]
 fn no_request_is_applied_without_extension_windows() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(false);
     let a = new_tab(&app, &first, "https://a.test/");
     let second = new_window(&app, "https://b.test/");
@@ -504,6 +606,7 @@ fn no_request_is_applied_without_extension_windows() {
         ExtensionWindowRequest::RemoveWindow {
             request: "r1".into(),
             window: second_ew,
+            profile: None,
         },
     );
     assert!(tab_ids(&app, &first).contains(&a));
@@ -513,6 +616,7 @@ fn no_request_is_applied_without_extension_windows() {
 
 #[test]
 fn an_extensions_new_tab_lands_where_it_asked() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world_on(true, EngineBackend::Linux);
     let second = new_window(&app, "https://b.test/");
     let anchor = new_tab(&app, &second, "https://anchor.test/");
