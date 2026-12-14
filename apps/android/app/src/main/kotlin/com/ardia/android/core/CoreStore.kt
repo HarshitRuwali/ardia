@@ -7,13 +7,17 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.ardia.mobile.Bookmarks
 import com.ardia.mobile.ArchiveCursor
+import com.ardia.mobile.CancelToken
 import com.ardia.mobile.Core
 import com.ardia.mobile.CoreConfig
 import com.ardia.mobile.CoreEvent
@@ -28,6 +32,8 @@ import com.ardia.mobile.SettingValue
 import com.ardia.mobile.Settings
 import com.ardia.mobile.Space
 import com.ardia.mobile.StorageCode
+import com.ardia.mobile.SuggestOptions
+import com.ardia.mobile.SuggestResult
 import com.ardia.mobile.TabAction
 import com.ardia.mobile.Tabs
 import com.ardia.mobile.TabsChange
@@ -50,9 +56,12 @@ class CoreStore private constructor(
     val omnibox: Omnibox = core.omnibox()
     val version: String = coreVersion()
 
-    private val snapshotState = MutableStateFlow(tabs.snapshot())
+    private val tabsCache = TabsSnapshotCache(tabs)
+    private val snapshotState = MutableStateFlow(tabsCache.current())
     val snapshot: StateFlow<TabsSnapshot> = snapshotState.asStateFlow()
 
+    private val explicitState = MutableStateFlow<Set<SettingKey>>(emptySet())
+    val explicitSettings: StateFlow<Set<SettingKey>> = explicitState.asStateFlow()
     private val settingState = MutableStateFlow(readSettings())
     val settingValues: StateFlow<Map<SettingKey, SettingValue>> = settingState.asStateFlow()
 
@@ -98,13 +107,15 @@ class CoreStore private constructor(
         }
     }
 
+    fun currentTabsSnapshot(): TabsSnapshot = tabsCache.current()
+
     fun refreshTabs() {
-        val next = tabs.snapshot()
-        if (next.revision != snapshotState.value.revision || next != snapshotState.value) snapshotState.value = next
+        publishSnapshot(tabsCache.current())
         spaceState.value = tabs.spaces()
     }
 
     private fun refreshAll() {
+        tabsCache.invalidate()
         refreshTabs()
         settingState.value = readSettings()
         historyState.value += 1
@@ -113,13 +124,27 @@ class CoreStore private constructor(
     }
 
     fun apply(action: TabAction): TabsChange? = try {
-        tabs.apply(action, System.currentTimeMillis()).also { refreshTabs() }
+        val (change, next) = tabsCache.apply(action, System.currentTimeMillis())
+        publishSnapshot(next)
+        change
     } catch (error: CoreException) {
         Log.w(TAG, "tabs.apply failed: $error")
         null
     }
 
-    private fun readSettings(): Map<SettingKey, SettingValue> = settings.all().associate { it.key to it.value }
+    private fun publishSnapshot(next: TabsSnapshot) {
+        snapshotState.update { current ->
+            if (next.revision < current.revision || next == current) current else next
+        }
+    }
+
+    private fun readSettings(): Map<SettingKey, SettingValue> {
+        val all = settings.all()
+        explicitState.value = all.filter { it.isExplicit }.map { it.key }.toSet()
+        return all.associate { it.key to it.value }
+    }
+
+    fun isExplicit(key: SettingKey): Boolean = key in explicitState.value
 
     fun setting(key: SettingKey): SettingValue = settingState.value[key] ?: settings.get(key)
 
@@ -154,6 +179,14 @@ class CoreStore private constructor(
         } catch (error: CoreException) {
             runCatching { omnibox.configure(config.copy(engineId = "google")) }
         }
+    }
+
+    suspend fun suggest(query: String, options: SuggestOptions, cancel: CancelToken? = null): SuggestResult {
+        currentCoroutineContext().ensureActive()
+        if (cancel?.isCancelled() != true) {
+            omnibox.suggestWarm(query, options)?.let { return it }
+        }
+        return omnibox.suggest(query, options, cancel)
     }
 
     suspend fun maintain() {

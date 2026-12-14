@@ -75,6 +75,34 @@ object TelemetryWords {
                     "In the same daily counts: how often Ardia offered to save or update a password after you signed in, how often you saved a new one, updated one or chose Never for that site, and how often a save couldn’t be written to sync. Counts only, never which site, username or password",
                     listOf("passwords_save_offered", "passwords_saved", "passwords_updated", "passwords_save_never", "passwords_save_failed"),
                 ),
+                SentItem(
+                    "In the same daily counts: how many pages you sent to another device, and how often you opened Ardia from its Search, Voice Search and Incognito Tab tiles in Quick Settings. Counts only, never which page or device",
+                    listOf("tabs_sent", "search_tile_taps", "voice_tile_taps", "incognito_tile_taps"),
+                ),
+                SentItem(
+                    "In the same daily counts: how often the mini player appeared for a tab playing off screen (once each time something starts playing), and how often you tapped it to go back to the tab, closed it or used its buttons. Counts only, never which video, song or page, and never while browsing privately",
+                    listOf("mini_player_shown", "mini_player_returned", "mini_player_closed", "mini_player_controls_used"),
+                ),
+                SentItem(
+                    "In the same daily counts: how often you took back a site’s camera, microphone or location access in Settings. Counts only, never which site or which access",
+                    listOf("site_permissions_revoked"),
+                ),
+                SentItem(
+                    "In the same daily counts: how often a web video went into Picture in Picture, how often it floated by itself as you left Ardia or Android didn’t float it, and how often expanding its window brought you back to its tab. Counts only, never which video or page, and never while browsing privately",
+                    listOf("web_videos_floated", "auto_pip_started", "auto_pip_refused", "pip_returned_to_tab"),
+                ),
+                SentItem(
+                    "In the same daily counts: how often full-screen video gestures became available, how many brightness, volume, seek or double-tap skip gestures you completed, and how often you used Ardia’s full-screen video controls. Counts only, never which video or page, playback positions, brightness or volume levels, and never while browsing privately",
+                    listOf("video_assistant_opened", "video_assistant_gestures", "video_assistant_controls"),
+                ),
+                SentItem(
+                    "In the same daily counts: how often you chose Grid for your tabs, how often you chose a new app icon in Settings › Appearance › App Icon, and how often the phone refused the change. Counts only, never which icon",
+                    listOf("deck_grid_shown", "app_icons_changed", "app_icon_changes_failed"),
+                ),
+                SentItem(
+                    "In the same daily counts: how often Ardia checked GitHub for a newer version of the app, how often a new version first put its dot on Settings, how often you tapped Download in Settings › About, how often the phone had nothing that could download it, how often Ardia started Android’s install of a checked download, how often that install was cancelled, failed or finished, and how often a download didn’t match the release’s checksum and was deleted. Counts only, never which version it offered",
+                    listOf("app_update_checks", "app_update_offers_shown", "app_update_offers_opened", "app_update_handoffs_failed", "app_update_installs_started", "app_update_installs_cancelled", "app_update_installs_failed", "app_update_installs_completed", "app_update_checksums_refused"),
+                ),
             ),
         ),
         SentSection(

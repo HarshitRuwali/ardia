@@ -85,6 +85,34 @@ enum class Counted(val wire: String) {
     PasswordsUpdated("passwords_updated"),
     PasswordsSaveNever("passwords_save_never"),
     PasswordsSaveFailed("passwords_save_failed"),
+    TabsSent("tabs_sent"),
+    SearchTileTaps("search_tile_taps"),
+    VoiceTileTaps("voice_tile_taps"),
+    IncognitoTileTaps("incognito_tile_taps"),
+    MiniPlayerShown("mini_player_shown"),
+    MiniPlayerReturned("mini_player_returned"),
+    MiniPlayerClosed("mini_player_closed"),
+    MiniPlayerControlsUsed("mini_player_controls_used"),
+    SitePermissionsRevoked("site_permissions_revoked"),
+    WebVideosFloated("web_videos_floated"),
+    AutoPipStarted("auto_pip_started"),
+    AutoPipRefused("auto_pip_refused"),
+    PipReturnedToTab("pip_returned_to_tab"),
+    VideoAssistantOpened("video_assistant_opened"),
+    VideoAssistantGestures("video_assistant_gestures"),
+    VideoAssistantControls("video_assistant_controls"),
+    DeckGridShown("deck_grid_shown"),
+    AppIconsChanged("app_icons_changed"),
+    AppIconChangesFailed("app_icon_changes_failed"),
+    AppUpdateChecks("app_update_checks"),
+    AppUpdateOffersShown("app_update_offers_shown"),
+    AppUpdateOffersOpened("app_update_offers_opened"),
+    AppUpdateHandoffsFailed("app_update_handoffs_failed"),
+    AppUpdateInstallsStarted("app_update_installs_started"),
+    AppUpdateInstallsCancelled("app_update_installs_cancelled"),
+    AppUpdateInstallsFailed("app_update_installs_failed"),
+    AppUpdateInstallsCompleted("app_update_installs_completed"),
+    AppUpdateChecksumsRefused("app_update_checksums_refused"),
     ;
 
     companion object {
@@ -141,6 +169,21 @@ object CountedOutcomes {
         "errors" -> Counted.GeminiNanoErrors
         "download_failed" -> Counted.GeminiNanoDownloadFailed
         "write_failed" -> Counted.GeminiNanoWriteFailed
+        else -> null
+    }
+
+    fun pictureInPictureOutcome(outcome: String): Counted? = when (outcome) {
+        "floated" -> Counted.WebVideosFloated
+        "pictureInPictureStarted" -> Counted.AutoPipStarted
+        "pictureInPictureRefused" -> Counted.AutoPipRefused
+        "returnedToTab" -> Counted.PipReturnedToTab
+        else -> null
+    }
+
+    fun videoAssistant(action: String): Counted? = when (action) {
+        "opened" -> Counted.VideoAssistantOpened
+        "gesture" -> Counted.VideoAssistantGestures
+        "control" -> Counted.VideoAssistantControls
         else -> null
     }
 }

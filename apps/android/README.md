@@ -10,14 +10,16 @@ From the repository root, run `cd apps/android`, then
 Use `-Pardia.core.abis=arm64-v8a` for a phone or `-Pardia.core.abis=x86_64` for an Intel emulator.
 `-PardiaBuildRoot=<absolute-directory>` redirects Gradle output.
 
-The engine and app share Kotlin sources from `packages/phone/android`. The design module, launcher artwork
-and material palettes come from `apps/phone`. Keep those sources available when building without Expo.
+The engine and app share Kotlin sources, the design module (`ardia-design`), the launcher, system and shortcut
+resources (`res-launcher`, `res-system`, `res-shortcuts`) and the development key from `packages/phone/android`.
+The seeded Material palettes come from `packages/phone/src/materialSchemes.ts`. The build reads nothing from
+`apps/phone`.
 
 ## Test an upgrade
 
 Use a disposable profile. Install an Expo development build as `com.ardia.browser.android.dev`, create
 tabs, history and settings, then build with `-PardiaUpgradeTarget=dev` and install the APK as an update.
-That build signs with the public Android debug key in `apps/phone/android/app/debug.keystore`, the same key
+That build signs with the public Android debug key in `packages/phone/android/debug.keystore`, the same key
 as the Expo development build, so Android accepts the update. Default and store builds don't use it.
 Uninstalling first deletes the data under test.
 
@@ -51,16 +53,62 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
   sizes, typefaces and themes.
-- To enable Talk to Me, run `apps/phone/scripts/build-phonon-android --abi arm64-v8a --print-dir` from
+- To enable Talk to Me, run `scripts/phonon/build-phonon-android --abi arm64-v8a --print-dir` from
   the repository root. Pass the printed directory as `-PardiaPhononDir=<directory>` and select the same
   ABI when building. The APK includes the engine and its third-party notices.
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
 
-## Release candidate
+## System entry points
+
+The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.
+Links signed with the key in `no_backup/link-key` act right away. Unsigned `ardia://` links only open the search
+field. The Mac Tabs widget and `ardia://mac-tabs` follow `ardia_sync_offered`. The share sheet and widgets read
+`files/System/snapshot.json`. Sends the sheet couldn't finish stay in the `ardia-share-sends` preferences and retry
+when sync next connects, for up to a day. Expo's snapshot, queue and pinned page shortcuts carry over.
+
+## Release
 
 `-PardiaUpgradeTarget=store` selects `com.ardia.browser.android` and disables debug builds and debug signing.
-Pass `-PardiaVersionName` and `-PardiaVersionCode` from `apps/phone/scripts/android-version.ts`, the Phonon
-directory, and the matching ABIs. This produces an unsigned release APK. For Drive use
-`ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID`. Verify migration, pairing, rollback and the release certificate
-before distributing an update.
+It needs `-PardiaVersionName`, `-PardiaVersionCode` and `-PardiaCommit`, the Phonon directory and the matching ABIs,
+and produces an unsigned release APK stamped with the commit and release version. For Drive use
+`ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID`.
+
+Releases go through the Android Release workflow with `app: native`. It keeps the Expo app's distribution
+contract, so the installed Expo app offers the build as an update and Android installs it over that app:
+
+- `scripts/release-plan` turns the version into the versionName and versionCode with
+  `apps/android/scripts/android-version.ts` and refuses any version at or below a published `android-v` tag. Stable
+  installs are offered only stable releases, so the first native release that reaches them is a stable above the
+  newest published one.
+- `scripts/build-release-apk` builds a clean checkout of one commit with Talk to Me's engine.
+- `apps/android/scripts/sign-release-apk` signs it with the release key from the workflow's secrets.
+- `scripts/check-release-apk` checks the signer, package, version, minimum SDK, launcher, link handling, native
+  libraries, 16 KB alignment and stamps against what phones on the Expo app already have. A draft also needs
+  `REQUEST_INSTALL_PACKAGES` for the in-app updater; a dry run only reports it.
+- The workflow attaches `Ardia-<version>.apk`, `.apk.txt` and `.apk.sha256` to a draft prerelease
+  `android-v<version>`. Only the owner publishes it.
+
+To build and check a release locally, start from a clean checkout of the commit:
+
+```sh
+apps/android/scripts/build-release-apk /tmp/ardia-android --version 1.1.0
+apps/android/scripts/sign-release-apk /tmp/ardia-android/android-1.1.0.apk /tmp/ardia-android/Ardia-1.1.0.apk
+python3 -I apps/android/scripts/check-release-apk /tmp/ardia-android/Ardia-1.1.0.apk --commit "$(git rev-parse HEAD)" \
+  --version 1.1.0 --signer <certificate SHA-256> --updater optional
+```
+
+Sign a local build only with a throwaway key, never the release key. Verify migration, pairing and rollback on a
+disposable profile before publishing an update.
+
+## In-app updates
+
+Store builds update themselves the way the Expo app does. A build checks GitHub for a newer `android-v` release
+when its `ardia_release_version` string is stamped and it isn't a debug build. A stable install only takes stable
+releases. Settings › About shows the update. Tapping Download hands the APK to DownloadManager. Before installing,
+Ardia checks the APK against the release's `.sha256` file and GitHub's digest, then asks Android's installer to
+confirm. The download, checksum and install code is the Expo app's `AppUpdateHandoff.kt` and
+`AppUpdateInstaller.kt`, shared from `packages/phone/android`. `REQUEST_INSTALL_PACKAGES` and the install receiver
+are declared only in `src/store/AndroidManifest.xml`, so default and dev builds can't install packages.
+
+With usage sharing on, the `app_update_*` daily counts are the same as the Expo app's.

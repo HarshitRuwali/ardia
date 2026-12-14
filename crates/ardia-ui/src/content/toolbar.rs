@@ -166,8 +166,7 @@ pub fn toolbar_incognito_owner(c: &Chrome) -> Option<TabId> {
         return Some(active.id.clone());
     };
     let page = c.layout.page();
-    let mut panes =
-        crate::content::split_view::pane_rects(split, page.w, page.h, c.layout.frame.split_gap);
+    let mut panes = crate::content::split_view::visible_pane_rects(c, split, page);
     panes.sort_by(|(_, a), (_, b)| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
     panes
         .iter()
@@ -257,12 +256,11 @@ pub fn corner_ink(c: &Chrome) -> ToolbarInk {
         return ink(c);
     };
     let page = c.layout.page();
-    let rightmost =
-        crate::content::split_view::pane_rects(split, page.w, page.h, c.layout.frame.split_gap)
-            .into_iter()
-            .filter(|(_, rect)| rect.y <= 0.5)
-            .max_by(|(_, a), (_, b)| a.right().total_cmp(&b.right()))
-            .and_then(|(id, _)| c.state.tab(id.as_str()));
+    let rightmost = crate::content::split_view::visible_pane_rects(c, split, page)
+        .into_iter()
+        .filter(|(_, rect)| rect.y <= 0.5)
+        .max_by(|(_, a), (_, b)| a.right().total_cmp(&b.right()))
+        .and_then(|(id, _)| c.state.tab(id.as_str()));
     match rightmost {
         Some(tab) => ink_for(c, Some(tab)),
         None => ink(c),
@@ -1101,13 +1099,22 @@ fn address(
                     ))
                 })
                 .when(shown.site_controls, |this| {
-                    this.child(bar.field(
-                        "url-site-controls",
-                        Icon::Sliders,
-                        "Site Controls",
-                        site_open,
-                        focus_first(Msg::TogglePopover(Popover::SiteControls)),
-                    ))
+                    this.child(
+                        div()
+                            .flex_none()
+                            .relative()
+                            .child(crate::window::hover_hold::site_button_probe(
+                                c.window.id.as_str().to_owned(),
+                                false,
+                            ))
+                            .child(bar.field(
+                                "url-site-controls",
+                                Icon::Sliders,
+                                "Site Controls",
+                                site_open,
+                                focus_first(Msg::TogglePopover(Popover::SiteControls)),
+                            )),
+                    )
                 })
                 .map(|this| page_actions(this, true))
                 .when(tools, |this| {
@@ -1354,12 +1361,21 @@ pub(crate) fn sidebar_field_items(
     room: f32,
     casting: bool,
     actions: usize,
+    menu: bool,
 ) -> TrailingItems {
-    let slots = items_fitting(row, room).max(minimum_slots(casting, actions));
-    trailing_items(casting, actions, slots)
+    let needed = minimum_slots(casting, actions).max(usize::from(casting) + usize::from(menu));
+    let slots = items_fitting(row, room).max(needed);
+    let items = trailing_items(casting, actions, slots);
+    if !menu || items.overflow || items.count() >= slots {
+        return items;
+    }
+    TrailingItems {
+        overflow: true,
+        ..items
+    }
 }
 
-pub fn sidebar_field_has_accessories(c: &Chrome) -> bool {
+pub fn sidebar_field_has_accessories(c: &Chrome, menu: bool) -> bool {
     let Some(tab) = c.active else {
         return false;
     };
@@ -1368,14 +1384,15 @@ pub fn sidebar_field_has_accessories(c: &Chrome) -> bool {
         &c.window.id,
         Some(&tab.id),
     );
-    feed.casting.contains(&tab.id) || !feed.actions_of(&c.window.profile_id).is_empty()
+    menu || feed.casting.contains(&tab.id) || !feed.actions_of(&c.window.profile_id).is_empty()
 }
 
 pub fn sidebar_field_accessories(
     c: &Chrome,
     shown: bool,
-    room: f32,
+    room: impl FnOnce(f32) -> f32,
     pressed: Option<&'static str>,
+    menu: bool,
 ) -> Option<AnyElement> {
     let tab = c.active.filter(|_| shown);
     let feed = tab.map(|tab| {
@@ -1393,7 +1410,8 @@ pub fn sidebar_field_accessories(
         .zip(tab)
         .is_some_and(|(feed, tab)| feed.casting.contains(&tab.id));
     let row = &sidebar_field_row();
-    let items = sidebar_field_items(row, room, casting, actions.len());
+    let room = room(items_width(row, actions.len() + usize::from(casting)));
+    let items = sidebar_field_items(row, room, casting, actions.len(), menu);
     tab.filter(|_| items.count() > 0).map(|tab| {
         let bar = Bar {
             c,
@@ -2096,8 +2114,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
         );
     };
     let page = c.layout.page();
-    let panes =
-        crate::content::split_view::pane_rects(split, page.w, page.h, c.layout.frame.split_gap);
+    let panes = crate::content::split_view::visible_pane_rects(c, split, page);
     div()
         .id("toolbar-panes")
         .absolute()
@@ -2263,6 +2280,54 @@ mod tests {
         let plan = plan(&toolbar::REGULAR, 1300.0, 10.0, true, false, 0);
         assert_eq!(plan.field_left, 145.0);
         assert!((plan.field_left + plan.field_width - (1300.0 - 6.2)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_sidebar_fields_extensions_menu_keeps_a_slot_beside_pinned_extensions() {
+        let row = sidebar_field_row();
+        let pitch = row.extension_button + toolbar::ITEM_GAP;
+        let room = |slots: f32| slots * pitch - toolbar::ITEM_GAP + 0.5;
+        let items = |cast, actions, overflow| TrailingItems {
+            cast,
+            actions,
+            overflow,
+        };
+        assert_eq!(
+            sidebar_field_items(&row, 0.0, false, 0, true),
+            items(false, 0, true)
+        );
+        assert_eq!(
+            sidebar_field_items(&row, 0.0, true, 0, true),
+            items(true, 0, true)
+        );
+        assert_eq!(
+            sidebar_field_items(&row, room(2.0), false, 2, false),
+            items(false, 2, false)
+        );
+        assert_eq!(
+            sidebar_field_items(&row, room(2.0), false, 2, true),
+            items(false, 2, false)
+        );
+        assert_eq!(
+            sidebar_field_items(&row, room(1.0), false, 1, true),
+            items(false, 1, false)
+        );
+        assert_eq!(
+            sidebar_field_items(&row, room(3.0), false, 2, true),
+            items(false, 2, true)
+        );
+        assert_eq!(
+            sidebar_field_items(&row, room(3.0), false, 5, true),
+            items(false, 2, true)
+        );
+        assert_eq!(
+            sidebar_field_items(&row, room(2.0), true, 1, true),
+            items(true, 1, false)
+        );
+        assert_eq!(
+            sidebar_field_items(&row, room(2.0), false, 1, true),
+            items(false, 1, true)
+        );
     }
 
     #[test]
