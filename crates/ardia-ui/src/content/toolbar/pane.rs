@@ -26,13 +26,6 @@ pub struct PaneBadges {
 }
 
 impl PaneBadges {
-    pub(super) fn incognito_cue() -> Self {
-        Self {
-            incognito: true,
-            warning: false,
-        }
-    }
-
     pub fn new(tab: &Tab, incognito: bool) -> Self {
         Self {
             incognito,

@@ -1,11 +1,10 @@
 use super::{
-    PaneBadges, TrailingItems, is_new_tab_page, minimum_slots, shows_incognito_badge,
+    FIELD_MIN_WIDTH, TrailingItems, is_new_tab_page, minimum_slots, shows_incognito_badge,
     trailing_items,
 };
 use crate::sidebar::EmptyFieldButtons;
 use crate::window::chrome::Chrome;
 use ardia_state::tabs::Tab;
-use ardia_theme::layout::toolbar;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NewTabTrail {
@@ -18,9 +17,9 @@ impl NewTabTrail {
         self.menus != EmptyFieldButtons::default()
     }
 
-    pub(super) fn field_floor(self, row: &toolbar::ToolbarRow) -> f32 {
+    pub(super) fn field_floor(self) -> f32 {
         if self.incognito_cue {
-            PaneBadges::incognito_cue().field_min(row)
+            FIELD_MIN_WIDTH
         } else {
             0.0
         }

@@ -1457,7 +1457,7 @@ pub fn plan(
     let room = card_width - field_left - FIELD_MIN_WIDTH - alone.items_right - alone.field_right;
     let fieldless = trail.shown();
     let menus = trail.menus;
-    let floor = trail.field_floor(row);
+    let floor = trail.field_floor();
     let pinned = minimum_slots(casting, actions);
     let end = card_width - trailing_layout(row, pinned, card_radius).field_right;
     let minimum = PaneBadges::default().field_min(row);
@@ -1493,8 +1493,8 @@ pub fn plan(
         field_left,
         field_width: card_width - field_left - trailing.field_right,
     };
-    if fieldless {
-        plan.reserve_field(row, floor, 0);
+    if fieldless && !trail.incognito_cue {
+        plan.reserve_field(row, 0.0, 0);
     } else {
         plan.reserve_field(row, minimum, 1);
     }
@@ -2463,24 +2463,35 @@ mod tests {
             incognito_cue: true,
             ..menus
         };
-        let cue = PaneBadges::incognito_cue().field_min(&toolbar::REGULAR);
         for width in narrowest as usize..=1400 {
             let width = width as f32;
-            let plan = plan(
-                &toolbar::REGULAR,
-                width,
-                frame.radius,
-                true,
-                false,
-                0,
-                private,
-            );
-            assert!(
-                plan.field_width >= cue - 1e-3 || plan.items.count() == 0,
-                "{width} pt"
-            );
-            if width >= 600.0 {
-                assert!(plan.items.bookmarks && plan.items.overflow, "{width} pt");
+            for actions in [0, 1] {
+                let case = format!("{width} pt, {actions} pinned");
+                let plan = |trail| {
+                    plan(
+                        &toolbar::REGULAR,
+                        width,
+                        frame.radius,
+                        true,
+                        false,
+                        actions,
+                        trail,
+                    )
+                };
+                let main = plan(NewTabTrail::default());
+                let new_tab = plan(private);
+                let menus = new_tab.items.bookmarks || new_tab.items.overflow;
+                assert!(
+                    !menus || new_tab.field_width >= FIELD_MIN_WIDTH - 1e-3,
+                    "{case}"
+                );
+                assert!(
+                    new_tab.field_width >= main.field_width.min(FIELD_MIN_WIDTH) - 1e-3,
+                    "{case}"
+                );
+                if width >= 600.0 {
+                    assert!(new_tab.items.bookmarks && new_tab.items.overflow, "{case}");
+                }
             }
         }
         let squeezed = plan(&toolbar::REGULAR, 225.0, 10.0, true, false, 1, menus);
