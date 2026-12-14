@@ -270,14 +270,42 @@ inline std::vector<Event> Diff(const Snapshot& before,
     }
     const std::vector<size_t> kept = LongestIncreasingRun(old_positions);
     std::set<size_t> in_place(kept.begin(), kept.end());
-    for (size_t i = 0; i < stayed.size(); ++i) {
-      if (!in_place.contains(i)) {
-        events.push_back({.change = Change::kMoved,
-                          .window = window.id,
-                          .tab = stayed[i],
-                          .index = old_positions[i],
-                          .to_index = new_positions[i]});
+    std::vector<int> working;
+    for (int tab : old->tabs) {
+      if (std::find(window.tabs.begin(), window.tabs.end(), tab) !=
+          window.tabs.end()) {
+        working.push_back(tab);
       }
+    }
+    for (size_t index = 0; index < window.tabs.size(); ++index) {
+      const int tab = window.tabs[index];
+      if (std::find(old->tabs.begin(), old->tabs.end(), tab) == old->tabs.end()) {
+        working.insert(working.begin() +
+                           static_cast<std::ptrdiff_t>(
+                               std::min(index, working.size())),
+                       tab);
+      }
+    }
+    for (size_t i = 0; i < stayed.size(); ++i) {
+      if (in_place.contains(i)) {
+        continue;
+      }
+      const auto from = std::find(working.begin(), working.end(), stayed[i]);
+      const int from_index = static_cast<int>(from - working.begin());
+      working.erase(from);
+      const size_t final_index = static_cast<size_t>(new_positions[i]);
+      int to_index = 0;
+      if (final_index > 0) {
+        const auto after = std::find(working.begin(), working.end(),
+                                     window.tabs[final_index - 1]);
+        to_index = static_cast<int>(after - working.begin()) + 1;
+      }
+      working.insert(working.begin() + to_index, stayed[i]);
+      events.push_back({.change = Change::kMoved,
+                        .window = window.id,
+                        .tab = stayed[i],
+                        .index = from_index,
+                        .to_index = to_index});
     }
   }
   for (const WindowState& window : after.windows) {
