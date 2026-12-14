@@ -541,16 +541,6 @@ pub fn link_target_path(program: &Program, plugin: &str, places: &Places) -> Pat
         .join(&program.path)
 }
 
-fn link_problem_adopting(
-    program: &Program,
-    plugin: &str,
-    places: &Places,
-    bin: &Result<Bin, Refusal>,
-    adoptable: Option<Adoptable<'_>>,
-) -> Option<Refusal> {
-    check_link(program, plugin, places, bin, adoptable).err()
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Seen {
     Absent,
@@ -578,7 +568,8 @@ fn check_link(
     if let Some(hidden) = places
         .shadowable
         .iter()
-        .find_map(|dir| os::shadowed(dir, &program.name))
+        .filter_map(|dir| os::shadowed(dir, &program.name))
+        .find(|hidden| !os::is_ardia_launcher(hidden))
     {
         return Err(refusal(
             format!(
@@ -659,7 +650,11 @@ fn link_one(
         return Ok(LinkedOne::Kept);
     };
     let target = os::path_bytes(&link_target_path(program, plugin, places));
-    commit_link(bin, &program.name, &places.bin_dir, &target, &seen)
+    let done = commit_link(bin, &program.name, &places.bin_dir, &target, &seen)?;
+    if matches!(done, LinkedOne::Written(_)) {
+        os::count_ardia_launcher_hidden(&places.shadowable, &program.name);
+    }
+    Ok(done)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1349,7 +1344,8 @@ pub fn install_adopting(
         let held: BTreeMap<String, Refusal> = programs
             .iter()
             .filter_map(|p| {
-                link_problem_adopting(p, plugin, places, &bin, adoptable(p))
+                check_link(p, plugin, places, &bin, adoptable(p))
+                    .err()
                     .map(|r| (p.name.clone(), r))
             })
             .collect();

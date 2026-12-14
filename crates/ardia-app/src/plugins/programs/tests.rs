@@ -2,6 +2,9 @@ use super::*;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+#[cfg(target_os = "linux")]
+pub use super::os::launcher_fixtures;
+
 pub struct Scratch {
     pub dir: tempfile::TempDir,
     pub root: PathBuf,
@@ -210,6 +213,60 @@ fn conflicts_are_refused_with_the_old_copy() {
         other.refused["kit"].reason,
         "kit comes from the kit plugin; turn that one off to use this one"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ardias_own_launcher_in_a_system_folder_is_not_someone_elses_program() {
+    use os::launcher_fixtures::{executable, installed_stub, runtime};
+    let _started = crate::telemetry::test_client::start(true);
+    let counted = || {
+        ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+            .get("plugin_programs_linked_over_ardia_launcher")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    counted();
+    let s = scratch();
+    let system = s.root.join("system");
+    let launch = runtime(&s.root.join("usr"));
+    std::fs::create_dir_all(&system).unwrap();
+    std::os::unix::fs::symlink(&launch, system.join("ardia")).unwrap();
+    let linked = install_version(&s, "cli", "1.0.0", &["ardia"]).unwrap();
+    assert_eq!(linked.linked, vec!["ardia".to_owned()]);
+    assert!(linked.refused.is_empty());
+    assert!(run_from_path(&s, "ardia").contains("ardia 1.0.0"));
+    assert_eq!(counted(), 1);
+    install_version(&s, "cli", "1.0.0", &["ardia"]).unwrap();
+    assert_eq!(
+        counted(),
+        0,
+        "a link that was already in place isn't counted again"
+    );
+    std::fs::remove_file(system.join("ardia")).unwrap();
+    executable(&system.join("ardia"), &installed_stub(&s.root.join("usr")));
+    let stub = install_version(&s, "cli", "1.1.0", &["ardia"]).unwrap();
+    assert_eq!(stub.linked, vec!["ardia".to_owned()]);
+    assert!(run_from_path(&s, "ardia").contains("ardia 1.1.0"));
+    let other_system = s.root.join("other-system");
+    std::fs::create_dir_all(&other_system).unwrap();
+    let hidden = other_system.join("ardia");
+    write_script(&hidden, "someone else's ardia");
+    let mut places = s.places.clone();
+    places.shadowable = vec![system, other_system];
+    let s = Scratch { places, ..s };
+    counted();
+    let refused = install_version(&s, "cli", "1.2.0", &["ardia"]).unwrap();
+    assert_eq!(refused.refused["ardia"].cause, Cause::Shadowed);
+    assert_eq!(
+        refused.refused["ardia"].reason,
+        format!(
+            "ardia would hide {}, so it isn't put on PATH",
+            hidden.display()
+        )
+    );
+    assert!(run_from_path(&s, "ardia").contains("ardia 1.1.0"));
+    assert_eq!(counted(), 0);
 }
 
 #[test]

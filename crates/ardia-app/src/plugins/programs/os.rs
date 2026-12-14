@@ -1,5 +1,10 @@
 pub use imp::*;
 
+#[cfg(unix)]
+mod ardia_launcher;
+#[cfg(all(target_os = "linux", test))]
+pub use ardia_launcher::fixtures as launcher_fixtures;
+
 #[cfg(any(windows, test))]
 pub mod cmd {
     pub const MARKER: &str = "@set \"ARDIA_LAUNCHER=";
@@ -199,6 +204,20 @@ mod imp {
             .then_some(path)
     }
 
+    pub fn is_ardia_launcher(path: &Path) -> bool {
+        cfg!(target_os = "linux") && super::ardia_launcher::is_ardia_launcher(path)
+    }
+
+    pub fn count_ardia_launcher_hidden(dirs: &[PathBuf], name: &str) {
+        if dirs
+            .iter()
+            .filter_map(|dir| shadowed(dir, name))
+            .any(|hidden| is_ardia_launcher(&hidden))
+        {
+            ardia_telemetry::counts::count("plugin_programs_linked_over_ardia_launcher");
+        }
+    }
+
     pub fn runnable_name(_path: &Path) -> bool {
         true
     }
@@ -393,6 +412,12 @@ mod imp {
             .map(|extension| dir.join(format!("{name}{extension}")))
             .find(|path| path.is_file())
     }
+
+    pub fn is_ardia_launcher(_path: &Path) -> bool {
+        false
+    }
+
+    pub fn count_ardia_launcher_hidden(_dirs: &[PathBuf], _name: &str) {}
 
     pub fn without_links(path: &Path) -> bool {
         path.ancestors()
