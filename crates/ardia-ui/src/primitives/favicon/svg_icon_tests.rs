@@ -255,3 +255,27 @@ fn paint_words_are_found_however_they_interleave() {
     let words = "context- ".repeat(4096);
     assert_eq!(ink_context_paint(&words, "ink", true), words);
 }
+
+#[test]
+fn an_svg_with_css_variables_is_refused_so_the_checked_tree_is_the_drawn_one() {
+    let hidden = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><g display='var(--x, none)' opacity='0.5'><path d='M0 0h16v16H0z' stroke='#000' stroke-dasharray='1 1'/></g><rect width='8' height='8'/></svg>";
+    assert!(svg_icon_of_data_uri(&base64_svg(hidden)).is_none());
+}
+
+#[test]
+fn an_unclosed_light_dark_is_left_alone_after_a_bounded_look() {
+    let unclosed = format!(
+        "<rect style=\"{}\"/>",
+        " fill:light-dark(a".repeat(64)
+    );
+    assert_eq!(ink_context_paint(&unclosed, "ink", false), unclosed);
+    let long_args = format!(
+        "<rect fill=\"light-dark({}, blue)\"/>",
+        "r".repeat(300)
+    );
+    assert_eq!(ink_context_paint(&long_args, "ink", false), long_args);
+    assert_eq!(
+        ink_context_paint("<rect fill=\"light-dark(red, blue)\"/>", "ink", true),
+        "<rect fill=\"blue\"/>"
+    );
+}

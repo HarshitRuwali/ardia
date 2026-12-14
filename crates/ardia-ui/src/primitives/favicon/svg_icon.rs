@@ -71,6 +71,9 @@ pub fn svg_icon_of_data_uri(uri: &str) -> Option<Arc<Image>> {
     }
     let text = std::str::from_utf8(&bytes).ok()?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.contains("var(") {
+        return None;
+    }
     let boxed = boxed_svg(text).filter(|boxed| draws_in_every_appearance(boxed))?;
     Some(Arc::new(Image::from_bytes(
         ImageFormat::Svg,
@@ -156,10 +159,12 @@ fn value_of_property(before: &str, name: &str) -> bool {
         .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ';' | '{'))
 }
 
+const MAX_LIGHT_DARK_ARGS: usize = 256;
+
 fn light_dark_choices(args: &str) -> Option<(&str, &str, usize)> {
     let mut depth = 0usize;
     let mut comma = None;
-    for (at, c) in args.char_indices() {
+    for (at, c) in args.char_indices().take(MAX_LIGHT_DARK_ARGS) {
         match c {
             '(' => depth += 1,
             ')' if depth == 0 => {

@@ -740,12 +740,11 @@ pub fn with_action_states(
                 item.badge_color = state.badge_color.clone();
                 item.badge_text_color = state.badge_text_color.clone();
                 item.action_enabled = state.enabled;
-                if let Some(icon) = state
-                    .icon_svg
-                    .as_deref()
-                    .and_then(svg_icon_of)
-                    .or_else(|| state.icon.as_deref().and_then(image_of))
-                {
+                let icon = match state.icon_svg.as_deref() {
+                    Some(svg) => svg_icon_of(svg),
+                    None => state.icon.as_deref().and_then(image_of),
+                };
+                if let Some(icon) = icon {
                     item.icon = Some(icon);
                 }
             }
@@ -3725,9 +3724,18 @@ mod tests {
     }
 
     fn merged_icon(icon: Option<&str>, icon_svg: Option<&str>) -> Option<Arc<gpui::Image>> {
+        merged_onto(None, icon, icon_svg)
+    }
+
+    fn merged_onto(
+        own: Option<Arc<gpui::Image>>,
+        icon: Option<&str>,
+        icon_svg: Option<&str>,
+    ) -> Option<Arc<gpui::Image>> {
         let items = vec![ExtensionItem {
             id: "stg".into(),
             name: "Simple Tab Groups".into(),
+            icon: own,
             ..ExtensionItem::default()
         }];
         let mut states = ExtensionActionStates::new();
@@ -3757,7 +3765,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_or_oversized_action_svg_falls_back_to_the_png() {
+    fn a_bad_or_oversized_action_svg_falls_back_to_the_extensions_own_icon() {
         let oversized = svg_data_url(&format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><desc>{}</desc><rect width=\"16\" height=\"16\"/></svg>",
             "x".repeat(ardia_ui::primitives::favicon::svg_icon::MAX_SVG_ICON_BYTES)
@@ -3768,11 +3776,15 @@ mod tests {
             "data:image/svg+xml;base64,@@@@".to_owned(),
             oversized,
         ] {
-            let icon = merged_icon(Some(PNG_DOT), Some(&bad)).expect("the png");
-            assert_eq!(
-                icon.format,
+            let own = Arc::new(gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
-                "{}",
+                b"the extension's own icon".to_vec(),
+            ));
+            let icon = merged_onto(Some(own.clone()), Some(PNG_DOT), Some(&bad))
+                .expect("the extension's own icon");
+            assert!(
+                Arc::ptr_eq(&icon, &own),
+                "a stale png from another scope never stands in: {}",
                 bad.chars().take(60).collect::<String>()
             );
         }
