@@ -110,6 +110,21 @@ void FindEntrySkipsTheGroupAndMatchesTheExtension() {
   EXPECT(!menu::FindEntry(built, "b", "y"));
 }
 
+void ADisabledItemOrParentIsNotClickable() {
+  SourceItem closed = Tab("closed", "Closed");
+  closed.enabled = false;
+  closed.children = {Tab("inside", "Inside")};
+  SourceItem open = Tab("open", "Open");
+  open.children = {Tab("reachable", "Reachable")};
+  SourceItem off = Tab("off", "Off");
+  off.enabled = false;
+  const auto built = menu::BuildMenu({{.id = "a", .name = "A", .items = {closed, open, off}}});
+  EXPECT(menu::FindEntry(built, "a", "inside"));
+  EXPECT(!menu::FindClickable(built, "a", "inside"));
+  EXPECT(menu::FindEntry(built, "a", "off") && !menu::FindClickable(built, "a", "off"));
+  EXPECT(menu::FindClickable(built, "a", "reachable") && menu::FindClickable(built, "a", "reachable")->title == "Reachable");
+}
+
 void TheIconClosestAboveSixteenWins() {
   EXPECT(menu::PickIcon({{32, "big"}, {16, "small"}, {64, "huge"}}) == "small");
   EXPECT(menu::PickIcon({{32, "big"}, {64, "huge"}}) == "big");
@@ -151,6 +166,7 @@ int main() {
   ChecksOnlyStickToCheckablesAndChildrenOnlyToNormalItems();
   TitlesKeepPercentS();
   FindEntrySkipsTheGroupAndMatchesTheExtension();
+  ADisabledItemOrParentIsNotClickable();
   TheIconClosestAboveSixteenWins();
   IconPathsResolveInsideTheExtensionOnly();
   ClicksParse();

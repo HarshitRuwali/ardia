@@ -146,6 +146,21 @@ inline const Entry* FindEntry(const std::vector<Entry>& entries, std::string_vie
   return nullptr;
 }
 
+inline const Entry* FindClickable(const std::vector<Entry>& entries, std::string_view extension, std::string_view id) {
+  for (const Entry& entry : entries) {
+    if (!entry.enabled) {
+      continue;
+    }
+    if (!entry.id.empty() && entry.extension == extension && entry.id == id) {
+      return &entry;
+    }
+    if (const Entry* found = FindClickable(entry.children, extension, id)) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
 enum class IconKind { kNone, kData, kResource };
 
 struct IconSource {

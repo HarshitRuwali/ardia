@@ -3267,7 +3267,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::map<uint64_t, std::string> keyboard_wanted_;
   linux_app::TabMenuExtensions tab_menu_{base::BindRepeating(
       [](const LinuxAppHost* host) -> content::WebContents* {
-        for (const auto& [key, contents] : host->tabs_) {
+        for (const auto& [key, contents] : host->core_.tabs()) {
           content::RenderFrameHost* frame =
               contents ? contents->GetPrimaryMainFrame() : nullptr;
           if (frame && frame->IsRenderFrameLive()) {

@@ -281,19 +281,19 @@ void TabMenuExtensions::Resolve(scoped_refptr<Pending> pending,
   if (entry->type == policy::ItemType::kSeparator) {
     return;
   }
-  if (entry->extension_icon) {
+  const policy::IconSource source =
+      policy::ClassifyIcon(entry->icon, entry->extension);
+  if (source.kind == policy::IconKind::kNone && entry->extension_icon) {
     gfx::Image image =
         extensions::MenuManager::Get(pending->profile)
             ->GetIconForExtensionKey(MenuItem::ExtensionKey(entry->extension));
     if (!image.IsEmpty()) {
       if (std::optional<std::string> url = PngDataUrl(*image.ToSkBitmap())) {
         pending->icons[entry] = std::move(*url);
-        return;
       }
     }
+    return;
   }
-  const policy::IconSource source =
-      policy::ClassifyIcon(entry->icon, entry->extension);
   if (source.kind == policy::IconKind::kData) {
     Rasterize(std::move(pending), entry, source.value);
     return;
@@ -410,6 +410,8 @@ base::DictValue TabMenuExtensions::Click(content::WebContents* contents,
   const std::vector<policy::Entry> entries =
       policy::BuildMenu(std::move(collected.extensions));
   const policy::Entry* entry = policy::FindEntry(entries, *extension, *id);
+  const policy::Entry* clickable =
+      policy::FindClickable(entries, *extension, *id);
   auto item_id = collected.ids.find(std::make_pair(*extension, *id));
   if (!entry || item_id == collected.ids.end()) {
     return Error("no such menu item on this tab");
@@ -417,8 +419,8 @@ base::DictValue TabMenuExtensions::Click(content::WebContents* contents,
   if (entry->type == policy::ItemType::kSeparator || !entry->children.empty()) {
     return Error("the menu item can't be clicked");
   }
-  if (!entry->enabled) {
-    return Error("the menu item is disabled");
+  if (!clickable) {
+    return Error("the menu item or its submenu is disabled");
   }
   int flags = click->button == 1   ? ui::EF_MIDDLE_MOUSE_BUTTON
               : click->button == 2 ? ui::EF_RIGHT_MOUSE_BUTTON
