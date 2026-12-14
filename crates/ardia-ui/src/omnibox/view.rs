@@ -195,6 +195,7 @@ pub fn url_anchor(c: &Chrome) -> UrlAnchor {
         crate::window::caption_buttons::platform(),
         card.w,
     );
+    let in_split = active.is_some_and(|id| c.state.split_of(id.as_str()).is_some());
     let mut plan = crate::content::toolbar::plan(
         row,
         (card.w - corner_room).max(0.0),
@@ -202,8 +203,9 @@ pub fn url_anchor(c: &Chrome) -> UrlAnchor {
         sidebar_toggle,
         casting,
         feed.actions_of(&c.window.profile_id).len(),
+        crate::content::toolbar::new_tab_menus(c, c.active.map(|tab| tab.as_ref()), in_split),
     );
-    if chrome_slots::any() && active.is_none_or(|id| c.state.split_of(id.as_str()).is_none()) {
+    if chrome_slots::any() && !in_split {
         plan.reserve_plugins(c, c.active.map(|tab| tab.as_ref()));
     }
     UrlAnchor {

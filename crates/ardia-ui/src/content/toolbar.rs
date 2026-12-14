@@ -21,6 +21,7 @@ use crate::msg::Msg;
 use crate::primitives::controls::IconButton;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::theme_bridge::hsla;
+use crate::sidebar::EmptyFieldButtons;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
@@ -388,6 +389,7 @@ pub fn items_fitting(row: &toolbar::ToolbarRow, room: f32) -> usize {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrailingItems {
+    pub bookmarks: bool,
     pub cast: bool,
     pub actions: usize,
     pub overflow: bool,
@@ -395,7 +397,10 @@ pub struct TrailingItems {
 
 impl TrailingItems {
     pub fn count(self) -> usize {
-        usize::from(self.cast) + self.actions + usize::from(self.overflow)
+        usize::from(self.bookmarks)
+            + usize::from(self.cast)
+            + self.actions
+            + usize::from(self.overflow)
     }
 }
 
@@ -407,6 +412,7 @@ pub fn trailing_items(casting: bool, actions: usize, room: usize) -> TrailingIte
     let room = room.saturating_sub(usize::from(casting));
     let overflow = actions > room;
     TrailingItems {
+        bookmarks: false,
         cast: casting,
         actions: if overflow {
             room.saturating_sub(1)
@@ -1375,6 +1381,39 @@ pub(crate) fn sidebar_field_items(
     }
 }
 
+fn new_tab_items(
+    casting: bool,
+    actions: usize,
+    slots: usize,
+    menus: EmptyFieldButtons,
+) -> TrailingItems {
+    let pinned = minimum_slots(casting, actions);
+    let menu = menus.extensions && slots > pinned;
+    let bookmarks = menus.bookmarks && slots > pinned + usize::from(menu);
+    let rest = slots - usize::from(bookmarks);
+    let items = if menu {
+        TrailingItems {
+            bookmarks: false,
+            cast: casting,
+            actions: actions.min(rest - usize::from(casting) - 1),
+            overflow: true,
+        }
+    } else {
+        trailing_items(casting, actions, rest)
+    };
+    TrailingItems { bookmarks, ..items }
+}
+
+pub fn new_tab_menus(c: &Chrome, tab: Option<&Tab>, in_split: bool) -> EmptyFieldButtons {
+    if in_split || tab.is_none() || !is_new_tab_page(tab) || c.shows_extension_new_tab_page(tab) {
+        return EmptyFieldButtons::default();
+    }
+    crate::sidebar::empty_field_buttons(
+        ardia_state::shortcuts::Platform::current(),
+        c.state.settings.show_bookmarks,
+    )
+}
+
 pub fn sidebar_field_has_accessories(c: &Chrome, menu: bool) -> bool {
     let Some(tab) = c.active else {
         return false;
@@ -1442,18 +1481,27 @@ pub fn plan(
     sidebar_toggle: bool,
     casting: bool,
     actions: usize,
+    menus: EmptyFieldButtons,
 ) -> ToolbarPlan {
     let field_left = breadcrumb_x(sidebar_toggle) - FIELD_TEXT_LEFT;
     let alone = trailing_layout(row, 0, card_radius);
     let room = card_width - field_left - FIELD_MIN_WIDTH - alone.items_right - alone.field_right;
-    let needed = minimum_slots(casting, actions);
-    let end = card_width - trailing_layout(row, needed, card_radius).field_right;
+    let fieldless = menus != EmptyFieldButtons::default();
+    let pinned = minimum_slots(casting, actions);
+    let end = card_width - trailing_layout(row, pinned, card_radius).field_right;
     let minimum = PaneBadges::default().field_min(row);
     let mut slots = items_fitting(row, room);
     if end >= minimum + row.button {
-        slots = slots.max(needed);
+        slots = slots.max(pinned);
     }
-    let items = trailing_items(casting, actions, slots);
+    let items = if fieldless {
+        let edge = trailing_layout(row, 1, card_radius).field_right - row.extension_button;
+        let free = items_fitting(row, card_width - field_left - edge);
+        let needed = pinned + usize::from(menus.extensions) + usize::from(menus.bookmarks);
+        new_tab_items(casting, actions, slots.max(needed.min(free)), menus)
+    } else {
+        trailing_items(casting, actions, slots)
+    };
     let trailing = trailing_layout(row, items.count(), card_radius);
     let mut plan = ToolbarPlan {
         leading_extra: 0.,
@@ -1468,7 +1516,11 @@ pub fn plan(
         field_left,
         field_width: card_width - field_left - trailing.field_right,
     };
-    plan.reserve_field(row, minimum, 1);
+    if fieldless {
+        plan.reserve_field(row, 0.0, 0);
+    } else {
+        plan.reserve_field(row, minimum, 1);
+    }
     plan.field_width = plan.field_width.max(0.0);
     plan
 }
@@ -1706,13 +1758,15 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
 fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) -> AnyElement {
     let row = toolbar::row(c.state.settings.compact_toolbar);
     let ink = ink_for(c, pane.tab.map(|t| t.as_ref()));
+    let tab = pane.tab.map(|t| t.as_ref());
+    let menus = new_tab_menus(c, tab, pane.in_split);
     let bar = Bar {
         c,
         ink,
         row,
-        pressed: None,
+        pressed: (menus != EmptyFieldButtons::default())
+            .then_some("empty_tab_toolbar_extension_presses"),
     };
-    let tab = pane.tab.map(|t| t.as_ref());
     let leading = pane.upper && pane.left <= 0.5;
     let mut sidebar_toggle = leading && c.state.settings.show_sidebar_button;
     let actions = feed.actions_of(&c.window.profile_id);
@@ -1740,6 +1794,7 @@ fn stock_pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed, offset: f32) ->
         sidebar_toggle,
         casting,
         shown_actions,
+        menus,
     );
     let window_id = c.window.id.as_str();
     if !pane.in_split {
@@ -2287,7 +2342,15 @@ mod tests {
         assert!((alone.field_right - 6.2).abs() < 1e-4);
         let round = trailing_layout(&toolbar::REGULAR, 0, 16.0);
         assert!((round.field_right - 8.0).abs() < 1e-4);
-        let plan = plan(&toolbar::REGULAR, 1300.0, 10.0, true, false, 0);
+        let plan = plan(
+            &toolbar::REGULAR,
+            1300.0,
+            10.0,
+            true,
+            false,
+            0,
+            EmptyFieldButtons::default(),
+        );
         assert_eq!(plan.field_left, 145.0);
         assert!((plan.field_left + plan.field_width - (1300.0 - 6.2)).abs() < 1e-3);
     }
@@ -2298,6 +2361,7 @@ mod tests {
         let pitch = row.extension_button + toolbar::ITEM_GAP;
         let room = |slots: f32| slots * pitch - toolbar::ITEM_GAP + 0.5;
         let items = |cast, actions, overflow| TrailingItems {
+            bookmarks: false,
             cast,
             actions,
             overflow,
@@ -2356,18 +2420,19 @@ mod tests {
             DEFAULT_SIDEBAR_WIDTH, MIN_WINDOW_WIDTH, PAGE_FRAME_MAX, PageFrame,
         };
         let frame = PageFrame::default_window(f32::from(PAGE_FRAME_MAX));
+        let none = EmptyFieldButtons::default();
         let narrowest =
             MIN_WINDOW_WIDTH - frame.docked_card_left(DEFAULT_SIDEBAR_WIDTH) - frame.inset;
         for row in [&toolbar::REGULAR, &toolbar::COMPACT] {
             for toggle in [true, false] {
                 for width in narrowest as usize..=400 {
                     for cast in [false, true] {
-                        let one = plan(row, width as f32, frame.radius, toggle, cast, 1);
+                        let one = plan(row, width as f32, frame.radius, toggle, cast, 1, none);
                         assert_eq!(
                             one.items.actions, 1,
                             "{width} pt, toggle={toggle}, cast={cast}"
                         );
-                        let many = plan(row, width as f32, frame.radius, toggle, cast, 10);
+                        let many = plan(row, width as f32, frame.radius, toggle, cast, 10, none);
                         assert!(many.items.overflow);
                         assert_eq!(many.items.cast, cast);
                         assert!(
@@ -2381,10 +2446,76 @@ mod tests {
     }
 
     #[test]
+    fn new_tab_menus_take_free_slots_and_keep_a_pinned_extension_in_a_narrow_toolbar() {
+        use ardia_theme::layout::{
+            DEFAULT_SIDEBAR_WIDTH, MIN_WINDOW_WIDTH, PAGE_FRAME_MAX, PageFrame,
+        };
+        let frame = PageFrame::default_window(f32::from(PAGE_FRAME_MAX));
+        let narrowest =
+            MIN_WINDOW_WIDTH - frame.docked_card_left(DEFAULT_SIDEBAR_WIDTH) - frame.inset;
+        let menus = EmptyFieldButtons {
+            bookmarks: true,
+            extensions: true,
+        };
+        for row in [&toolbar::REGULAR, &toolbar::COMPACT] {
+            for width in narrowest as usize..=1400 {
+                let width = width as f32;
+                for actions in [0, 1, 3] {
+                    let plan = plan(row, width, frame.radius, true, false, actions, menus);
+                    let case = format!("{width} pt, {actions} pinned");
+                    assert!(plan.items.bookmarks, "{case}");
+                    assert!(plan.items.overflow, "{case}");
+                    assert_eq!(plan.items.actions >= 1, actions > 0, "{case}");
+                    assert_eq!(plan.navigation_left, None, "{case}");
+                    assert!(
+                        width - plan.trailing.field_right >= plan.field_left - 1e-3,
+                        "{case}"
+                    );
+                }
+            }
+        }
+        let squeezed = plan(&toolbar::REGULAR, 225.0, 10.0, true, false, 1, menus);
+        assert_eq!(
+            squeezed.items,
+            TrailingItems {
+                bookmarks: false,
+                cast: false,
+                actions: 1,
+                overflow: true,
+            },
+            "the menu outranks Bookmarks when only two fit"
+        );
+        let wide = plan(&toolbar::REGULAR, 1300.0, 10.0, true, false, 3, menus);
+        assert_eq!(
+            wide.items,
+            TrailingItems {
+                bookmarks: true,
+                cast: false,
+                actions: 3,
+                overflow: true,
+            }
+        );
+        let without = plan(
+            &toolbar::REGULAR,
+            1300.0,
+            10.0,
+            true,
+            false,
+            3,
+            EmptyFieldButtons::default(),
+        );
+        assert_eq!(
+            wide.field_width + 2.0 * (toolbar::REGULAR.extension_button + toolbar::ITEM_GAP),
+            without.field_width
+        );
+    }
+
+    #[test]
     fn crowded_toolbars_fold_actions_into_an_overflow_button() {
         assert_eq!(
             trailing_items(false, 3, 10),
             TrailingItems {
+                bookmarks: false,
                 cast: false,
                 actions: 3,
                 overflow: false
@@ -2393,6 +2524,7 @@ mod tests {
         assert_eq!(
             trailing_items(true, 5, 4),
             TrailingItems {
+                bookmarks: false,
                 cast: true,
                 actions: 2,
                 overflow: true
@@ -2401,7 +2533,15 @@ mod tests {
         assert_eq!(trailing_items(false, 0, 0).count(), 0);
         assert_eq!(items_fitting(&toolbar::REGULAR, 88.0), 3);
         assert_eq!(items_fitting(&toolbar::REGULAR, 27.0), 0);
-        let narrow = plan(&toolbar::REGULAR, 400.0, 10.0, true, false, 20);
+        let narrow = plan(
+            &toolbar::REGULAR,
+            400.0,
+            10.0,
+            true,
+            false,
+            20,
+            EmptyFieldButtons::default(),
+        );
         assert!(narrow.field_width >= FIELD_MIN_WIDTH - 1e-3);
         assert!(narrow.items.overflow);
     }
