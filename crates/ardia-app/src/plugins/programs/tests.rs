@@ -219,7 +219,7 @@ fn conflicts_are_refused_with_the_old_copy() {
 #[test]
 fn ardias_own_launcher_in_a_system_folder_is_not_someone_elses_program() {
     use os::launcher_fixtures::{executable, installed_stub, runtime};
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let counted = || {
         ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
             .get("plugin_programs_linked_over_ardia_launcher")
