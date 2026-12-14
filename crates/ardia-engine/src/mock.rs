@@ -5,6 +5,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 mod capture_fixtures;
+mod extension_actions;
 mod services;
 
 use crate::BrowserEngine;
@@ -659,20 +660,6 @@ impl MockBrowserEngine {
                 .extension_popups
                 .insert(extension_id.to_owned(), url.to_owned()),
             None => state.extension_popups.remove(extension_id),
-        };
-    }
-
-    pub fn set_extension_action_svg(
-        &self,
-        tab: EngineTabId,
-        extension_id: &str,
-        svg: Option<&str>,
-    ) {
-        let mut state = self.state.lock();
-        let key = (tab, extension_id.to_owned());
-        match svg {
-            Some(svg) => state.extension_action_svgs.insert(key, svg.to_owned()),
-            None => state.extension_action_svgs.remove(&key),
         };
     }
 

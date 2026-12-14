@@ -5,10 +5,10 @@ use ardia_engine::{EngineTabId, ExtensionActionStates, ExtensionViewKind, Servic
 use ardia_state::extension_rules::ExtensionInstallSource;
 use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ExtensionPopupView, HostTopics};
-use ardia_ui::primitives::favicon::{cached_svg_icon, encoded_data_uri};
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
+use crate::extension_icons::{image_of, svg_icon_of};
 
 mod actions;
 mod changes;
@@ -674,25 +674,6 @@ fn text(value: &Value, key: &str) -> String {
 
 fn flag(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
-fn image_of(url: &str) -> Option<Arc<gpui::Image>> {
-    url.starts_with("data:")
-        .then(|| encoded_data_uri(url))
-        .flatten()
-}
-
-fn svg_icon_of(url: &str) -> Option<Arc<gpui::Image>> {
-    if url.is_empty() {
-        return None;
-    }
-    cached_svg_icon(url, |drawn| {
-        ardia_telemetry::counts::count(if drawn {
-            "extension_svg_icons_drawn"
-        } else {
-            "extension_svg_icons_refused"
-        });
-    })
 }
 
 pub fn parse_list(reply: &Value, private: bool) -> Vec<ExtensionItem> {
@@ -3779,7 +3760,7 @@ mod tests {
     fn a_bad_or_oversized_action_svg_falls_back_to_the_png() {
         let oversized = svg_data_url(&format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><desc>{}</desc><rect width=\"16\" height=\"16\"/></svg>",
-            "x".repeat(ardia_ui::primitives::favicon::MAX_SVG_ICON_BYTES)
+            "x".repeat(ardia_ui::primitives::favicon::svg_icon::MAX_SVG_ICON_BYTES)
         ));
         for bad in [
             svg_data_url("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect"),

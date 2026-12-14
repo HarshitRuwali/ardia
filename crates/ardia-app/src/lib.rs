@@ -54,6 +54,7 @@ pub mod download_mover;
 pub mod download_watch;
 pub mod engine_cli_counts;
 pub mod events_pump;
+mod extension_icons;
 pub mod extension_package;
 mod extension_window_requests;
 mod extension_windows;

@@ -170,12 +170,8 @@ pub(crate) use pinned_site_icons::pinned_site_mark;
 pub use pinned_site_icons::{PinnedFace, pinned_tile_face};
 
 mod data_uri;
-mod svg_icon;
+pub mod svg_icon;
 mod svg_variables;
-pub use svg_icon::{
-    MAX_SVG_ICON_BYTES, SVG_ICON_SIDE, cached_svg_icon, ink_context_paint, inked_svg_icon,
-    svg_icon_of_data_uri,
-};
 pub use data_uri::{
     cached_data_theme, cached_data_uri, decode_data_uri, prime_data_uri, start_data_uri_decoder,
 };
