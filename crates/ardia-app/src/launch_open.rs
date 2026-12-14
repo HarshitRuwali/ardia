@@ -212,8 +212,10 @@ impl AppCoordinator {
                 {
                     log::warn!("a launch's new window couldn't open: {}", problem.message);
                 }
+                me.release_quit_for_a_decision();
             });
             let Some(verdict) = settled else {
+                self.hold_quit_for_a_decision();
                 return Ok(WindowLinks::Pending);
             };
             if let Some(first) = admitted_first(first, verdict) {
@@ -286,11 +288,23 @@ impl AppCoordinator {
                     },
                 })
                 .map_err(failed)?;
-            tabs += usize::from(added.tab.is_some());
+            tabs += usize::from(
+                added
+                    .tab
+                    .as_ref()
+                    .is_some_and(|tab| self.holds_its_link(tab)),
+            );
             last = added.tab.or(last);
         }
         count_opened(counts);
         Ok(tabs)
+    }
+
+    fn holds_its_link(&self, tab: &ardia_state::TabId) -> bool {
+        self.store()
+            .snapshot()
+            .tab(tab.as_str())
+            .is_some_and(|listed| !ardia_state::tabs::is_blank_address(&listed.url))
     }
 
     pub(crate) fn take_launch(&self, switches: &[String], urls: Vec<String>) {
@@ -923,6 +937,67 @@ mod tests {
         }
     }
 
+    struct Runner {
+        connection: u64,
+        lines: Arc<parking_lot::Mutex<Vec<u8>>>,
+        loaded: Vec<ardia_state::automation_rules::HookSpec>,
+    }
+
+    impl Runner {
+        fn serve(app: &AppCoordinator, hooks: &serde_json::Value, connection: u64) -> Self {
+            let held = std::time::Instant::now();
+            app.set_clock(move || held);
+            let lines = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let writer: crate::control_events::Writer =
+                Arc::new(parking_lot::Mutex::new(Box::new(Lines(lines.clone()))));
+            crate::control_events::connected(connection, writer);
+            let (loaded, _) = app.active_decide_hooks();
+            let (served, _) =
+                crate::control_decide::serve_hooks(connection, Some(&hooks["hooks"]), &loaded)
+                    .expect("served");
+            assert_eq!(served.len(), loaded.len(), "every hook is served");
+            Self {
+                connection,
+                lines,
+                loaded,
+            }
+        }
+
+        fn asked(&self, url: &str) -> serde_json::Value {
+            for _ in 0..200 {
+                let found = String::from_utf8(self.lines.lock().clone())
+                    .expect("utf-8")
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .find(|line| line["event"] == "tab.opening" && line["data"]["url"] == url);
+                if let Some(found) = found {
+                    return found;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the program was never asked about {url}");
+        }
+
+        fn answer(&self, app: &AppCoordinator, url: &str, answer: serde_json::Value) {
+            let asked = self.asked(url);
+            crate::control_decide::answer(
+                self.connection,
+                &json!({ "decide": asked["decide"], "answer": answer }),
+            )
+            .expect("answered");
+            for _ in 0..100 {
+                settle(app);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for Runner {
+        fn drop(&mut self) {
+            let _ = crate::control_decide::serve_hooks(self.connection, None, &self.loaded);
+        }
+    }
+
     #[test]
     fn a_new_window_waiting_on_a_hook_program_answers_pending_then_opens_when_it_decides() {
         let _scope = crate::control_scope::ControlScope::isolated();
@@ -932,18 +1007,7 @@ mod tests {
             { "name": "Ask", "on": "tab.opening", "run": ["/bin/cat"] }
         ] });
         let app = app_with_hooks(dir.path(), hooks.clone());
-        let held = std::time::Instant::now();
-        app.set_clock(move || held);
-        let connection = 9_389_001;
-        let lines = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let writer: crate::control_events::Writer =
-            Arc::new(parking_lot::Mutex::new(Box::new(Lines(lines.clone()))));
-        crate::control_events::connected(connection, writer);
-        let (loaded, _) = app.active_decide_hooks();
-        let (served, _) =
-            crate::control_decide::serve_hooks(connection, Some(&hooks["hooks"]), &loaded)
-                .expect("served");
-        assert_eq!(served, ["Ask"]);
+        let runner = Runner::serve(&app, &hooks, 9_389_001);
         let before = windows(&app, WindowKind::Main).len();
         assert_eq!(
             app.answer_control("open_window", &json!({ "urls": ["https://a.test/"] }))
@@ -957,35 +1021,11 @@ mod tests {
             "nothing opens while the program decides"
         );
         assert_eq!(taken_counts(), (0, 0), "a pending window isn't counted yet");
-        let asked_line = || {
-            String::from_utf8(lines.lock().clone())
-                .expect("utf-8")
-                .lines()
-                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                .find(|line| line["event"] == "tab.opening")
-        };
-        let mut asked = None;
-        for _ in 0..200 {
-            asked = asked_line();
-            if asked.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let asked = asked.expect("the program was asked");
-        assert_eq!(asked["data"]["url"], "https://a.test/");
-        crate::control_decide::answer(
-            connection,
-            &json!({ "decide": asked["decide"], "answer": {} }),
-        )
-        .expect("answered");
-        for _ in 0..100 {
-            settle(&app);
-            if windows(&app, WindowKind::Main).len() > before {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        assert!(
+            app.links_wait_on_hooks(),
+            "a pending window keeps Ardia from quitting with its last window"
+        );
+        runner.answer(&app, "https://a.test/", json!({}));
         let main = windows(&app, WindowKind::Main);
         assert_eq!(
             main.len(),
@@ -994,7 +1034,35 @@ mod tests {
         );
         assert_eq!(main.last().unwrap().1, ["https://a.test/"]);
         assert_eq!(taken_counts(), (1, 0), "it is counted once it opens");
-        crate::control_decide::serve_hooks(connection, None, &loaded).expect("stopped");
+        assert!(
+            !app.links_wait_on_hooks(),
+            "the answer lets go of the quit hold"
+        );
+    }
+
+    #[test]
+    fn a_later_link_still_being_decided_is_not_counted_as_opened() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("dir");
+        let hooks = json!({ "hooks": [
+            { "name": "AskLater", "on": "tab.opening", "match": ["*://later.test/*"], "run": ["/bin/cat"] }
+        ] });
+        let app = app_with_hooks(dir.path(), hooks.clone());
+        let runner = Runner::serve(&app, &hooks, 9_389_002);
+        let before = windows(&app, WindowKind::Main).len();
+        assert_eq!(
+            app.answer_control(
+                "open_window",
+                &json!({ "urls": ["https://a.test/", "https://later.test/"] })
+            )
+            .unwrap(),
+            json!({ "opened": true, "links": 1 }),
+            "a later link still being decided isn't counted"
+        );
+        runner.answer(&app, "https://later.test/", json!({ "cancel": true }));
+        let main = windows(&app, WindowKind::Main);
+        assert_eq!(main.len(), before + 1);
+        assert_eq!(main.last().unwrap().1, ["https://a.test/"]);
     }
 
     #[test]
