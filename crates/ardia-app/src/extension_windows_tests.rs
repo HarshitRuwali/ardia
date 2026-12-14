@@ -175,6 +175,14 @@ fn a_pinned_group_keeps_its_place_among_pinned_tabs() {
             pin: Some(ardia_state::model::TabPin::Row),
         },
     );
+    act(
+        &app,
+        Action::MoveTab {
+            tab: grouped.clone(),
+            window: window.clone(),
+            index: 0,
+        },
+    );
     settle(&app);
     let state = app.store().snapshot();
     let listed = state.window(window.as_str()).unwrap();
