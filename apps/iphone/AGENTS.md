@@ -170,6 +170,12 @@ UI
   Transparency disables the slider and drops the veil.
 - The paste row detects clipboard patterns without reading them and reads only on tap, so no paste banner appears.
 - Archive Inactive Tabs defaults to Never.
+- Leaving Ardia floats only a video playing full screen (video or element full screen). WebKit does that itself: its
+  AVKit player exists only in full screen or full-screen standby, and it always lets AVKit start Picture in Picture on
+  entering the background. An inline video has no such player, and asking it to float from the resign-active or
+  scene-phase change races iOS (cancelled and paused, or a stuck mode with no window; #4845, #9637). Don't retry
+  that. With Keep Playing off, leaving spares full-screen videos and pauses whatever hasn't floated 1.5 s later
+  (`MediaDeparture`).
 
 Security (every external input is untrusted)
 - Every URL from typing, pasting, links, intents, widgets, extensions or sync goes through `validate_external_url`
@@ -205,17 +211,18 @@ always the replacement identity.
   background tasks, alternate icons, privacy manifests, per-extension dSYMs and the app group in every signature. It
   rebuilds the Rust core, requires a clean tree and the generator's project, and stamps `ArdiaBuildCommit`,
   `ArdiaBuildDirty` and `ArdiaBuildSource`. `--unsigned` needs no Apple account and sends nothing.
-- `ios-release.yml` takes `app: expo | native` (default `expo`) for `dry-run`, `upload`, `device`, `listing` and
-  `app-store`. `release.yml` passes nothing, so the nightly and stable pipeline keeps archiving Expo until the
-  default changes.
+- `ios-release.yml` takes `app: native | expo` (default `native`) for `dry-run`, `upload`, `device`, `listing` and
+  `app-store`. `release.yml` passes only `mode`, so the nightly and stable pipeline archives the native app by default
+  (pass `app: expo` explicitly as a fallback).
 - Both apps ship under one App Store record, so their release inputs live here and both `release-ios` scripts read
   them: `scripts/asc.mjs` (App Store Connect: next build, wait, public link, testers, certificates, preflight, listing,
   App Review) and its test, `scripts/check-privacy-keys`, `Config/release-version`, `Config/first-iphone-only-build`,
   `Config/TestFlight-WhatToTest.txt` and `store/`.
-- `asc.mjs preflight`, `listing` and `app-store` take `--app expo | native` (default `expo`, the shipping app).
+- `asc.mjs preflight`, `listing` and `app-store` take `--app native | expo` (default `native`, via `SHIPPING_APP`,
+  with `--app expo` kept as an explicit fallback).
   `native` reads `Config/Ardia-Info.plist`, `App/PrivacyInfo.xcprivacy`, `Config/Ardia-DefaultBrowser.entitlements`
   and the app target's resolved `TARGETED_DEVICE_FAMILY`, and never an Expo file. The pins come from `Config/` for
-  both apps. Change `SHIPPING_APP` in `asc.mjs` with the workflow's `app` default when the native app ships.
+  both apps.
 
 ## Contracts between modules
 
