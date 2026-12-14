@@ -8,7 +8,7 @@ use ardia_engine::{
 use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
 use ardia_state::windows::WindowKind;
-use ardia_state::{Action, BrowserState, BrowserStore, PageUpdate, ProfileId, TabId, WindowId};
+use ardia_state::{Action, BrowserState, BrowserStore, ProfileId, TabId, WindowId};
 use ardia_theme::IconTheme;
 use gpui::{AnyWindowHandle, Image};
 use parking_lot::Mutex;
@@ -24,6 +24,7 @@ use crate::host_data::{
 use crate::pages::reader::ReaderStatus;
 
 mod find;
+mod navigate;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
     0.25,
@@ -1317,34 +1318,6 @@ impl MockUiHost {
 }
 
 impl MockUiHost {
-    fn navigate(&self, window: WindowId, tab: TabId, input: String) {
-        self.record(HostCall::Navigate {
-            window,
-            tab: tab.clone(),
-            input: input.clone(),
-        });
-        self.act(Action::Navigate {
-            tab: tab.clone(),
-            input,
-        });
-        let pending = self.store.read(|state| {
-            state
-                .tab(tab.as_str())
-                .and_then(|t| t.live.navigation.clone())
-        });
-        if let Some(url) = pending {
-            self.act(Action::UpdatePage {
-                tab,
-                update: PageUpdate {
-                    url: Some(url),
-                    loading: Some(false),
-                    progress: Some(1.0),
-                    ..PageUpdate::default()
-                },
-            });
-        }
-    }
-
     fn zoom_step(&self, tab: TabId, direction: i32) {
         self.record(HostCall::ZoomStep {
             tab: tab.clone(),
