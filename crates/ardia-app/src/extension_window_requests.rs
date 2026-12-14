@@ -185,7 +185,7 @@ impl AppCoordinator {
                 index,
             })?;
         }
-        self.note_extension_request_done(&window, request, None);
+        self.note_extension_request_done(&window, request, None, false);
         Ok(())
     }
 
@@ -215,7 +215,7 @@ impl AppCoordinator {
         let tabs = self.extension_tabs(&wanted.tabs)?;
         let before = self.store().snapshot();
         refuse_tabs_that_stay(&before, &tabs)?;
-        let focused_before = before.focus_order.first().cloned();
+        let focused_before = self.platform_focus_window();
         let (kind, profile) = self.extension_window_profile(&wanted, &tabs);
         let kind = if wanted.popup
             && tabs.is_empty()
@@ -298,7 +298,7 @@ impl AppCoordinator {
             self.want_window_look(&window, look);
         }
         let awaits = awaits.filter(|look| *look != ExtensionWindowState::Minimized);
-        self.note_extension_request_done(&window, request, awaits);
+        self.note_extension_request_done(&window, request, awaits, false);
         Ok(())
     }
 
@@ -371,7 +371,7 @@ impl AppCoordinator {
             self.want_window_look(&window, look);
         }
         let awaits = look.filter(|look| *look != ExtensionWindowState::Minimized);
-        self.note_extension_request_done(&window, request, awaits);
+        self.note_extension_request_done(&window, request, awaits, focused == Some(true));
         Ok(())
     }
 
