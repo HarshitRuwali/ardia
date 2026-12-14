@@ -88,9 +88,10 @@ fn decoded_entry_bytes(decoded: &Option<Arc<Image>>) -> usize {
 }
 
 fn svg_icons() -> &'static parking_lot::Mutex<BoundedLru<u64, Option<Arc<Image>>>> {
-    static ICONS: std::sync::OnceLock<parking_lot::Mutex<BoundedLru<u64, Option<Arc<Image>>>>> =
-        std::sync::OnceLock::new();
-    ICONS.get_or_init(|| {
+    static DECODED_SVG_ICONS: std::sync::OnceLock<
+        parking_lot::Mutex<BoundedLru<u64, Option<Arc<Image>>>>,
+    > = std::sync::OnceLock::new();
+    DECODED_SVG_ICONS.get_or_init(|| {
         parking_lot::Mutex::new(BoundedLru::with_max_bytes(
             SVG_ICONS_KEPT,
             MAX_DECODED_BYTES,
@@ -274,9 +275,9 @@ fn svg_ink(color: gpui::Hsla) -> String {
 type InkedSvgIcons = BoundedLru<(u64, [u8; 4]), Option<Arc<Image>>>;
 
 fn inked_svg_icons() -> &'static parking_lot::Mutex<InkedSvgIcons> {
-    static ICONS: std::sync::OnceLock<parking_lot::Mutex<InkedSvgIcons>> =
+    static INKED_SVG_ICONS: std::sync::OnceLock<parking_lot::Mutex<InkedSvgIcons>> =
         std::sync::OnceLock::new();
-    ICONS.get_or_init(|| {
+    INKED_SVG_ICONS.get_or_init(|| {
         parking_lot::Mutex::new(BoundedLru::with_max_bytes(
             SVG_ICONS_KEPT,
             MAX_DECODED_BYTES,
