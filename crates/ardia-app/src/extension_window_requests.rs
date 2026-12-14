@@ -213,7 +213,9 @@ impl AppCoordinator {
 
     fn create_window_for_extension(&self, request: &str, wanted: WindowWanted) -> Applied {
         let tabs = self.extension_tabs(&wanted.tabs)?;
-        refuse_tabs_that_stay(&self.store().snapshot(), &tabs)?;
+        let before = self.store().snapshot();
+        refuse_tabs_that_stay(&before, &tabs)?;
+        let focused_before = before.focus_order.first().cloned();
         let (kind, profile) = self.extension_window_profile(&wanted, &tabs);
         let kind = if wanted.popup
             && tabs.is_empty()
@@ -280,15 +282,23 @@ impl AppCoordinator {
                 },
             })?;
         }
-        if wanted.focused {
+        let keep_focus = focused_before.filter(|previous| !wanted.focused && *previous != window);
+        if let Some(previous) = keep_focus {
+            self.act_for_extension(Action::FocusWindow {
+                window: previous.clone(),
+            })?;
+            self.effect(ShellEffect::FocusWindow { window: previous });
+        } else if wanted.focused {
             self.act_for_extension(Action::FocusWindow {
                 window: window.clone(),
             })?;
         }
-        if wanted.state != ExtensionWindowState::Normal {
-            self.want_window_look(&window, wanted.state);
+        let awaits = (wanted.state != ExtensionWindowState::Normal).then_some(wanted.state);
+        if let Some(look) = awaits {
+            self.want_window_look(&window, look);
         }
-        self.note_extension_request_done(&window, request, None);
+        let awaits = awaits.filter(|look| *look != ExtensionWindowState::Minimized);
+        self.note_extension_request_done(&window, request, awaits);
         Ok(())
     }
 

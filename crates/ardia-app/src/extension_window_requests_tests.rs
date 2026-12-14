@@ -410,6 +410,118 @@ fn an_update_answers_with_the_state_the_window_settles_in() {
 }
 
 #[test]
+fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, first) = world(true);
+    act(
+        &app,
+        Action::FocusWindow {
+            window: first.clone(),
+        },
+    );
+    app.take_effects();
+    let before = windows(&app);
+    let since = engine.calls().len();
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::CreateWindow {
+            request: "c1".into(),
+            tabs: Vec::new(),
+            urls: vec!["https://quiet.test/".into()],
+            focused: false,
+            state: ExtensionWindowState::Normal,
+            popup: false,
+            profile: None,
+            incognito: false,
+        },
+    );
+    assert_eq!(windows(&app).len(), before.len() + 1);
+    assert_eq!(app.store().snapshot().focus_order.first(), Some(&first));
+    assert!(app.take_effects().iter().any(
+        |effect| matches!(effect, crate::coordinator::ShellEffect::FocusWindow { window } if *window == first)
+    ));
+    assert!(failures_since(&engine, since).is_empty());
+}
+
+#[test]
+fn a_new_window_asked_maximized_answers_once_it_is() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, _) = world(true);
+    let before = windows(&app);
+    let since = engine.calls().len();
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::CreateWindow {
+            request: "c1".into(),
+            tabs: Vec::new(),
+            urls: vec!["https://wide.test/".into()],
+            focused: true,
+            state: ExtensionWindowState::Maximized,
+            popup: false,
+            profile: None,
+            incognito: false,
+        },
+    );
+    let opened = windows(&app)
+        .into_iter()
+        .find(|window| !before.contains(window))
+        .expect("a new window");
+    assert!(
+        done_in(&engine, since, "c1").is_empty(),
+        "not maximized yet"
+    );
+    assert_eq!(
+        app.take_wanted_looks([opened.clone()].iter()),
+        vec![(opened.clone(), ExtensionWindowState::Maximized)]
+    );
+    app.follow_window_looks(HashMap::from([(
+        opened.clone(),
+        ExtensionWindowState::Maximized,
+    )]));
+    assert_eq!(
+        done_in(&engine, since, "c1"),
+        vec![app.engine_window(&opened).unwrap()]
+    );
+}
+
+#[test]
+fn an_update_another_update_replaces_before_it_applies_still_answers() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, first) = world(true);
+    let first_ew = app.engine_window(&first).unwrap();
+    app.follow_window_looks(HashMap::from([(
+        first.clone(),
+        ExtensionWindowState::Normal,
+    )]));
+    let since = engine.calls().len();
+    for (request, look) in [
+        ("u1", ExtensionWindowState::Maximized),
+        ("u2", ExtensionWindowState::Normal),
+    ] {
+        ask(
+            &app,
+            &engine,
+            ExtensionWindowRequest::UpdateWindow {
+                request: request.into(),
+                window: first_ew,
+                focused: None,
+                state: Some(look),
+            },
+        );
+    }
+    assert_eq!(
+        app.take_wanted_looks([first.clone()].iter()),
+        vec![(first.clone(), ExtensionWindowState::Normal)]
+    );
+    app.follow_window_looks(HashMap::from([(first, ExtensionWindowState::Normal)]));
+    assert_eq!(done_in(&engine, since, "u1"), vec![first_ew]);
+    assert_eq!(done_in(&engine, since, "u2"), vec![first_ew]);
+    assert!(failures_since(&engine, since).is_empty());
+}
+
+#[test]
 fn a_remove_closes_the_window_as_the_user_would() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, _) = world(true);

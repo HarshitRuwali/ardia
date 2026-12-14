@@ -112,11 +112,13 @@ impl AppCoordinator {
     }
 
     pub(crate) fn want_window_look(&self, window: &WindowId, look: ExtensionWindowState) {
-        self.bridge
-            .lock()
-            .extension_windows
-            .wanted_looks
-            .insert(window.clone(), look);
+        let mut bridge = self.bridge.lock();
+        let windows = &mut bridge.extension_windows;
+        if windows.wanted_looks.insert(window.clone(), look).is_some() {
+            for pending in windows.done.get_mut(window).into_iter().flatten() {
+                pending.awaits = None;
+            }
+        }
     }
 
     pub(crate) fn take_wanted_looks<'a>(

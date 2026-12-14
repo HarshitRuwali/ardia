@@ -193,6 +193,29 @@ void AReorderMovesOnlyTheDraggedTab() {
               {.change = Change::kMoved, .window = 5, .tab = 4, .index = 3, .to_index = 0}}));
 }
 
+std::vector<int> ReplayMoves(std::vector<int> tabs, const std::vector<Event>& events) {
+  for (const Event& event : events) {
+    if (event.change != Change::kMoved) {
+      continue;
+    }
+    EXPECT(event.index >= 0 && static_cast<size_t>(event.index) < tabs.size());
+    EXPECT(tabs[static_cast<size_t>(event.index)] == event.tab);
+    tabs.erase(tabs.begin() + event.index);
+    tabs.insert(tabs.begin() + event.to_index, event.tab);
+  }
+  return tabs;
+}
+
+void MovesOfSeveralTabsReplayToTheFinalOrder() {
+  const std::vector<std::vector<int>> orders = {
+      {2, 4, 3, 1}, {4, 3, 2, 1}, {3, 1, 4, 2}, {1, 4, 2, 3}, {2, 1, 4, 3}};
+  for (const std::vector<int>& order : orders) {
+    const std::vector<Event> events =
+        windows::Diff(One(5, {1, 2, 3, 4}, 1), One(5, order, 1));
+    EXPECT(ReplayMoves({1, 2, 3, 4}, events) == order);
+  }
+}
+
 void AMoveAcrossWindowsDetachesThenAttachesOnce() {
   Snapshot before;
   before.windows = {{.id = 5, .tabs = {1, 2}, .active = 2}, {.id = 6, .tabs = {3}, .active = 3}};
@@ -268,6 +291,7 @@ int main() {
   CreatedAndClosedTabsMoveNothing();
   ActivationCarriesThePreviousTabWhileItIsOpen();
   AReorderMovesOnlyTheDraggedTab();
+  MovesOfSeveralTabsReplayToTheFinalOrder();
   AMoveAcrossWindowsDetachesThenAttachesOnce();
   MovingTheLastTabOutRemovesTheWindowAfterTheTabEvents();
   LosingFocusEverywhereSaysNone();
