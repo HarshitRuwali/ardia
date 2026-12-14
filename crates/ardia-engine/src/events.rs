@@ -11,8 +11,8 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use smallvec::SmallVec;
 
-use crate::types::*;
 use crate::event_weight::{serialized_weight, value_weight};
+use crate::types::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {

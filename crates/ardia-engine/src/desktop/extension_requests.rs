@@ -105,7 +105,7 @@ fn resolve_extension_request(
                 focused: flag("focused").unwrap_or(true),
                 state: requested_state(payload.get("state"))?.unwrap_or_default(),
                 popup: payload.get("type").and_then(Value::as_str) == Some("popup"),
-                profile: profile_named(state, payload),
+                profile: profile_named(state, payload)?,
                 incognito: flag("incognito").unwrap_or(false),
             }
         }
@@ -118,14 +118,17 @@ fn resolve_extension_request(
         _ => ExtensionWindowRequest::RemoveWindow {
             request,
             window: window()?,
-            profile: profile_named(state, payload),
+            profile: profile_named(state, payload)?,
         },
     })
 }
 
-fn profile_named(state: &DesktopState, payload: &Value) -> Option<EngineProfileId> {
-    payload
-        .get("profile")
-        .and_then(Value::as_str)
-        .and_then(|name| state.profile_id(name))
+fn profile_named(
+    state: &DesktopState,
+    payload: &Value,
+) -> Result<Option<EngineProfileId>, &'static str> {
+    match payload.get("profile").and_then(Value::as_str) {
+        None => Ok(None),
+        Some(name) => state.profile_id(name).map(Some).ok_or("no such profile"),
+    }
 }
