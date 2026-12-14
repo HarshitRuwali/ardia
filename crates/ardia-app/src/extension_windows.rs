@@ -76,6 +76,18 @@ impl AppCoordinator {
             .is_some_and(|engine| engine.is_started() && engine.presents_extension_windows())
     }
 
+    pub fn follow_key_utility(&self, kind: Option<ardia_ui::UtilityWindowKind>) {
+        let is_key = kind.is_some();
+        let was_key = std::mem::replace(&mut *self.key_utility.lock(), kind).is_some();
+        if was_key != is_key {
+            self.sync_extension_windows_now();
+        }
+    }
+
+    pub(crate) fn has_key_utility(&self) -> bool {
+        self.key_utility.lock().is_some()
+    }
+
     pub(crate) fn follow_window_looks(&self, looks: HashMap<WindowId, ExtensionWindowState>) {
         let changed = {
             let mut bridge = self.bridge.lock();
