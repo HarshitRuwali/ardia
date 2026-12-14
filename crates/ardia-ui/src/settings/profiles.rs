@@ -48,7 +48,7 @@ pub const HEAD_GAP: f32 = 10.0;
 pub const HEAD_NAME_LINE: f32 = 18.0;
 pub const HEAD_LINE_GAP: f32 = 1.0;
 pub const STACK_DOT: f32 = 14.0;
-pub const THUMB_SPRING: Spring = Spring::new(0.2, 0.9);
+pub const THUMB_SPRING: Spring = Spring::SPLIT_SIZE;
 pub const BADGE_ANCHOR: &str = "profile-head-badge";
 pub const CHANGE_ANCHOR: &str = "profile-icon-change";
 const TRAY_KEY: &str = "settings-profile-tray";
@@ -497,7 +497,7 @@ pub fn head(view: &SettingsWindowView) -> Option<AnyElement> {
                             .text_size(px(crate::primitives::tokens::type_size::small()))
                             .line_height(px(crate::primitives::tokens::line_height::small()))
                             .text_color(p.text_secondary)
-                            .child(crate::settings::panes::profile_stats(&view.state, &profile)),
+                            .child(crate::settings::panes::profile_stats(view, &profile)),
                     ),
             )
             .into_any_element(),
@@ -586,8 +586,7 @@ impl TrayMotion {
     }
 
     fn settling(&self, now: Instant) -> bool {
-        self.thumb.running(now, THUMB_SPRING)
-            || self.offsets.values().any(|tween| tween.running(now))
+        self.thumb.running(now) || self.offsets.values().any(|tween| tween.running(now))
     }
 
     fn sync(
@@ -609,12 +608,12 @@ impl TrayMotion {
         };
         match &self.shown {
             Some(shown) if shown == selected => {
-                if !self.thumb.running(now, THUMB_SPRING) && self.thumb.to != to {
+                if !self.thumb.running(now) && self.thumb.to != to {
                     self.thumb.jump(to);
                 }
             }
             Some(_) if !reduce => {
-                let from = self.thumb.value(now, THUMB_SPRING);
+                let from = self.thumb.value(now);
                 self.thumb.jump(from);
                 self.thumb.retarget(to, now, THUMB_SPRING);
             }
@@ -981,7 +980,7 @@ impl RenderOnce for ProfileTray {
                     .as_ref()
                     .and_then(|id| motion.slot(id).map(|_| id))
                     .map(|id| {
-                        let (x, w) = motion.thumb.value(now, THUMB_SPRING);
+                        let (x, w) = motion.thumb.value(now);
                         (x + motion.offset(id, now), w)
                     });
                 let offsets: HashMap<ProfileId, f32> = ids
@@ -1214,8 +1213,9 @@ impl RenderOnce for ProfileTray {
                             let raw = event.delta.pixel_delta(window.line_height());
                             let mut locked = raw;
                             if event.delta.precise() {
+                                let now = cx.background_executor().now();
                                 gesture.update(cx, |motion, _| {
-                                    motion.gesture.filter(&mut locked, event.touch_phase)
+                                    motion.gesture.filter(&mut locked, event.touch_phase, now)
                                 });
                             }
                             if scroll.max_offset().x > Pixels::ZERO && claims_sideways(raw, locked)
@@ -1420,6 +1420,7 @@ mod tests {
 
     fn claims(gesture: &[(f32, f32)]) -> Vec<bool> {
         let mut lock = OngoingScroll::default();
+        let at = motion_clock::now();
         gesture
             .iter()
             .enumerate()
@@ -1431,7 +1432,7 @@ mod tests {
                 } else {
                     gpui::TouchPhase::Moved
                 };
-                lock.filter(&mut locked, phase);
+                lock.filter(&mut locked, phase, at);
                 claims_sideways(raw, locked)
             })
             .collect()

@@ -271,8 +271,10 @@ test("the first Work deck render mounts Work's card before effects run", () => {
     "../../lib/deckGeometry": deckGeometry,
     "../../lib/spacePaging": spacePaging,
     "../../lib/bottomBarSpan": { deckStripOf: () => null, deckHeaderSides: noop },
+    "../../lib/color": { withAlpha: (color: string) => color },
     "../../lib/sharedWords": { actionWords: {} },
     "../../state/app/displayCorner": { screenCornerRadius: (radius: number) => radius },
+    "../../state/app/haptics": { haptics: { barPress: noop } },
     "../../state/app/interactionPerf": { countRender: noop, interactionPerfEnabled: no },
     "../../state/app/rootSize": { measuredOr: () => window },
     "../../state/browse/deckCommands": { useDeckCommand: noop },
@@ -288,8 +290,9 @@ test("the first Work deck render mounts Work's card before effects run", () => {
     "../../state/tabs/hooks": { useShownSpace: () => space, useIncognito: no, usePrivateCount: () => 0, useCanReopen: no, useHasArchivedTabs: no },
     "../../state/tabs/tabModels": { plusMenuCloses: noop },
     "../browsing/PersistentMaterialBar": { useMaterialBarHosted: no },
-    "../ui": { chromeLayout: {}, deckChromeLayout: {}, tabsLayout: {}, tabsMotion: {}, useDesign: () => "material", useTheme: () => ({ dark: false }), useFocusReturn: noop, useReduceMotion: no },
+    "../ui": { capsule: (size: number) => size / 2, deckChromeLayout: {}, tabsLayout: {}, tabsMotion: {}, useDesign: () => "material", useTheme: () => ({ dark: false }), useFocusReturn: noop, useReduceMotion: no, useDrawsGlass: no },
     "../ui/contrast": { useScreenReader: no },
+    "../ui/materialRoles": { MATERIAL_STATE: {} },
     "../ui/materialTokens": { materialSize: { fab: 56 } },
     "../ui/MenuTrigger": { nativeMenus: no },
     "../ui/useBottomBarLayout": { useBottomBarLayout: () => ({ span: {} }) },
@@ -298,7 +301,7 @@ test("the first Work deck render mounts Work's card before effects run", () => {
     "./DeckHeader": { deckHeaderBottom: () => 0 },
     "./deckPulled": { useBarGlyphFade: noop, useDeckPulled: () => ({ revealProgress: animatedValue(1) }) },
     "./MaterialDeckCard": { MaterialDeckCard: Card },
-    "./MaterialDeckLayout": { MATERIAL_DECK: { keyboardGap: 8 }, materialBottomRowCenter: () => 60, materialDeckGeometry: () => deckGeometry.deckGeometry(window.width, window.height, insets.top, insets.bottom, 0, "android", "material") },
+    "./MaterialDeckLayout": { MATERIAL_DECK: { keyboardGap: 8 }, materialBottomRowCenter: () => 60, useDeckScheme: () => ({}), materialDeckGeometry: () => deckGeometry.deckGeometry(window.width, window.height, insets.top, insets.bottom, 0, "android", "material") },
     "./SpacePager": { useSpacePager: () => ({ canSwipe: true }), spaceNeighbours: () => ({}) },
     "./tabGridLayout": { tabGridMotion: {} },
   };
@@ -461,9 +464,8 @@ test("DeckBottomBar registers screen hit bounds accurately in native BarGlassGro
       "../../state/toasts/store": { noteDeckBarTop: () => undefined, watchDeckBar: () => undefined },
       "../ui": {
         capsule: (n: number) => n / 2,
-        chromeLayout: { barSideInset: 38 },
         controlSize: { bar: 48 },
-        deckChromeLayout: { incognitoEyes: 18, barGap: 12, menuGap: 8, searchTrail: 12, searchLead: 12, searchSpacing: 8, searchGlyph: 14 },
+        deckChromeLayout: { edge: 16, barSide: 38, incognitoEyes: 18, barGap: 8, menuGap: 8, searchTrail: 12, searchLead: 13, searchSpacing: 6, searchGlyph: 16, searchText: 15, searchMaxTextScale: 1.35 },
         deckChromeMotion: { keyboard: 150 },
         FieldAccessory: Stub("FieldAccessory"),
         font: { callout: {} },
@@ -733,7 +735,7 @@ test("the deck Space pan holds a commit through a delayed JS handoff and settles
     "../../state/tabs/tabsState": {},
     "../../lib/deckGeometry": {},
     "../../lib/spacePaging": spacePaging,
-    "../ui": {},
+    "../ui": { spaceMotion: { settle: {}, dotsIn: {}, dotsOut: {} } },
   };
   const mod = { exports: {} as Record<string, unknown> };
   const require = createRequire(file);

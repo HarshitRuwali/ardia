@@ -237,6 +237,7 @@ pub(crate) fn refresh_after(
 }
 
 fn interrupt_state(window_key: &str) -> (bool, Option<LeaveHook>) {
+    crate::media::volume::release_under(&mini_owner(window_key));
     let had = with_state(window_key, |s| {
         let had = s.pending.is_some() || s.shown.is_some() || s.leaving.is_some();
         s.pending = None;
@@ -304,6 +305,7 @@ pub fn interrupt(window_key: &str, window: &mut Window, cx: &mut App) {
 }
 
 pub fn dismiss(window_key: &str, window: &mut Window, cx: &mut App) {
+    crate::media::volume::release_under(&mini_owner(window_key));
     let key = window_key.to_owned();
     let now = crate::sidebar::motion_clock::now_in(cx);
     let still = crate::sidebar::motion_clock::still();
@@ -420,6 +422,9 @@ fn row_hovered(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if mini_held(window_key) {
+        return;
+    }
     if hovered {
         if blocked(window_key) {
             return;
@@ -575,7 +580,7 @@ fn row_hovered(
                     !pointer_in_card(s, window.mouse_position())
                         && !s.aiming
                         && s.shown.as_ref().is_some_and(|x| x.generation == generation)
-                });
+                }) && !mini_held(&key);
                 if stale {
                     dismiss(&key, window, cx);
                 }
@@ -690,7 +695,7 @@ fn hold_for_aim(
                     }
                     (current, pointer_in_card(s, window.mouse_position()))
                 });
-                if !current || on_card {
+                if !current || on_card || mini_held(&key) {
                     return;
                 }
                 ardia_telemetry::counts::count("hover_card_aim_holds_ended");
@@ -705,6 +710,15 @@ fn hold_for_aim(
         .detach();
 }
 
+fn mini_owner(window_key: &str) -> String {
+    format!("mini:{window_key}")
+}
+
+fn mini_held(window_key: &str) -> bool {
+    with_state(window_key, |s| s.shown.is_some())
+        && crate::media::volume::held_under(&mini_owner(window_key))
+}
+
 fn card_hover(key: String, generation: u64) -> impl Fn(&bool, &mut Window, &mut App) {
     move |hovered, window, cx| {
         let left = with_state(&key, |s| {
@@ -716,11 +730,68 @@ fn card_hover(key: String, generation: u64) -> impl Fn(&bool, &mut Window, &mut 
             }
             let was_hovered = std::mem::replace(&mut s.card_hovered, *hovered);
             was_hovered && !*hovered
-        });
+        }) && !mini_held(&key);
         if left {
             dismiss(&key, window, cx);
         }
     }
+}
+
+fn card_container(
+    id: (&'static str, usize),
+    selector: &'static str,
+    key: &str,
+    generation: u64,
+    independent: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let down_key = key.to_owned();
+    div()
+        .id(id)
+        .debug_selector(move || selector.into())
+        .occlude()
+        .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
+        .on_hover(card_hover(key.to_owned(), generation))
+        .when(independent, |this| {
+            this.hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out(move |_, window, cx| {
+            let active = with_state(&down_key, |s| {
+                s.shown
+                    .as_ref()
+                    .is_some_and(|shown| shown.generation == generation)
+            }) && !mini_held(&down_key);
+            if active {
+                dismiss(&down_key, window, cx);
+            }
+        })
+        .child(card_probe(key))
+}
+
+fn active_card(window: &str, key: &TabId) -> Option<Shown> {
+    with_state(window, |s| {
+        s.shown
+            .clone()
+            .filter(|x| &x.tab == key)
+            .or_else(|| s.leaving.clone().filter(|x| &x.tab == key))
+    })
+}
+
+fn present_card(key: &str, x: f32, y: f32, panel: gpui::Stateful<gpui::Div>) -> AnyElement {
+    let animated = FadingCard {
+        window_key: key.to_owned(),
+        panel,
+    }
+    .into_any_element();
+    deferred(
+        anchored()
+            .position_mode(AnchoredPositionMode::Window)
+            .position(point(gpui::px(x), gpui::px(y)))
+            .snap_to_window_with_margin(px(WINDOW_MARGIN))
+            .child(animated),
+    )
+    .with_priority(2)
+    .into_any_element()
 }
 
 pub fn card_probe(window_key: &str) -> AnyElement {
@@ -913,17 +984,7 @@ impl RenderOnce for FadingCard {
 fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
     let surface = c.surface();
     let key = c.window.id.as_str();
-    let (shown, leaving) = with_state(key, |s| {
-        (
-            s.shown.clone().filter(|x| x.tab == tab.id),
-            s.leaving.clone().filter(|x| x.tab == tab.id),
-        )
-    });
-    let state = match (shown, leaving) {
-        (Some(shown), _) => shown,
-        (None, Some(leaving)) => leaving,
-        (None, None) => return None,
-    };
+    let state = active_card(key, &tab.id)?;
     let frame = frame_of(c);
     let scale = crate::scale::current();
     let player = c.host.shows_mini_player(&tab.id);
@@ -933,46 +994,31 @@ fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
         WIDTH
     };
     let (x, y) = card_origin_sized(state.anchor, frame, scale, width);
-    let own_surface = player
+    let mini = player
         .then(|| crate::media::mini_player::hover_player(&surface, tab))
-        .flatten()
-        .or_else(|| crate::live::views::calendar_card(&surface, tab));
-    let hover_key = key.to_owned();
-    let generation = state.generation;
-    let panel = div()
-        .id(("hover-card", state.generation as usize))
-        .debug_selector(|| "tab-hover-card".into())
-        .occlude()
-        .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
-        .on_hover(card_hover(hover_key, generation))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(card_probe(key));
+        .flatten();
+    if mini.is_none() {
+        crate::media::volume::release_under(&mini_owner(key));
+    }
+    let own_surface = mini.or_else(|| crate::live::views::calendar_card(&surface, tab));
+    let panel = card_container(
+        ("hover-card", state.generation as usize),
+        "tab-hover-card",
+        key,
+        state.generation,
+        false,
+    );
     let panel = match own_surface {
         Some(body) => panel.child(body),
         None => {
             let measured = with_state(key, |s| s.card);
             let origin = [x / scale, y / scale];
-            let panel_frame =
-                crate::sidebar::peek_backdrop::measured_panel(measured, origin, width);
-            sidebar_surface(panel, c, panel_frame, tab_card(c, tab))
+            let frame = super::peek_backdrop::measured_panel(measured, origin, width);
+            let body = crate::chrome_surfaces::hover(c, &tab.id, tab_card(c, tab));
+            sidebar_surface(panel, c, frame, body)
         }
     };
-    let animated = FadingCard {
-        window_key: key.to_owned(),
-        panel,
-    }
-    .into_any_element();
-    Some(
-        deferred(
-            anchored()
-                .position_mode(AnchoredPositionMode::Window)
-                .position(point(gpui::px(x), gpui::px(y)))
-                .snap_to_window_with_margin(px(WINDOW_MARGIN))
-                .child(animated),
-        )
-        .with_priority(2)
-        .into_any_element(),
-    )
+    Some(present_card(key, x, y, panel))
 }
 
 pub fn attach_card(
@@ -1047,46 +1093,17 @@ fn card_shell(
     body: impl FnOnce() -> AnyElement,
 ) -> Option<AnyElement> {
     let window_key = c.window.id.as_str();
-    let (shown, leaving) = with_state(window_key, |s| {
-        (
-            s.shown.clone().filter(|x| &x.tab == key),
-            s.leaving.clone().filter(|x| &x.tab == key),
-        )
-    });
-    let state = match (shown, leaving) {
-        (Some(shown), _) => shown,
-        (None, Some(leaving)) => leaving,
-        (None, None) => return None,
-    };
+    let state = active_card(window_key, key)?;
     let (x, y) = card_origin_sized(state.anchor, frame_of(c), crate::scale::current(), width);
-    let hover_key = window_key.to_owned();
-    let generation = state.generation;
-    let panel = div()
-        .id(("live-hover-card", state.generation as usize))
-        .debug_selector(|| "live-hover-card".into())
-        .occlude()
-        .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
-        .on_hover(card_hover(hover_key, generation))
-        .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(card_probe(window_key))
-        .child(body());
-    let animated = FadingCard {
-        window_key: window_key.to_owned(),
-        panel,
-    }
-    .into_any_element();
-    Some(
-        deferred(
-            anchored()
-                .position_mode(AnchoredPositionMode::Window)
-                .position(point(gpui::px(x), gpui::px(y)))
-                .snap_to_window_with_margin(px(WINDOW_MARGIN))
-                .child(animated),
-        )
-        .with_priority(2)
-        .into_any_element(),
+    let panel = card_container(
+        ("live-hover-card", state.generation as usize),
+        "live-hover-card",
+        window_key,
+        state.generation,
+        true,
     )
+    .child(body());
+    Some(present_card(window_key, x, y, panel))
 }
 
 pub fn card_address(url: &str, full_url: bool) -> String {
@@ -1241,7 +1258,7 @@ fn pip_tile(c: &Chrome, tab: &ardia_state::TabId, pip: bool) -> AnyElement {
     )
     .on_click(move |_, window, cx| {
         crate::press_telemetry::note_hover_card_press(false);
-        host.toggle_media_pip(id.clone());
+        host.send(crate::HostCommand::ToggleMediaPip(id.clone()));
         dismiss(&window_key, window, cx);
     })
     .into_any_element()

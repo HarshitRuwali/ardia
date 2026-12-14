@@ -79,7 +79,7 @@ impl PageSlots {
         let tab = tab.clone();
         canvas(
             move |bounds, window, _| {
-                let bounds = bounds.intersect(&window.content_mask().bounds);
+                let bounds = window.visible_native_view_bounds(bounds);
                 if let Some(frame) = device_frame(bounds, window.scale_factor()) {
                     measured.borrow_mut().frames.push((tab, frame));
                 }
@@ -1111,6 +1111,10 @@ mod tests {
                 layout: TabLayout::Top,
             },
         );
+        browser
+            .handle
+            .update(cx, |view, _, _| view.dock.snap(view.dock.target()))
+            .expect("the window is open");
         let top = frames(cx);
         assert_ne!(top, resized);
         let second = browser.new_tab(cx, "https://second.example/");
@@ -2170,6 +2174,7 @@ mod tests {
             let slots = PageSlots::collect(&self.host, &WindowId::new("probe"), window, cx)
                 .expect("the mock host tracks page slots");
             let chrome = crate::window::chrome::Chrome {
+                drag_source: Default::default(),
                 state: &self.state,
                 window: &self.browser,
                 look: &self.look,
@@ -2183,13 +2188,7 @@ mod tests {
                 sections: &self.sections,
                 toast_focus: None,
             };
-            let source = crate::window::panes::ChromeSource {
-                state: &self.state,
-                window: &self.browser,
-                sections: &self.sections,
-                chrome: &chrome,
-            };
-            let pane = self.pane.place(&source, &CardSpec, cx);
+            let pane = self.pane.place(&chrome, &CardSpec, cx);
             div()
                 .size_full()
                 .relative()

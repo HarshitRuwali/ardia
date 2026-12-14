@@ -16,6 +16,7 @@ use crate::popovers::menu_items::tab_or_selection_full;
 use crate::popovers::tab_menu_extras::{
     TabExtras, answers_every_button, clicked_with, extension_entries, extension_modifiers,
 };
+use crate::primitives::controls::CheckMark;
 
 const DOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -146,7 +147,7 @@ fn extension_items_keep_their_submenus_icons_marks_and_state(cx: &mut TestAppCon
     let Some(MenuEntry::Submenu(parent)) = find(&entries, &["Move tab to group"]) else {
         panic!("a submenu: {entries:?}");
     };
-    assert_eq!(parent.image.as_deref(), Some(DOT));
+    assert_eq!(parent.icon_uri.as_deref(), Some(DOT));
     assert!(parent.verbatim && parent.enabled);
     assert_eq!(
         titles(&parent.children),
@@ -158,11 +159,11 @@ fn extension_items_keep_their_submenus_icons_marks_and_state(cx: &mut TestAppCon
         other => panic!("{path:?}: {other:?}"),
     };
     let work = row(&["Move tab to group", "Work"]);
-    assert!(work.checked && work.radio && work.enabled);
-    assert_eq!(work.image.as_deref(), Some(DOT));
-    assert!(crate::primitives::favicon::cached_data_uri(DOT).is_some());
+    assert!(work.checked && work.check_mark == CheckMark::Dot && work.enabled);
+    assert_eq!(work.icon_uri.as_deref(), Some(DOT));
+    assert!(crate::primitives::favicon::decode_data_uri(DOT).is_some());
     let pinned = row(&["Move tab to group", "Keep Pinned"]);
-    assert!(pinned.checked && !pinned.radio);
+    assert!(pinned.checked && pinned.check_mark == CheckMark::Check);
     let archived = row(&["Move tab to group", "Archived"]);
     assert!(!archived.enabled);
     let plain = row(&["Move tab to group", "Plain"]);

@@ -3,6 +3,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::*;
+use crate::wire_engine::{acknowledged, field_desktop as field, kept_by, typed_desktop as typed};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Id {
@@ -20,34 +21,12 @@ const COMMAND_IDS: &[(&str, Id)] = &[
     ("profile", Id::Profile),
 ];
 
-pub(super) fn typed<R: DeserializeOwned>(op: &str, value: Value) -> EngineResult<R> {
-    serde_json::from_value(value).map_err(|e| EngineError::BadReply(format!("{op}: {e}")))
-}
-
-fn field<R: DeserializeOwned>(op: &str, value: &Value, name: &str) -> EngineResult<R> {
-    typed(op, value.get(name).cloned().unwrap_or(Value::Null))
-}
-
 fn payload_of(command: &impl Serialize) -> EngineResult<Value> {
     serde_json::to_value(command).map_err(|e| EngineError::bad_argument(e.to_string()))
 }
 
 fn op(name: &str) -> Value {
     json!({ "op": name })
-}
-
-fn kept_by(op: &str, answer: &Value) -> EngineResult<Vec<i32>> {
-    let kept = answer
-        .get("keptBy")
-        .and_then(Value::as_array)
-        .ok_or_else(|| EngineError::BadReply(format!("{op} sent no keptBy")))?;
-    kept.iter()
-        .map(|code| {
-            code.as_i64()
-                .and_then(|code| i32::try_from(code).ok())
-                .ok_or_else(|| EngineError::BadReply(format!("{op} kept by {code}")))
-        })
-        .collect()
 }
 
 fn is_private_of(name: &str, original: &str) -> bool {
@@ -116,7 +95,56 @@ impl DesktopState {
 
 type Target = EngineResult<(Value, u64)>;
 
+impl<T: DesktopTransport> crate::wire_engine::WireTransport for DesktopEngine<T> {
+    const DESKTOP_WIRE: bool = true;
+
+    fn wire_sync(
+        &self,
+        target: crate::wire_engine::WireTarget,
+        request: Value,
+    ) -> EngineResult<Value> {
+        let (verb, target) = self.wire_target(target, request);
+        self.now(verb, target)
+    }
+
+    fn wire_window_profile_sync(
+        &self,
+        window: EngineWindowId,
+        _profile: EngineProfileId,
+        request: Value,
+    ) -> EngineResult<Value> {
+        self.now("window.op", self.window_target(window, request))
+    }
+
+    fn wire_async<R: Send + 'static>(
+        &self,
+        target: crate::wire_engine::WireTarget,
+        request: Value,
+        decode: impl FnOnce(Value) -> EngineResult<R> + Send + 'static,
+    ) -> Reply<R> {
+        let (verb, target) = self.wire_target(target, request);
+        self.later(verb, target, decode)
+    }
+
+    fn wire_validate_container(&self, container: &str) -> EngineResult<()> {
+        self.require_tab_containers(Some(container))
+    }
+}
+
 impl<T: DesktopTransport> DesktopEngine<T> {
+    fn wire_target(
+        &self,
+        target: crate::wire_engine::WireTarget,
+        request: Value,
+    ) -> (&'static str, Target) {
+        use crate::wire_engine::WireTarget;
+        match target {
+            WireTarget::Engine => ("engine.op", self.engine_target(request)),
+            WireTarget::Profile(profile) => ("profile.op", self.profile_target(profile, request)),
+            WireTarget::Tab(tab) => ("tab.op", self.tab_target(tab, request)),
+        }
+    }
+
     fn require_ops(&self) -> EngineResult<()> {
         self.require_host("run that engine operation")?;
         if self.transport.speaks_v2() {
@@ -221,13 +249,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.now("engine.op", self.engine_target(payload_of(&query)?))
     }
 
-    pub(super) fn set_page_script_op(&self, script: Option<&str>) -> EngineResult<()> {
-        let mut payload = op("setPageScript");
-        payload["script"] = json!(script);
-        self.now("engine.op", self.engine_target(payload))
-            .map(|_| ())
-    }
-
     pub(super) fn global_op(&self, command: GlobalCommand) -> EngineResult<()> {
         let settles = command.settles();
         self.now("engine.op", self.engine_target(payload_of(&command)?))?;
@@ -235,22 +256,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             self.shared.bus.settle_prompt(&prompt);
         }
         Ok(())
-    }
-
-    pub(super) fn begin_tracing_op(&self) -> Reply<bool> {
-        self.later(
-            "engine.op",
-            self.engine_target(op("beginTracing")),
-            |answer| field("beginTracing", &answer, "started"),
-        )
-    }
-
-    pub(super) fn end_tracing_op(&self, keep: bool) -> Reply<Option<String>> {
-        let mut payload = op("endTracing");
-        payload["keep"] = json!(keep);
-        self.later("engine.op", self.engine_target(payload), |answer| {
-            field("endTracing", &answer, "path")
-        })
     }
 
     pub(super) fn hold_tabs_for_cli_op(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept> {
@@ -296,14 +301,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 let id = shared.state.lock().profile_named(&name);
                 Ok(id)
             },
-        )
-    }
-
-    pub(super) fn delete_profile_op(&self, profile: EngineProfileId) -> Reply<bool> {
-        self.later(
-            "profile.op",
-            self.profile_target(profile, op("delete")),
-            |answer| field("delete", &answer, "deleted"),
         )
     }
 
@@ -375,16 +372,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         )
     }
 
-    pub(super) fn unload_idle_profile_op(&self, profile: EngineProfileId) -> EngineResult<String> {
-        typed(
-            "unloadIdleProfile",
-            self.now(
-                "profile.op",
-                self.profile_target(profile, op("unloadIdleProfile")),
-            )?,
-        )
-    }
-
     pub(super) fn fetch_icon_op(
         &self,
         profile: EngineProfileId,
@@ -413,65 +400,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 }
                 Ok(Some(bytes))
             },
-        )
-    }
-
-    pub(super) fn clear_browsing_data_op(
-        &self,
-        profile: EngineProfileId,
-        kinds: &[BrowsingDataKind],
-        since_ms: Option<f64>,
-    ) -> Reply<()> {
-        if since_ms.is_some_and(|since| !since.is_finite()) {
-            return Reply::err(EngineError::bad_argument(
-                "the start time must be a finite number",
-            ));
-        }
-        let mut payload = op("clearBrowsingData");
-        payload["types"] = json!(kinds);
-        payload["sinceMs"] = json!(since_ms);
-        self.later("profile.op", self.profile_target(profile, payload), |_| {
-            Ok(())
-        })
-    }
-
-    pub(super) fn clear_container_op(
-        &self,
-        profile: EngineProfileId,
-        container: &str,
-        kinds: &[BrowsingDataKind],
-        since_ms: Option<f64>,
-        origin: Option<&str>,
-    ) -> Reply<()> {
-        if since_ms.is_some_and(|since| !since.is_finite()) {
-            return Reply::err(EngineError::bad_argument(
-                "the start time must be a finite number",
-            ));
-        }
-        let payload = json!({
-            "op": "container_clear",
-            "container": container,
-            "types": kinds,
-            "since": since_ms,
-            "origin": origin,
-        });
-        self.later(
-            "profile.op",
-            self.profile_target(profile, payload),
-            |answer| super::acknowledged("container_clear", &answer),
-        )
-    }
-
-    pub(super) fn delete_container_op(
-        &self,
-        profile: EngineProfileId,
-        container: &str,
-    ) -> Reply<()> {
-        let payload = json!({ "op": "container_delete", "container": container });
-        self.later(
-            "profile.op",
-            self.profile_target(profile, payload),
-            |answer| super::acknowledged("container_delete", &answer),
         )
     }
 
@@ -577,34 +505,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.open_by_op(window, profile, foreground, payload)
     }
 
-    pub(super) fn chrome_window_id_op(
-        &self,
-        window: EngineWindowId,
-        profile: EngineProfileId,
-    ) -> EngineResult<i32> {
-        let payload = json!({ "op": "chromeWindowId", "profile": profile });
-        field(
-            "chromeWindowId",
-            &self.now("window.op", self.window_target(window, payload))?,
-            "id",
-        )
-    }
-
-    pub(super) fn execute_chrome_command_op(
-        &self,
-        window: EngineWindowId,
-        command: i32,
-        profile: EngineProfileId,
-    ) -> EngineResult<bool> {
-        let payload =
-            json!({ "op": "executeChromeCommand", "command": command, "profile": profile });
-        let answer = self.now("window.op", self.window_target(window, payload))?;
-        answer
-            .as_bool()
-            .or_else(|| answer.get("ok").and_then(Value::as_bool))
-            .ok_or_else(|| EngineError::BadReply(format!("executeChromeCommand answered {answer}")))
-    }
-
     pub(super) fn native_view_op(
         &self,
         tab: EngineTabId,
@@ -692,36 +592,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
     }
 
-    pub(super) fn cover_page_op(&self, tab: EngineTabId, keep_shape: bool) -> Reply<Option<u64>> {
-        let mut payload = op("coverPage");
-        payload["keepShape"] = json!(keep_shape);
-        self.later("tab.op", self.tab_target(tab, payload), |answer| {
-            let covered: bool = field("coverPage", &answer, "covered")?;
-            let cover = answer
-                .get("cover")
-                .and_then(Value::as_str)
-                .and_then(|text| text.parse::<u64>().ok())
-                .ok_or_else(|| EngineError::BadReply(format!("coverPage sent cover {answer}")))?;
-            Ok((covered && cover > 0).then_some(cover))
-        })
-    }
-
-    pub(super) fn uncover_page_op(
-        &self,
-        tab: EngineTabId,
-        cover: u64,
-        fade: bool,
-    ) -> EngineResult<()> {
-        if cover == 0 {
-            return Err(EngineError::bad_argument(
-                "uncover needs the cover it lifts",
-            ));
-        }
-        let payload = json!({ "op": "uncoverPage", "cover": cover.to_string(), "fade": fade });
-        self.now("tab.op", self.tab_target(tab, payload))
-            .map(|_| ())
-    }
-
     pub(super) fn ask_before_leaving_op(&self, tab: EngineTabId) -> Reply<bool> {
         if let Err(error) = self.shared.state.lock().tab(tab) {
             return Reply::err(error);
@@ -741,20 +611,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         )
     }
 
-    pub(super) fn enter_pip_op(&self, tab: EngineTabId, click_time: f64) -> Reply<PipEntry> {
-        if !click_time.is_finite() {
-            return Reply::err(EngineError::bad_argument(
-                "the click time must be a finite number",
-            ));
-        }
-        let mut payload = op("enterPip");
-        payload["clickTime"] = json!(click_time);
-        self.later("tab.op", self.tab_target(tab, payload), |answer| {
-            typed("enterPip", answer)
-        })
-    }
-
     pub(super) fn extension_tab_menu_op(&self, tab: EngineTabId) -> Reply<Vec<ExtensionMenuItem>> {
+        if !self
+            .host_capabilities()
+            .iter()
+            .any(|listed| listed == TAB_MENU_EXTENSIONS_CAPABILITY)
+        {
+            return Reply::err(EngineError::Unsupported(TAB_MENU_EXTENSIONS_UNSUPPORTED));
+        }
         self.later(
             "tab.op",
             self.tab_target(tab, op("extensionMenu")),
@@ -783,47 +647,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.later("tab.op", self.tab_target(tab, payload), |answer| {
             acknowledged("extensionMenuClick", &answer)
         })
-    }
-
-    pub(super) fn devtools_call_op(
-        &self,
-        tab: EngineTabId,
-        method: &str,
-        params: Option<Value>,
-        timeout: Duration,
-    ) -> Reply<Value> {
-        if method.is_empty() || timeout.is_zero() {
-            return Reply::err(EngineError::bad_argument(
-                "a DevTools call needs a method and a timeout",
-            ));
-        }
-        let payload = json!({ "op": "devToolsCall", "method": method, "params": params, "timeoutSeconds": timeout.as_secs_f64() });
-        self.later("tab.op", self.tab_target(tab, payload), |answer| {
-            answer
-                .get("result")
-                .cloned()
-                .ok_or_else(|| EngineError::BadReply(format!("devToolsCall answered {answer}")))
-        })
-    }
-
-    pub(super) fn devtools_layout_op(
-        &self,
-        tab: EngineTabId,
-        size: Size,
-    ) -> EngineResult<DevToolsLayout> {
-        if !(size.width.is_finite()
-            && size.height.is_finite()
-            && size.width >= 0.0
-            && size.height >= 0.0)
-        {
-            return Err(EngineError::bad_argument(
-                "the size must be finite and not negative",
-            ));
-        }
-        self.tab_query(
-            tab,
-            json!({ "op": "devToolsLayout", "width": size.width, "height": size.height }),
-        )
     }
 
     pub(super) fn resolve_password_op(
@@ -1177,7 +1000,7 @@ mod tests {
         answer(
             &s.host,
             "profile.op loadComponentExtension",
-            json!({ "id": "fajbdaomknpkicfjcpipdmcpoamdmilh" }),
+            json!({ "id": "blockjmkbacgjkknlgpkjjiijinjdanf" }),
         );
         let path = r"C:\Program Files\Ardia\Resources\Extensions\ublock";
         assert_eq!(
@@ -1186,7 +1009,7 @@ mod tests {
                 .block()
                 .unwrap()
                 .as_deref(),
-            Some("fajbdaomknpkicfjcpipdmcpoamdmilh")
+            Some("blockjmkbacgjkknlgpkjjiijinjdanf")
         );
         assert_eq!(
             last(&s.host),
@@ -1250,7 +1073,7 @@ mod tests {
         answer(
             &s.host,
             "profile.op loadComponentExtension",
-            json!({ "id": "fajbdaomknpkicfjcpipdmcpoamdmilh" }),
+            json!({ "id": "blockjmkbacgjkknlgpkjjiijinjdanf" }),
         );
         s.host
             .answers_later
@@ -1265,7 +1088,7 @@ mod tests {
         s.host.answer_held();
         assert_eq!(
             reply.block().unwrap().as_deref(),
-            Some("fajbdaomknpkicfjcpipdmcpoamdmilh"),
+            Some("blockjmkbacgjkknlgpkjjiijinjdanf"),
             "the answer that comes after the call returned still reaches the app"
         );
     }
@@ -1686,13 +1509,23 @@ mod tests {
     #[test]
     fn the_tab_menu_capability_is_read_from_host_info() {
         let s = setup(true);
-        assert!(!s.engine.has_host_capability(TAB_MENU_EXTENSIONS_CAPABILITY));
+        assert!(matches!(
+            s.engine.extension_tab_menu(s.tab).block(),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(
+            !s.host
+                .calls
+                .lock()
+                .iter()
+                .any(|(verb, _, _)| verb == "tab.op"),
+            "a host without the capability gets no extensionMenu request"
+        );
         answer(
             &s.host,
             "host.info ",
             json!({ "capabilities": ["ArdiaShell.other", TAB_MENU_EXTENSIONS_CAPABILITY, 7] }),
         );
-        assert!(s.engine.has_host_capability(TAB_MENU_EXTENSIONS_CAPABILITY));
         assert_eq!(
             s.engine.host_capabilities(),
             ["ArdiaShell.other", TAB_MENU_EXTENSIONS_CAPABILITY]
@@ -1702,6 +1535,11 @@ mod tests {
     #[test]
     fn extension_tab_menu_items_come_from_the_tabs_extension_menu_op() {
         let s = setup(true);
+        answer(
+            &s.host,
+            "host.info ",
+            json!({ "capabilities": [TAB_MENU_EXTENSIONS_CAPABILITY] }),
+        );
         let icon = "data:image/png;base64,iVBORw0KGgo=";
         answer(
             &s.host,
@@ -1794,14 +1632,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn deep_or_huge_extension_menus_are_cut_to_size() {
+    fn chain(levels: usize) -> ExtensionMenuItem {
         let mut item = ExtensionMenuItem {
             extension: "e".into(),
             id: "leaf".into(),
             ..ExtensionMenuItem::default()
         };
-        for depth in 0..20 {
+        for depth in 1..levels {
             item = ExtensionMenuItem {
                 extension: "e".into(),
                 id: format!("{depth}"),
@@ -1809,14 +1646,23 @@ mod tests {
                 ..ExtensionMenuItem::default()
             };
         }
-        let mut depth = 0;
-        let kept = ExtensionMenuItem::kept(vec![item]);
-        let mut level = &kept;
-        while let Some(first) = level.first() {
-            depth += 1;
-            level = &first.children;
-        }
-        assert_eq!(depth, EXTENSION_MENU_DEPTH);
+        item
+    }
+
+    fn depth_of(items: &[ExtensionMenuItem]) -> usize {
+        items
+            .first()
+            .map_or(0, |first| 1 + depth_of(&first.children))
+    }
+
+    #[test]
+    fn deep_or_huge_extension_menus_are_cut_to_size() {
+        let fits = ExtensionMenuItem::kept(vec![chain(EXTENSION_MENU_DEPTH)]);
+        assert_eq!(depth_of(&fits), EXTENSION_MENU_DEPTH);
+        assert!(
+            ExtensionMenuItem::kept(vec![chain(20)]).is_empty(),
+            "a submenu cut off below the depth limit is dropped, not shown as an action"
+        );
         let many = (0..EXTENSION_MENU_ITEMS + 5)
             .map(|n| ExtensionMenuItem {
                 id: n.to_string(),
@@ -1824,5 +1670,18 @@ mod tests {
             })
             .collect();
         assert_eq!(ExtensionMenuItem::kept(many).len(), EXTENSION_MENU_ITEMS);
+        let mut crowded: Vec<ExtensionMenuItem> = (0..EXTENSION_MENU_ITEMS - 1)
+            .map(|n| ExtensionMenuItem {
+                id: format!("plain-{n}"),
+                ..ExtensionMenuItem::default()
+            })
+            .collect();
+        crowded.push(chain(2));
+        let kept = ExtensionMenuItem::kept(crowded);
+        assert_eq!(kept.len(), EXTENSION_MENU_ITEMS - 1);
+        assert!(
+            kept.iter().all(|item| item.id != "1"),
+            "a parent whose children fall past the item budget is dropped"
+        );
     }
 }

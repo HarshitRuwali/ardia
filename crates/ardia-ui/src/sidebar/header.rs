@@ -1,14 +1,12 @@
-use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::scale::px;
+use ardia_state::shortcuts::Platform;
 use ardia_state::windows::{Popover, WindowKind};
 use ardia_theme::layout::{lights, sidebar};
 use gpui::{
-    AnyElement, App, ClickEvent, DispatchPhase, Element, FontWeight, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, SharedString, Styled, TextRun, Window, div, prelude::*,
+    AnyElement, App, Element, FontWeight, GlobalElementId, InspectorElementId, LayoutId,
+    MouseButton, ParentElement, Pixels, SharedString, Styled, TextRun, Window, div, prelude::*,
 };
 
 use crate::content::find_bar::with_shortcut;
@@ -21,8 +19,11 @@ use crate::primitives::icons::{Icon, icon};
 use crate::window::chrome::Chrome;
 use crate::window::page_overlays::HistoryDirection;
 
+mod press_to_drag;
+
 pub use crate::sidebar::header_room::indicator_room;
 use crate::sidebar::header_room::{centred_indicator_room, centred_leading};
+pub use press_to_drag::PressToDrag;
 
 pub const INDICATOR_X: f32 = 84.0;
 pub const INDICATOR_HEIGHT: f32 = 34.0;
@@ -132,7 +133,7 @@ fn caption_row(c: &Chrome) -> f32 {
     if c.layout.layout == ardia_state::model::EffectiveLayout::ArcSidebar {
         (c.layout.header - sidebar::HEADER).max(0.0)
     } else {
-        crate::window::layout::caption_row_height(true, c.window.is_full_screen())
+        crate::window::layout::caption_row_height(true, window_frame(c))
     }
 }
 
@@ -144,15 +145,40 @@ fn header_menu(c: &Chrome) -> bool {
     crate::window::caption_buttons::header_menu(
         c.layout,
         crate::window::caption_buttons::platform(),
-        c.window.is_full_screen(),
+        window_frame(c),
     )
 }
 
+fn window_frame(c: &Chrome) -> crate::window::caption_buttons::WindowFrame {
+    c.layout
+        .window_frame
+        .with_full_screen(c.window.is_full_screen())
+}
+
+pub(crate) fn mac_lights_end() -> f32 {
+    use crate::window::caption_buttons::{LIGHT, LIGHT_PITCH};
+    lights::X + (2.0 * LIGHT_PITCH + LIGHT / 2.0 + 6.0) / crate::scale::current()
+}
+
+fn mac_toggle_x() -> f32 {
+    TOOLS_TOGGLE_X.max(mac_lights_end() + TOOLS_PLATE / 2.0)
+}
+
+pub(crate) fn needs_lights_row(width: f32) -> bool {
+    width - TOOLS_EDGE < mac_toggle_x() + TOOLS_PLATE / 2.0 + 3.0 * TOOLS_PLATE
+}
+
 fn dia_leading_overhang(c: &Chrome) -> f32 {
+    if crate::window::caption_buttons::platform() == Platform::Mac {
+        if c.layout.trailing || c.window.is_full_screen() {
+            return 0.0;
+        }
+        return (mac_lights_end() - INDICATOR_X).max(0.0);
+    }
     crate::window::caption_buttons::leading_overhang(
         crate::window::caption_buttons::platform(),
         crate::window::caption_buttons::Spot::DiaSidebar,
-        c.window.is_full_screen(),
+        window_frame(c),
     )
 }
 
@@ -254,86 +280,6 @@ pub fn window_drag(this: gpui::Div) -> gpui::Div {
     this.on_mouse_down(MouseButton::Left, |event, window, _| {
         titlebar_press(event, window)
     })
-}
-
-pub const PRESS_DRAG_SLOP: f32 = 3.0;
-
-#[derive(Clone, Copy, Debug)]
-struct HeldPress {
-    at: [f32; 2],
-    dragged: bool,
-    released: bool,
-}
-
-#[derive(Clone, Default)]
-pub struct PressToDrag(Rc<Cell<Option<HeldPress>>>);
-
-impl PressToDrag {
-    pub fn press(&self, event: &MouseDownEvent) {
-        let (x, y) = crate::scale::logical_point(event.position);
-        self.0.set(Some(HeldPress {
-            at: [x, y],
-            dragged: false,
-            released: false,
-        }));
-    }
-
-    pub fn moved(&self, event: &MouseMoveEvent, window: &Window) {
-        let Some(held) = self.0.get() else {
-            return;
-        };
-        if held.released || event.pressed_button != Some(MouseButton::Left) {
-            self.0.set(None);
-            return;
-        }
-        let (x, y) = crate::scale::logical_point(event.position);
-        if held.dragged || (x - held.at[0]).hypot(y - held.at[1]) < PRESS_DRAG_SLOP {
-            return;
-        }
-        self.0.set(Some(HeldPress {
-            dragged: true,
-            ..held
-        }));
-        move_window_natively(window);
-    }
-
-    fn released(&self) {
-        if let Some(held) = self.0.get() {
-            self.0.set(Some(HeldPress {
-                released: true,
-                ..held
-            }));
-        }
-    }
-
-    pub fn is_click(&self, event: &ClickEvent) -> bool {
-        let held = self.0.take();
-        !(matches!(event, ClickEvent::Mouse(_)) && held.is_some_and(|held| held.dragged))
-    }
-
-    pub fn watch(&self) -> impl IntoElement + use<> {
-        let press = self.clone();
-        gpui::canvas(
-            |_, _, _| {},
-            move |_, (), window, _| {
-                window.on_mouse_event({
-                    let press = press.clone();
-                    move |event: &MouseMoveEvent, phase, window, _| {
-                        if phase == DispatchPhase::Bubble {
-                            press.moved(event, window);
-                        }
-                    }
-                });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
-                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        press.released();
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_0()
-    }
 }
 
 pub fn frame_window_drag(this: gpui::Div) -> gpui::Div {
@@ -677,6 +623,19 @@ fn nav_left_bound(toggle: bool, window_full_screen: bool) -> f32 {
     }
 }
 
+fn nav_buttons_for_count(count: usize) -> Vec<HeaderButton> {
+    match count {
+        0 => Vec::new(),
+        1 => vec![HeaderButton::Reload],
+        2 => vec![HeaderButton::Back, HeaderButton::Reload],
+        _ => vec![
+            HeaderButton::Back,
+            HeaderButton::Forward,
+            HeaderButton::Reload,
+        ],
+    }
+}
+
 pub fn nav_buttons_fitting(
     width: f32,
     toggle: bool,
@@ -684,17 +643,12 @@ pub fn nav_buttons_fitting(
 ) -> (Vec<HeaderButton>, f32) {
     let span = width - TOOLS_EDGE - TOOLS_BUTTON / 2.0 - nav_left_bound(toggle, window_full_screen);
     let count = (span / TOOLS_BUTTON).floor().clamp(0.0, 3.0) as usize;
-    let all = [
-        HeaderButton::Back,
-        HeaderButton::Forward,
-        HeaderButton::Reload,
-    ];
     let step = if count > 0 {
         TOOLS_PITCH.min(span / count as f32)
     } else {
         TOOLS_PITCH
     };
-    (all[..count].to_vec(), step)
+    (nav_buttons_for_count(count), step)
 }
 
 fn shows_arc_toggle(c: &Chrome) -> bool {
@@ -706,21 +660,19 @@ fn shows_arc_toggle(c: &Chrome) -> bool {
 fn arc_lights_hidden(c: &Chrome) -> bool {
     use crate::window::caption_buttons::{Spot, placement, platform};
     let platform = platform();
-    if platform == ardia_state::shortcuts::Platform::Linux {
-        let placed = placement(
-            platform,
-            Spot::of(c.layout),
-            false,
-            c.window.is_full_screen(),
-        );
+    if platform == Platform::Mac {
+        return c.window.is_full_screen() || caption_row(c) > 0.0;
+    }
+    if platform == Platform::Linux {
+        let placed = placement(platform, Spot::of(c.layout), false, window_frame(c));
         return placed.caption_row || placed.spot.is_empty();
     }
     c.window.is_full_screen() && !crate::sidebar::app_menu::shown_on(platform)
 }
 
-pub fn nav_plate(step: f32, back_from_toggle: Option<f32>) -> f32 {
+pub fn nav_plate(step: f32, first_from_toggle: Option<f32>) -> f32 {
     let plate = TOOLS_PLATE.min(step);
-    back_from_toggle.map_or(plate, |distance| plate.min(2.0 * distance - TOOLS_PLATE))
+    first_from_toggle.map_or(plate, |distance| plate.min(2.0 * distance - TOOLS_PLATE))
 }
 
 fn nav_last_center(width: f32) -> f32 {
@@ -746,36 +698,43 @@ fn arc_incognito_left(toggle: bool, at: f32) -> f32 {
 fn nav_buttons_fitting_from(width: f32, left_bound: f32) -> (Vec<HeaderButton>, f32) {
     let span = (width - TOOLS_EDGE - left_bound).max(0.0);
     let count = (span / TOOLS_PLATE).floor().clamp(0.0, 3.0) as usize;
-    let all = [
-        HeaderButton::Back,
-        HeaderButton::Forward,
-        HeaderButton::Reload,
-    ];
     let step = if count > 1 {
         TOOLS_PITCH.min((span - TOOLS_PLATE) / (count - 1) as f32)
     } else {
         TOOLS_PITCH
     };
-    (all[..count].to_vec(), step)
+    (nav_buttons_for_count(count), step)
 }
 
 fn arc_nav_layout(c: &Chrome, show_incognito: bool) -> ArcNav {
     let width = nav_width(c);
     let toggle = shows_arc_toggle(c);
-    let full_screen = arc_lights_hidden(c);
-    let at = toggle_x(full_screen);
+    let clear = arc_lights_hidden(c);
+    let native = !clear && crate::window::caption_buttons::platform() == Platform::Mac;
+    let at = if native {
+        mac_toggle_x()
+    } else {
+        toggle_x(clear)
+    };
     let (buttons, step) = if show_incognito {
         let left = arc_incognito_left(toggle, at);
         nav_buttons_fitting_from(width, left + INDICATOR_ICON_WIDTH + 6.0)
+    } else if native {
+        let left = if toggle {
+            at + TOOLS_PLATE / 2.0
+        } else {
+            mac_lights_end()
+        };
+        nav_buttons_fitting_from(width, left)
     } else {
-        nav_buttons_fitting(width, toggle, full_screen)
+        nav_buttons_fitting(width, toggle, clear)
     };
-    let back_from_toggle = (toggle && !show_incognito && !buttons.is_empty())
+    let first_from_toggle = (toggle && !show_incognito && !buttons.is_empty())
         .then(|| nav_last_center(width) - (buttons.len() - 1) as f32 * step - at);
     ArcNav {
         toggle,
         at,
-        plate: nav_plate(step, back_from_toggle),
+        plate: nav_plate(step, first_from_toggle),
         buttons,
         step,
     }
@@ -913,6 +872,9 @@ pub fn header(c: &Chrome) -> AnyElement {
                 )
             }
         });
+    if c.layout.header <= sidebar::INSET {
+        return base.into_any_element();
+    }
     if arc {
         let show_incognito = crate::content::toolbar::incognito_cue_placement(c)
             == crate::content::toolbar::IncognitoCuePlacement::SidebarHeader;
@@ -948,7 +910,7 @@ pub fn header(c: &Chrome) -> AnyElement {
             .into_any_element();
     }
     let profile_shown = !ardia_theme::theme_look::hides("profile");
-    let centred = c.window.is_full_screen();
+    let centred = c.window.is_full_screen() || c.layout.lights_in_toolbar();
     let sides = if centred { 2.0 } else { 1.0 };
     let menu_room = header_menu_room(c);
     let actions_here = !downloads_in_footer(c);
@@ -1089,12 +1051,45 @@ mod tests {
     #[test]
     fn header_tools_fit_three_buttons_in_a_wide_sidebar() {
         let (buttons, step) = nav_buttons_fitting(240.0, true, false);
-        assert_eq!(buttons.len(), 3);
+        assert_eq!(
+            buttons,
+            vec![
+                HeaderButton::Back,
+                HeaderButton::Forward,
+                HeaderButton::Reload
+            ]
+        );
         assert_eq!(step, 35.0);
+        let (default_width, _) = nav_buttons_fitting(190.0, true, false);
+        assert_eq!(
+            default_width,
+            vec![HeaderButton::Back, HeaderButton::Reload]
+        );
         let (narrow, _) = nav_buttons_fitting(160.0, true, false);
-        assert_eq!(narrow, vec![HeaderButton::Back]);
+        assert_eq!(narrow, vec![HeaderButton::Reload]);
         let (without_toggle, _) = nav_buttons_fitting(160.0, false, false);
-        assert_eq!(without_toggle.len(), 2);
+        assert_eq!(
+            without_toggle,
+            vec![HeaderButton::Back, HeaderButton::Reload]
+        );
+    }
+
+    #[test]
+    fn incognito_header_keeps_reload_before_back_and_forward() {
+        let left = arc_incognito_left(true, TOOLS_TOGGLE_X) + INDICATOR_ICON_WIDTH + 6.0;
+        let (one, _) = nav_buttons_fitting_from(left + TOOLS_EDGE + TOOLS_PLATE, left);
+        assert_eq!(one, vec![HeaderButton::Reload]);
+        let (two, _) = nav_buttons_fitting_from(left + TOOLS_EDGE + 2.0 * TOOLS_PLATE, left);
+        assert_eq!(two, vec![HeaderButton::Back, HeaderButton::Reload]);
+        let (three, _) = nav_buttons_fitting_from(left + TOOLS_EDGE + 3.0 * TOOLS_PLATE, left);
+        assert_eq!(
+            three,
+            vec![
+                HeaderButton::Back,
+                HeaderButton::Forward,
+                HeaderButton::Reload
+            ]
+        );
     }
 
     #[test]

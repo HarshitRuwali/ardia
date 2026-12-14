@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/extensions/context_menu_helpers.h b/chrome/browser/extensions/context_menu_helpers.h
-index 1d64e41..2d2949d 100644
+index 1d64e41..0ce5a4c 100644
 --- a/chrome/browser/extensions/context_menu_helpers.h
 +++ b/chrome/browser/extensions/context_menu_helpers.h
 @@ -202,6 +202,12 @@ bool CreateMenuItem(const PropertyWithEnumT& create_properties,
@@ -41,18 +41,6 @@ index 1d64e41..2d2949d 100644
    // Enabled.
    if (update_properties.enabled)
      item->set_enabled(*update_properties.enabled);
-@@ -328,6 +346,11 @@ bool UpdateMenuItem(const PropertyWithEnumT& update_properties,
-     MenuItem* parent = GetParent(*parent_id, menu_manager, error);
-     if (!parent || !menu_manager->ChangeParent(item->id(), &parent->id()))
-       return false;
-+    if (!is_webview && !update_properties.contexts &&
-+        parent->contexts().Contains(MenuItem::TAB) &&
-+        item->contexts() != parent->contexts()) {
-+      item->set_contexts(parent->contexts());
-+    }
-   }
- 
-   // URL Patterns.
 diff --git a/chrome/browser/extensions/context_menu_matcher.cc b/chrome/browser/extensions/context_menu_matcher.cc
 index 96ab3fa..6dcc4b4 100644
 --- a/chrome/browser/extensions/context_menu_matcher.cc
@@ -90,7 +78,7 @@ index d97f34a..1616895 100644
   private:
    friend class ExtensionContextMenuBrowserTest;
 diff --git a/chrome/browser/extensions/extension_context_menu_model.cc b/chrome/browser/extensions/extension_context_menu_model.cc
-index 2ea4a34..9c83668 100644
+index f8fe669..92b6269 100644
 --- a/chrome/browser/extensions/extension_context_menu_model.cc
 +++ b/chrome/browser/extensions/extension_context_menu_model.cc
 @@ -535,7 +535,8 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
@@ -104,10 +92,10 @@ index 2ea4a34..9c83668 100644
      return;
    }
 diff --git a/chrome/browser/extensions/menu_manager.cc b/chrome/browser/extensions/menu_manager.cc
-index e2ee956..36b9713 100644
+index 08d28ec..5dc19c9 100644
 --- a/chrome/browser/extensions/menu_manager.cc
 +++ b/chrome/browser/extensions/menu_manager.cc
-@@ -41,6 +41,9 @@
+@@ -44,6 +44,9 @@
  #include "extensions/common/mojom/event_dispatcher.mojom.h"
  #include "ipc/constants.mojom.h"
  #include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
@@ -117,7 +105,7 @@ index e2ee956..36b9713 100644
  #include "ui/gfx/favicon_size.h"
  #include "ui/gfx/text_elider.h"
  
-@@ -74,6 +77,7 @@ const char kTargetURLPatternsKey[] = "target_url_patterns";
+@@ -77,6 +80,7 @@ const char kTargetURLPatternsKey[] = "target_url_patterns";
  const char kTitleKey[] = "title";
  const char kMenuManagerTypeKey[] = "type";
  const char kVisibleKey[] = "visible";
@@ -125,7 +113,7 @@ index e2ee956..36b9713 100644
  
  // The time by which to delay writing updated menu items to storage.
  constexpr int kWriteDelayInSeconds = 1;
-@@ -277,9 +281,37 @@ base::DictValue MenuItem::ToValue() const {
+@@ -280,9 +284,37 @@ base::DictValue MenuItem::ToValue() const {
    }
    value.Set(kDocumentURLPatternsKey, document_url_patterns_.ToValue());
    value.Set(kTargetURLPatternsKey, target_url_patterns_.ToValue());
@@ -163,7 +151,7 @@ index e2ee956..36b9713 100644
  // static
  std::unique_ptr<MenuItem> MenuItem::Populate(const std::string& extension_id,
                                               const base::DictValue& value,
-@@ -347,6 +379,8 @@ std::unique_ptr<MenuItem> MenuItem::Populate(const std::string& extension_id,
+@@ -350,6 +382,8 @@ std::unique_ptr<MenuItem> MenuItem::Populate(const std::string& extension_id,
      return nullptr;
    }
  
@@ -172,7 +160,7 @@ index e2ee956..36b9713 100644
    // parent_id is filled in from the value, but it might not be valid. It's left
    // to be validated upon being added (via AddChildItem) to the menu manager.
    std::unique_ptr<Id> parent_id = std::make_unique<Id>(
-@@ -407,6 +441,36 @@ MenuManager* MenuManager::Get(content::BrowserContext* context) {
+@@ -410,6 +444,36 @@ MenuManager* MenuManager::Get(content::BrowserContext* context) {
    return MenuManagerFactory::GetForBrowserContext(context);
  }
  
@@ -209,7 +197,7 @@ index e2ee956..36b9713 100644
  std::set<MenuItem::ExtensionKey> MenuManager::ExtensionIds() {
    std::set<MenuItem::ExtensionKey> id_set;
    for (auto i = context_items_.begin(); i != context_items_.end(); ++i) {
-@@ -691,7 +755,8 @@ void MenuManager::ExecuteCommand(content::BrowserContext* context,
+@@ -694,7 +758,8 @@ void MenuManager::ExecuteCommand(content::BrowserContext* context,
                                   WebContents* web_contents,
                                   content::RenderFrameHost* render_frame_host,
                                   const content::ContextMenuParams& params,
@@ -219,17 +207,17 @@ index e2ee956..36b9713 100644
    EventRouter* event_router = EventRouter::Get(context);
    if (!event_router)
      return;
-@@ -734,6 +799,8 @@ void MenuManager::ExecuteCommand(content::BrowserContext* context,
+@@ -737,6 +802,8 @@ void MenuManager::ExecuteCommand(content::BrowserContext* context,
      properties.Set("selectionText", params.selection_text);
  
    properties.Set("editable", params.is_editable);
 +  properties.Set("button", ClickButtonFromEventFlags(event_flags));
 +  properties.Set("modifiers", ClickModifiersFromEventFlags(event_flags));
  
- #if BUILDFLAG(ENABLE_GUEST_VIEW)
-   WebViewGuest* webview_guest =
+   // No tab info in a platform app.
+   // Do not add tab info if not extension (i.e. Controlled Frame).
 diff --git a/chrome/browser/extensions/menu_manager.h b/chrome/browser/extensions/menu_manager.h
-index db3cb8d..ac7bcf0 100644
+index fe0c9a1..04e1d02 100644
 --- a/chrome/browser/extensions/menu_manager.h
 +++ b/chrome/browser/extensions/menu_manager.h
 @@ -192,6 +192,7 @@ class MenuItem {
@@ -274,10 +262,10 @@ index db3cb8d..ac7bcf0 100644
    // This returns a image of width/height kFaviconSize, loaded through the
    // MenuIconLoader associated with the `extension_key`.
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-index 9b72a4f..d50af85 100644
+index 2c91dae..3221e3e 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -3859,7 +3859,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -3930,7 +3930,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
      RenderFrameHost* render_frame_host = GetRenderFrameHost();
      if (render_frame_host) {
        extension_items_.ExecuteCommand(id, source_web_contents_,

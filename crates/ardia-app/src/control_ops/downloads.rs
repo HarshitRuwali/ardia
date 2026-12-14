@@ -6,8 +6,9 @@ use ardia_state::downloads::{
 };
 use serde_json::{Value, json};
 
-use super::kit::{bad, didnt, failed, now, page, profile_arg, refused, shown};
-use super::table::{Done, Run, SocketMethod, old_method};
+use super::kit::{bad, didnt, failed, later, now, page, profile_arg, refused, shown};
+use super::schema;
+use super::table::{Done, Run, SocketMethod};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
@@ -174,7 +175,7 @@ fn keep(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     );
 }
 
-fn open_or_reveal(c: &AppCoordinator, p: &Value, reveal: bool) -> Result<Value, ControlError> {
+fn finished_file(c: &AppCoordinator, p: &Value, reveal: bool) -> Result<Download, ControlError> {
     let s = now(c);
     let d = download_of(&s, p.get("id"))?;
     if d.state != DownloadState::Finished {
@@ -197,33 +198,41 @@ fn open_or_reveal(c: &AppCoordinator, p: &Value, reveal: bool) -> Result<Value, 
             )
         }));
     }
-    let verb = if reveal { "revealing" } else { "opening" };
-    let gone = || {
-        didnt(format!(
-            "{verb} {} failed (the file may be gone).",
-            d.filename
-        ))
-    };
     if d.path.is_empty() || !std::path::Path::new(&d.path).exists() {
-        return Err(gone());
+        return Err(gone(&d, reveal));
     }
-    let opened = if reveal {
-        crate::native_ui::reveal_path(&d.path)
-    } else {
-        c.open_download_file(&d.path)
-    };
-    if !opened {
-        return Err(gone());
-    }
-    Ok(json!({ "ok": true }))
+    Ok(d)
 }
 
-fn open(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
-    open_or_reveal(c, p, false)
+fn gone(d: &Download, reveal: bool) -> ControlError {
+    let verb = if reveal { "revealing" } else { "opening" };
+    didnt(format!(
+        "{verb} {} failed (the file may be gone).",
+        d.filename
+    ))
+}
+
+fn open(c: &AppCoordinator, _: u64, p: Value, done: Done) {
+    let d = match finished_file(c, &p, false) {
+        Ok(d) => d,
+        Err(e) => return done(Err(e)),
+    };
+    let opened = c.open_download_file(&d.path);
+    later(c, done, async move {
+        if opened.await.unwrap_or(false) {
+            Ok(json!({ "ok": true }))
+        } else {
+            Err(gone(&d, false))
+        }
+    });
 }
 
 fn reveal(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
-    open_or_reveal(c, p, true)
+    let d = finished_file(c, p, true)?;
+    if !crate::native_ui::reveal_path(&d.path) {
+        return Err(gone(&d, true));
+    }
+    Ok(json!({ "ok": true }))
 }
 
 fn remove(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
@@ -339,18 +348,133 @@ fn set_settings(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         );
     });
 }
+
+fn download_params() -> Value {
+    schema::obj(
+        json!({ "id": schema::id("A download id from downloads.list") }),
+        &["id"],
+    )
+}
+
 pub const METHODS: &[SocketMethod] = &[
-    old_method!("downloads.list", Run::Now(list)),
-    old_method!("downloads.pause", Run::Later(pause)),
-    old_method!("downloads.resume", Run::Later(resume)),
-    old_method!("downloads.cancel", Run::Later(cancel)),
-    old_method!("downloads.keep", Run::Later(keep)),
-    old_method!("downloads.open", Run::Now(open)),
-    old_method!("downloads.reveal", Run::Now(reveal)),
-    old_method!("downloads.remove", Run::Now(remove)),
-    old_method!("downloads.clear", Run::Now(clear)),
-    old_method!("downloads.settings", Run::Later(settings)),
-    old_method!("downloads.setSettings", Run::Later(set_settings)),
+    SocketMethod {
+        name: "downloads.list",
+        mutates: false,
+        description: "Downloads, newest first, with progress and where the file is",
+        params: || {
+            schema::obj(
+                json!({
+                    "profile": schema::profile(),
+                    "state": schema::one_of(&["downloading", "finished", "failed", "cancelled"], "Only downloads in this state"),
+                    "limit": schema::page_limit(),
+                    "offset": schema::page_offset()
+                }),
+                &[],
+            )
+        },
+        result: "{items: [download], total, nextOffset}",
+        run: Run::Now(list),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.pause",
+        mutates: true,
+        description: "Pause a download",
+        params: download_params,
+        result: "{ok}",
+        run: Run::Later(pause),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.resume",
+        mutates: true,
+        description: "Resume a paused download",
+        params: download_params,
+        result: "{ok}",
+        run: Run::Later(resume),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.cancel",
+        mutates: true,
+        description: "Cancel a download",
+        params: download_params,
+        result: "{ok}",
+        run: Run::Later(cancel),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.keep",
+        mutates: true,
+        description: "Keep a download Ardia held as dangerous",
+        params: download_params,
+        result: "{ok}",
+        run: Run::Later(keep),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.open",
+        mutates: true,
+        description: "Open a finished download with its app",
+        params: download_params,
+        result: "{ok}",
+        run: Run::Later(open),
+        wait: Some(super::table::A_PERSON_ANSWERS),
+    },
+    SocketMethod {
+        name: "downloads.reveal",
+        mutates: true,
+        description: "Show a finished download in Finder",
+        params: download_params,
+        result: "{ok}",
+        run: Run::Now(reveal),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.remove",
+        mutates: true,
+        description: "Remove a download from the list (the file stays)",
+        params: download_params,
+        result: "{ok}",
+        run: Run::Now(remove),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.clear",
+        mutates: true,
+        description: "Remove every download that isn't running from the list",
+        params: schema::empty,
+        result: "{removed}",
+        run: Run::Now(clear),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.settings",
+        mutates: false,
+        description: "Where a profile saves downloads and whether it asks",
+        params: schema::optional_profile,
+        result: "{folder, askWhereToSave, managed}",
+        run: Run::Later(settings),
+        wait: None,
+    },
+    SocketMethod {
+        name: "downloads.setSettings",
+        mutates: true,
+        description: "Change where a profile saves downloads and whether it asks",
+        params: || {
+            schema::obj(
+                json!({
+                    "profile": schema::profile(),
+                    "folder": schema::text("An absolute folder path"),
+                    "askWhereToSave": schema::bool("Ask where to save each file")
+                }),
+                &[],
+            )
+        },
+        result: "{folder, askWhereToSave, managed}",
+        run: Run::Later(set_settings),
+        wait: None,
+    },
 ];
 
 #[cfg(test)]

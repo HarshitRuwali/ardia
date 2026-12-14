@@ -25,6 +25,7 @@
 #include "extensions/browser/extension_util.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_resource.h"
+#include "extensions/common/url_pattern_set.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/events/event_constants.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -67,10 +68,20 @@ policy::ItemType TypeOf(MenuItem::Type type) {
   return policy::ItemType::kNormal;
 }
 
+struct Scope {
+  bool off_the_record = false;
+  bool can_cross_incognito = false;
+  GURL tab_url;
+};
+
+bool MatchesDocument(const MenuItem* item, const GURL& url) {
+  const extensions::URLPatternSet& patterns = item->document_url_patterns();
+  return patterns.is_empty() || patterns.MatchesURL(url);
+}
+
 policy::SourceItem Describe(MenuItem* item,
                             const std::string& extension,
-                            bool off_the_record,
-                            bool can_cross_incognito,
+                            const Scope& scope,
                             Collected& collected) {
   policy::SourceItem source;
   source.id = IdText(item->id());
@@ -79,14 +90,20 @@ policy::SourceItem Describe(MenuItem* item,
   source.checked = item->checked();
   source.enabled = item->enabled();
   source.visible = item->visible();
-  source.for_tab = item->contexts().Contains(MenuItem::TAB) &&
-                   (item->id().incognito == off_the_record ||
-                    can_cross_incognito);
+  const bool same_context = item->id().incognito == scope.off_the_record;
+  const bool in_context = same_context || scope.can_cross_incognito;
+  source.for_tab = item->contexts().Contains(MenuItem::TAB) && in_context &&
+                   MatchesDocument(item, scope.tab_url);
   source.icons = item->icons();
-  collected.ids.emplace(std::make_pair(extension, source.id), item->id());
+  const auto key = std::make_pair(extension, source.id);
+  if (same_context) {
+    collected.ids.insert_or_assign(key, item->id());
+  } else if (in_context) {
+    collected.ids.emplace(key, item->id());
+  }
   for (const auto& child : item->children()) {
-    source.children.push_back(Describe(child.get(), extension, off_the_record,
-                                       can_cross_incognito, collected));
+    source.children.push_back(
+        Describe(child.get(), extension, scope, collected));
   }
   return source;
 }
@@ -101,7 +118,7 @@ int64_t InstalledAt(extensions::ExtensionPrefs* prefs, const std::string& id) {
   return std::numeric_limits<int64_t>::max();
 }
 
-Collected Collect(Profile* profile) {
+Collected Collect(Profile* profile, const GURL& tab_url) {
   Collected collected;
   extensions::MenuManager* manager = extensions::MenuManager::Get(profile);
   if (!manager) {
@@ -109,7 +126,6 @@ Collected Collect(Profile* profile) {
   }
   auto* registry = extensions::ExtensionRegistry::Get(profile);
   auto* prefs = extensions::ExtensionPrefs::Get(profile);
-  const bool off_the_record = profile->IsOffTheRecord();
   for (const MenuItem::ExtensionKey& key : manager->ExtensionIds()) {
     if (key.extension_id.empty() || key.webview_instance_id != 0) {
       continue;
@@ -120,15 +136,18 @@ Collected Collect(Profile* profile) {
     if (!extension || !items || items->empty()) {
       continue;
     }
-    const bool can_cross_incognito =
-        extensions::util::CanCrossIncognito(extension, profile);
+    const Scope scope{
+        .off_the_record = profile->IsOffTheRecord(),
+        .can_cross_incognito =
+            extensions::util::CanCrossIncognito(extension, profile),
+        .tab_url = tab_url,
+    };
     policy::SourceExtension source;
     source.id = extension->id();
     source.name = extension->name();
     source.installed = InstalledAt(prefs, extension->id());
     for (const auto& item : *items) {
-      source.items.push_back(Describe(item.get(), source.id, off_the_record,
-                                      can_cross_incognito, collected));
+      source.items.push_back(Describe(item.get(), source.id, scope, collected));
     }
     collected.extensions.push_back(std::move(source));
   }
@@ -235,7 +254,8 @@ void TabMenuExtensions::Menu(content::WebContents* contents, MenuReply done) {
   pending->done = std::move(done);
   pending->tab = contents->GetWeakPtr();
   pending->profile = profile;
-  pending->entries = policy::BuildMenu(Collect(profile).extensions);
+  pending->entries = policy::BuildMenu(
+      Collect(profile, contents->GetLastCommittedURL()).extensions);
   pending->waiting = 1;
   std::vector<const policy::Entry*> walk;
   for (const policy::Entry& entry : pending->entries) {
@@ -310,9 +330,7 @@ void TabMenuExtensions::Rasterize(scoped_refptr<Pending> pending,
                                   std::string data_url) {
   std::string key = base::SHA1HashString(data_url);
   if (auto cached = rasterized_.find(key); cached != rasterized_.end()) {
-    if (!cached->second.empty()) {
-      pending->icons[entry] = cached->second;
-    }
+    pending->icons[entry] = cached->second;
     return;
   }
   content::WebContents* renderer = pending->tab.get();
@@ -346,11 +364,11 @@ void TabMenuExtensions::Rasterized(scoped_refptr<Pending> pending,
       break;
     }
   }
-  if (rasterized_.size() >= kMaxRasterized) {
-    rasterized_.clear();
-  }
-  rasterized_[key] = icon;
   if (!icon.empty()) {
+    if (rasterized_.size() >= kMaxRasterized) {
+      rasterized_.clear();
+    }
+    rasterized_[key] = icon;
     pending->icons[entry] = std::move(icon);
   }
   pending->Settled();
@@ -388,7 +406,7 @@ base::DictValue TabMenuExtensions::Click(content::WebContents* contents,
     return Error("bad button or modifiers");
   }
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
-  Collected collected = Collect(profile);
+  Collected collected = Collect(profile, contents->GetLastCommittedURL());
   const std::vector<policy::Entry> entries =
       policy::BuildMenu(std::move(collected.extensions));
   const policy::Entry* entry = policy::FindEntry(entries, *extension, *id);

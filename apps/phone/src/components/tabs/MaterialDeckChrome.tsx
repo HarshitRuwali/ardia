@@ -1,10 +1,11 @@
 import type { SpaceSwipeGesture } from "./SpacePager";
 import { actionWords, listWords } from "../../lib/sharedWords";
 import { useEffect, useRef } from "react";
-import { Platform, Pressable, StyleSheet, Text, View, type ViewInstance } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewInstance } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
+import { boundedBottomBarSide } from "../../lib/bottomBarSpan";
 import { withAlpha } from "../../lib/color";
-import type { MaterialScheme } from "../../lib/material/schemes";
+import type { MaterialScheme } from "@ardia/phone-native/src/materialSchemes.ts";
 import { menuOpenedHaptic } from "../../state/browse/tabMenus";
 import { useCanReopen } from "../../state/tabs/hooks";
 import { noteDeckBarTop, watchDeckBar } from "../../state/toasts/store";
@@ -146,8 +147,9 @@ export function MaterialDeckBottomRow({ shown, spaceSwipe, barBlocked = false, i
     watchDeckBar(measure);
     return () => watchDeckBar(null);
   }, [hosted]);
+  const { width } = useWindowDimensions();
   if (hosted) return null;
-  const side = safeSide + materialBottomBar.edge;
+  const side = boundedBottomBarSide(width, { left: safeSide, right: safeSide }, materialBottomBar.edge);
   return (
     <MaterialBottomBar
       isTabOverview

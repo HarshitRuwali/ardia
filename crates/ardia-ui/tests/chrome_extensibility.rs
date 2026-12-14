@@ -30,6 +30,10 @@ use gpui::{
 use serde_json::json;
 
 mod common;
+#[path = "chrome_extensibility/sidebar.rs"]
+mod sidebar_slots;
+#[path = "chrome_extensibility/surfaces.rs"]
+mod surface_slots;
 
 use common::{Opened, handle_of, owner_of};
 
@@ -1181,6 +1185,142 @@ fn page_center(opened: &Opened, cx: &mut TestAppContext) -> gpui::Point<Pixels> 
 }
 
 #[gpui::test]
+fn a_plugin_chord_reaches_its_plugin_while_a_native_page_holds_keyboard_focus(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    opened
+        .host
+        .set_native_views(first, Some(handle_of(PAGE_A)), None);
+    opened.settle(cx);
+    let fired: Arc<parking_lot::Mutex<Vec<(String, String)>>> = Arc::default();
+    let seen = Arc::clone(&fired);
+    cx.update(|cx| {
+        ardia_ui::keybindings::plugins::set_command_sink(
+            Some(std::rc::Rc::new(
+                move |owner: &str, command: &str, _: &mut gpui::App| {
+                    seen.lock().push((owner.to_owned(), command.to_owned()));
+                    true
+                },
+            )),
+            cx,
+        );
+        let registry = cx.default_global::<PluginKeymapRegistry>();
+        for keys in ["mod-alt-y", "ctrl-alt-s"] {
+            let _bound = registry
+                .register(
+                    PluginBinding::new("plugin:youtube-summary", "youtube-summary.active", keys)
+                        .expect("a plugin chord"),
+                )
+                .expect("the chord binds");
+        }
+    });
+    let window: gpui::AnyWindowHandle = opened.handle.into();
+    let center = page_center(&opened, cx);
+    let page = cx
+        .hit_test_native_view(window, center)
+        .expect("the page's native view is under the page");
+    cx.simulate_native_view_focused(window, page);
+    cx.run_until_parked();
+
+    let mod_alt_y = if cfg!(target_os = "macos") {
+        "cmd-alt-y"
+    } else {
+        "ctrl-alt-y"
+    };
+    for keys in [mod_alt_y, "ctrl-alt-s"] {
+        assert!(
+            cx.simulate_key_down_before_native_view(window, key_down(keys)),
+            "{keys} is taken before the focused page sees it"
+        );
+    }
+    assert!(
+        !cx.simulate_key_down_before_native_view(window, key_down("ctrl-alt-q")),
+        "a chord no plugin bound stays with the page"
+    );
+    assert!(
+        !cx.simulate_key_down_before_native_view(window, key_down("y")),
+        "typing stays with the page"
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        *fired.lock(),
+        vec![
+            (
+                "plugin:youtube-summary".to_owned(),
+                "youtube-summary.active".to_owned()
+            );
+            2
+        ]
+    );
+
+    cx.update(|cx| {
+        cx.global_mut::<PluginKeymapRegistry>()
+            .unregister_owner("plugin:youtube-summary")
+    });
+    assert!(
+        !cx.simulate_key_down_before_native_view(window, key_down("ctrl-alt-s")),
+        "a released chord goes back to the page"
+    );
+    assert_eq!(fired.lock().len(), 2);
+}
+
+#[gpui::test]
+fn a_key_after_a_finished_plugin_prefix_stays_with_the_focused_page(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    opened
+        .host
+        .set_native_views(first, Some(handle_of(PAGE_A)), None);
+    opened.settle(cx);
+    let fired: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&fired);
+    cx.update(|cx| {
+        ardia_ui::keybindings::plugins::set_command_sink(
+            Some(std::rc::Rc::new(
+                move |_: &str, command: &str, _: &mut gpui::App| {
+                    seen.lock().push(command.to_owned());
+                    true
+                },
+            )),
+            cx,
+        );
+        let registry = cx.default_global::<PluginKeymapRegistry>();
+        for (command, keys) in [("demo.go", "ctrl-alt-g"), ("demo.go-to", "ctrl-alt-g t")] {
+            let _bound = registry
+                .register(PluginBinding::new("plugin:demo", command, keys).expect("a chord"))
+                .expect("the chord binds");
+        }
+    });
+    let window: gpui::AnyWindowHandle = opened.handle.into();
+    let center = page_center(&opened, cx);
+    let page = cx
+        .hit_test_native_view(window, center)
+        .expect("the page's native view is under the page");
+    cx.simulate_native_view_focused(window, page);
+    cx.run_until_parked();
+
+    assert!(
+        cx.simulate_key_down_before_native_view(window, key_down("ctrl-alt-g")),
+        "the first key of a longer chord waits"
+    );
+    assert!(
+        !cx.simulate_key_down_before_native_view(window, key_down("x")),
+        "a key that ends the chord without matching goes to the page"
+    );
+    assert_eq!(
+        *fired.lock(),
+        vec!["demo.go".to_owned()],
+        "the finished prefix still runs"
+    );
+    cx.update(|cx| {
+        cx.global_mut::<PluginKeymapRegistry>()
+            .unregister_owner("plugin:demo")
+    });
+}
+
+#[gpui::test]
 fn safe_mode_recovers_while_a_native_page_holds_keyboard_focus(cx: &mut TestAppContext) {
     let opened = Opened::open(cx, |_| {});
     let first = opened.active();
@@ -1447,10 +1587,17 @@ fn an_idle_plugin_dropping_a_viewport_releases_the_page_and_remounts_with_a_fres
         )
     });
     opened.settle(cx);
+    let watched = second.clone();
     let watches = |cx: &mut TestAppContext| {
         opened
             .handle
-            .read_with(cx, |view, _| view.watches_page_focus(handle_of(PAGE_B)))
+            .read_with(cx, |view, cx| view.watches_page_focus(&watched, cx))
+            .expect("the window is open")
+    };
+    let keeps_a_watch = |cx: &mut TestAppContext| {
+        opened
+            .handle
+            .read_with(cx, |view, _| view.keeps_a_page_focus_watch(&watched))
             .expect("the window is open")
     };
     assert_eq!(owner_of(cx, PAGE_B), Some(me));
@@ -1470,6 +1617,10 @@ fn an_idle_plugin_dropping_a_viewport_releases_the_page_and_remounts_with_a_fres
         "the page is released without another render from Ardia"
     );
     assert!(!watches(cx), "releasing the page drops its focus watch");
+    assert!(
+        !keeps_a_watch(cx),
+        "no focus watch outlives the released page"
+    );
     assert!(opened.host.mounted_viewports(&opened.window).is_empty());
     assert!(opened.report(cx).mounted.is_empty());
 
@@ -1483,6 +1634,7 @@ fn an_idle_plugin_dropping_a_viewport_releases_the_page_and_remounts_with_a_fres
     opened.settle(cx);
     assert_eq!(owner_of(cx, PAGE_B), Some(me));
     assert!(watches(cx), "a remounted page watches its new focus handle");
+    assert!(keeps_a_watch(cx), "the remounted page keeps its new watch");
     assert_eq!(opened.active(), first, "mounting never activates the tab");
     cx.update(|cx| assert!(handle.dispose(cx)));
 }
@@ -3273,3 +3425,6 @@ fn a_footer_view_cannot_paint_outside_the_footer_while_the_profile_name_still_ca
     cx.update(|cx| assert!(mount.dispose(cx)));
     opened.settle(cx);
 }
+
+#[path = "chrome_extensibility/customization.rs"]
+mod customization;

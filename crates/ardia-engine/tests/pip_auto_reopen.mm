@@ -35,6 +35,9 @@ extern "C" bool ardia_bridge_background_guard_installed(void) { return false; }
 - (void)noteShownByHost:(BOOL)shown {
   [gTabCalls addObject:shown ? @"shown" : @"hidden"];
 }
+- (void)callPage:(NSString *)kind json:(NSString *)json {
+  [gTabCalls addObject:kind];
+}
 - (void)exitPictureInPicture {
   [gTabCalls addObject:@"exit"];
 }
@@ -58,6 +61,9 @@ static void FakeAppKitState() {
   });
   Swap(NSApplication.class, @selector(keyWindow), ^NSWindow *(NSApplication *) {
     return gAppActive ? gKeyWindow : nil;
+  });
+  Swap(NSWindow.class, @selector(makeKeyWindow), ^(NSWindow *window) {
+    gKeyWindow = window;
   });
   Swap(NSWindow.class, @selector(isVisible), ^BOOL(NSWindow *window) {
     return [gShownWindows containsObject:window];
@@ -191,6 +197,37 @@ static void ClosedWhileAwayStaysClosedUntilBack(NSString *kind) {
   TakeCalls();
 }
 
+static void SwitchingTabsKeepsTheBrowserKey(NSString *kind, BOOL pressed) {
+  NSWindow *browser = Window(NSWindow.class, NSMakeRect(0, 0, 800, 600));
+  gMeetWindow = browser;
+  ArdiaCoreTab *tab = MeetTabIn(browser);
+  UserIn(YES, browser, YES);
+  ardia_pip::NoteHostShown(tab, YES);
+  TakeCalls();
+  ardia_pip::NoteHostShown(tab, NO);
+  Expect([TakeCalls() isEqual:@[ @"hidden" ]], "switching away hides the playing tab");
+  NSWindow *pip = DocumentWindow();
+  if ([kind isEqual:@"video"]) {
+    [pip.contentView.subviews.firstObject removeFromSuperview];
+    pip.hasShadow = YES;
+  }
+  if (pressed) gPressedWindow = pip;
+  Focus(YES, pip, NSWindowDidBecomeKeyNotification, pip);
+  ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @YES, @"kind" : kind});
+  printf("%-8s entry=%-9s key=%s\n", kind.UTF8String, pressed ? "press" : "automatic",
+         NSApp.keyWindow == browser ? "browser" : NSApp.keyWindow == pip ? "PiP" : "other");
+  Expect(NSApp.keyWindow == (pressed ? pip : browser),
+         pressed ? "an intentional press keeps the PiP key" : "automatic PiP leaves the browser key after a tab switch");
+  gPressedWindow = nil;
+  Focus(YES, pip, NSWindowDidBecomeKeyNotification, pip);
+  Expect(NSApp.keyWindow == pip && !TakeCalls().count, "a later click can give PiP the keyboard without closing it");
+  ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @NO, @"kind" : kind, @"closedBy" : @"app"});
+  [[ArdiaPiPController forWindow:pip] detach];
+  [gShownWindows removeObject:browser];
+  [gShownWindows removeObject:pip];
+  TakeCalls();
+}
+
 static void PressingTheDocumentPipNeverClosesIt() {
   NSWindow *meet = Window(NSWindow.class, NSMakeRect(0, 0, 800, 600));
   gMeetWindow = meet;
@@ -318,6 +355,37 @@ static void MinimizingTheLastWindowWithNoPipStillHidesTheTab() {
   TakeCalls();
 }
 
+static void VideoControlsDuringHide() {
+  NSWindow *host = Window(NSWindow.class, NSMakeRect(0, 0, 800, 600));
+  ArdiaCoreTab *tab = MeetTabIn(host);
+  ACPiPSource *source = [ACPiPSource forTab:tab];
+  NSWindow *window = Window(NSWindow.class, NSMakeRect(40, 40, 320, 180));
+  window.styleMask |= NSWindowStyleMaskResizable;
+  ArdiaPiPController *controller = [[ArdiaPiPController alloc] initWithWindow:window];
+  controller.view = source;
+  [source setInPictureInPicture:YES];
+  TakeCalls();
+  Expect([controller skipBy:10 at:NSZeroPoint clickCount:1] && [TakeCalls() isEqual:@[@"media"]], "a live video accepts skip");
+  NSEvent *press = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(20, 90) modifierFlags:0
+                                   timestamp:1 windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+  [controller dragBegan:press];
+  window.ignoresMouseEvents = YES;
+  [NSNotificationCenter.defaultCenter postNotificationName:@"ArdiaPictureInPictureWillHide" object:window];
+  Expect(![controller skipBy:10 at:NSZeroPoint clickCount:1], "the native skip is blocked before the host receives the exit");
+  Expect(![ArdiaPiPZoom zooms:window], "the fading window cannot start a resize");
+  [source setInPictureInPicture:NO];
+  window.ignoresMouseEvents = NO;
+  Expect(![controller skipBy:-10 at:NSZeroPoint clickCount:1] && !TakeCalls().count, "a visible window without a session cannot seek");
+  [source setInPictureInPicture:YES];
+  Expect(![controller skipDraggedBy:-10 at:NSZeroPoint clickCount:1] && !TakeCalls().count, "a held native press cannot skip the replacement video");
+  [controller dragBegan:press];
+  Expect([controller skipDraggedBy:-10 at:NSZeroPoint clickCount:1] && [TakeCalls() isEqual:@[@"media"]] && [ArdiaPiPZoom zooms:window],
+         "reopening the same window restores skip and resize");
+  [controller detach];
+  [gShownWindows removeObject:host];
+  [gShownWindows removeObject:window];
+}
+
 int main() {
   @autoreleasepool {
     gEmitted = [NSMutableArray array];
@@ -333,6 +401,11 @@ int main() {
     FocusPassingThroughNoKeyWindowNeverClosesThePip();
     MinimizingTheLastWindowWithNoPipStillHidesTheTab();
 
+    for (NSString *kind in @[ @"video", @"document" ]) {
+      SwitchingTabsKeepsTheBrowserKey(kind, NO);
+      SwitchingTabsKeepsTheBrowserKey(kind, YES);
+    }
+    VideoControlsDuringHide();
     printf("%d failed\n", gFailures);
     return gFailures ? 1 : 0;
   }

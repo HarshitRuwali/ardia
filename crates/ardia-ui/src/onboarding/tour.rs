@@ -27,7 +27,7 @@ pub const RING_WIDTH: f32 = 1.5;
 pub const TOUR_IN: Duration = Duration::from_millis(250);
 pub const TOUR_OUT: Duration = Duration::from_millis(150);
 pub const PULSE_MS: f32 = 1100.0;
-pub const SMOOTH: Spring = Spring::new(0.4, 0.85);
+pub const SMOOTH: Spring = Spring::SMOOTH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Anchor {
@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn a_retargeted_spring_moves_from_where_it_was_to_the_new_place() {
-        let start = Instant::now();
+        let start = motion_clock::now();
         let mut spring = Sprung::at(10.0, start);
         spring.aim(110.0, start);
         assert!((spring.value(start) - 10.0).abs() < 1e-3);

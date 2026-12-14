@@ -15,7 +15,7 @@ use crate::scale::px;
 use crate::sidebar::motion_clock;
 use ardia_state::bookmarks::{BookmarkNode, BookmarkTree};
 use ardia_state::settings::{BookmarksBar as BarMode, SettingsPatch};
-use ardia_state::windows::{BrowserWindow, Popover, WindowKind};
+use ardia_state::windows::{BrowserWindow, Popover};
 use ardia_state::{Action, BookmarkId, BrowserState, ProfileId, TabId, WindowId};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, ClickEvent, Entity, Global, Hsla,
@@ -23,9 +23,10 @@ use gpui::{
     Styled, Window, canvas, div, prelude::*,
 };
 
+pub use self::fit::bar_height;
 use self::fit::{ItemHit, Spot, ZoneItem};
 use crate::content::toolbar::{ToolbarInk, ink};
-use crate::host::{NativeMenuItem, UiHost, UtilityWindowKind};
+use crate::host::{HostCommand, NativeMenuItem, UiHost, UtilityWindowKind};
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
 use crate::pages::bookmarks::edits;
@@ -340,17 +341,6 @@ pub fn shown_in(state: &BrowserState, window: &BrowserWindow) -> bool {
     }
 }
 
-pub fn bar_height(state: &BrowserState, window: &BrowserWindow, page_full_screen: bool) -> f32 {
-    let active = state.active_tab(window.id.as_str());
-    let in_split = active.is_some_and(|t| state.split_of(t.id.as_str()).is_some());
-    let shown = active.is_some()
-        && shown_in(state, window)
-        && !page_full_screen
-        && !in_split
-        && window.kind != WindowKind::LittleArdia;
-    if shown { fit::HEIGHT } else { 0.0 }
-}
-
 pub fn open_mode_for(modifiers: Modifiers, middle: bool) -> OpenMode {
     if crate::keybindings::primary_held(&modifiers) || middle {
         return if modifiers.shift {
@@ -493,7 +483,7 @@ pub fn open_bookmark_url(host: &Arc<dyn UiHost>, window: &WindowId, url: &str, m
             .active_tab(window.as_str())
             .map(|t| t.id.clone());
         if let Some(tab) = active {
-            host.run_bookmarklet(tab, url.trim().to_owned());
+            host.send(HostCommand::RunBookmarklet(tab, url.trim().to_owned()));
         }
         return;
     }
@@ -969,6 +959,7 @@ pub struct BarView {
     tree: Option<Arc<BookmarkTree>>,
     width: f32,
     ink: ToolbarInk,
+    top_radius: f32,
     import_dismissed: bool,
     window_handle: AnyWindowHandle,
 }
@@ -981,6 +972,7 @@ pub fn bookmarks_bar(c: &Chrome, width: f32, window: &Window, cx: &mut App) -> A
         tree: c.state.bookmarks_of(&ctx.profile).cloned(),
         import_dismissed: c.state.settings.bookmarks_import_dismissed,
         ink: ink(c),
+        top_radius: fit::top_radius(c.layout),
         width,
         window_handle: window.window_handle(),
         ctx,
@@ -1297,6 +1289,7 @@ impl RenderOnce for BarView {
             .debug_selector(|| "bookmarks-bar".into())
             .relative()
             .size_full()
+            .rounded_t(px(self.top_radius))
             .when_some(ink.fill, |this, fill| this.bg(fill))
             .flex()
             .items_center()
@@ -1811,7 +1804,7 @@ pub fn dragged_tab_ids(window: &WindowId, tab: &TabId, state: &BrowserState) -> 
             .unwrap_or_default();
     }
     let moving = crate::sidebar::drag::with_drag(window.as_str(), |s| {
-        (s.dragging.as_ref() == Some(tab)).then(|| s.moving.to_vec())
+        (&s.tab == tab).then(|| s.moving.to_vec())
     })
     .unwrap_or_default();
     if moving.len() > 1 && moving.contains(tab) {
@@ -2101,11 +2094,12 @@ pub fn run_command(
             let active = state.active_tab(ctx.window.as_str()).map(|t| t.id.clone());
             if let (Some(url), Some(tab)) = (url, active) {
                 if is_bookmarklet(&url) {
-                    ctx.host.run_bookmarklet(tab, url);
+                    ctx.host.send(HostCommand::RunBookmarklet(tab, url));
                 } else if keeps_pinned_page(&state, &ctx.window, OpenMode::Current) {
                     open_beside_pinned_tab(&ctx.host, &ctx.window, &url);
                 } else {
-                    ctx.host.navigate(ctx.window.clone(), tab, url);
+                    ctx.host
+                        .send(HostCommand::Navigate(ctx.window.clone(), tab, url));
                 }
             }
         }

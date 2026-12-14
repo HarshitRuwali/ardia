@@ -2,9 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ardia_engine::{
-    EngineResult, ExtensionMenuClick, ExtensionMenuItem, Reply, TAB_MENU_EXTENSIONS_CAPABILITY,
-};
+use ardia_engine::{EngineResult, ExtensionMenuClick, ExtensionMenuItem, Reply};
 use ardia_state::TabId;
 use ardia_ui::host::TabMenuExtensions;
 use ardia_ui::host_data::HostTopics;
@@ -61,10 +59,6 @@ impl AppCoordinator {
             log::debug!("{tab} has no page to ask for extension menu items");
             return;
         };
-        if !engine.has_host_capability(TAB_MENU_EXTENSIONS_CAPABILITY) {
-            log::debug!("the engine host lists no extension items for tab menus");
-            return;
-        }
         let asked = self.clock_now();
         let serial = TAB_MENU_SERIAL.fetch_add(1, Ordering::Relaxed);
         let mut reply = engine.extension_tab_menu(engine_tab);
@@ -117,7 +111,7 @@ impl AppCoordinator {
         let me = self.weak();
         let deadline = self
             .clock()
-            .sleep("tab menu extensions", TAB_MENU_EXTENSIONS_BUDGET);
+            .sleep_until("tab menu extensions", asked + TAB_MENU_EXTENSIONS_BUDGET);
         self.spawn(async move {
             if deadline.await.is_err() {
                 return;

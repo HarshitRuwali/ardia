@@ -20,6 +20,7 @@ use crate::window::layout::ChromeLayout;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChromeUi {
+    pub live_feed: Option<Arc<crate::sidebar::live_folders::LiveFeed>>,
     pub menu: Option<(MenuTarget, Point<Pixels>)>,
     pub rename: Option<RenameTarget>,
     pub url_hover: bool,
@@ -37,11 +38,21 @@ pub struct ChromeUi {
     pub snapshot_epoch: (u64, u64),
     pub a11y_active: bool,
     pub middle_tab: Option<TabId>,
+    pub address_press: crate::sidebar::header::PressToDrag,
+    pub native_page: Option<crate::window::layout::Rect>,
+}
+
+impl ChromeUi {
+    pub fn with_scale(mut self, window: &Window) -> Self {
+        self.scale_bits = window.scale_factor().to_bits();
+        self
+    }
 }
 
 pub struct Chrome<'a> {
-    pub state: &'a BrowserState,
-    pub window: &'a BrowserWindow,
+    pub(crate) drag_source: std::cell::OnceCell<std::rc::Rc<crate::window::panes::DragSource>>,
+    pub state: &'a Arc<BrowserState>,
+    pub window: &'a Arc<BrowserWindow>,
     pub look: &'a Look,
     pub p: &'a Palette,
     pub layout: &'a ChromeLayout,
@@ -50,7 +61,7 @@ pub struct Chrome<'a> {
     pub ui: &'a ChromeUi,
     pub active: Option<&'a Arc<Tab>>,
     pub rename_input: &'a Entity<TextInput>,
-    pub sections: &'a Sections,
+    pub sections: &'a std::rc::Rc<Sections>,
     pub toast_focus: Option<&'a [gpui::FocusHandle; 2]>,
 }
 
@@ -58,6 +69,7 @@ impl<'a> Chrome<'a> {
     pub fn ink(&self) -> Chrome<'a> {
         let look = self.look.ink();
         Chrome {
+            drag_source: self.drag_source.clone(),
             look,
             p: &look.p,
             ..*self
@@ -67,6 +79,7 @@ impl<'a> Chrome<'a> {
     pub fn surface(&self) -> Chrome<'a> {
         let look = self.look.surface();
         Chrome {
+            drag_source: Default::default(),
             look,
             p: &look.p,
             ..*self
@@ -105,6 +118,24 @@ impl<'a> Chrome<'a> {
             self.host.as_ref(),
             &tab.profile_id,
         );
+        self.classic_dark(resolved)
+    }
+
+    pub fn tile_favicon(&self, tab: &Tab) -> Favicon {
+        let Some(face) = crate::primitives::favicon::pinned_tile_face(tab) else {
+            return self.favicon(tab);
+        };
+        let resolved = crate::primitives::favicon::resolve_tab_favicon(
+            face.favicon,
+            &face.page,
+            true,
+            self.host.as_ref(),
+            &tab.profile_id,
+        );
+        self.classic_dark(resolved)
+    }
+
+    fn classic_dark(&self, resolved: Favicon) -> Favicon {
         if !self.look.glass
             && self.p.dark
             && let Favicon::Template {

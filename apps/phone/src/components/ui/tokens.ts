@@ -410,14 +410,14 @@ export const onboardingArt = { appIcon: 60, linkCardWidth: 210, linkCardRadius: 
 
 const screen = Dimensions.get("screen");
 
-export const phoneBarInsets = Platform.OS === "ios" ? barInsetsFor(screen.width, screen.height, FLOATING_BAR_PLACE.control) : { edge: FLOATING_BAR_PLACE.bottomGap, gap: FLOATING_BAR_PLACE.gap, displayCorner: null };
+export const phoneBarInsets = Platform.OS === "ios" ? barInsetsFor(screen.width, screen.height, FLOATING_BAR_PLACE.control) : { edge: FLOATING_BAR_PLACE.bottomGap, bottom: FLOATING_BAR_PLACE.bottomGap, gap: FLOATING_BAR_PLACE.gap, displayCorner: null };
 
-if (Platform.OS === "ios") settlePhoneBarEdge(phoneBarInsets.edge);
+if (Platform.OS === "ios") settlePhoneBarEdge(phoneBarInsets.edge, !Platform.isPad, phoneBarInsets.bottom);
 
 export const floatingBarLayout = {
   control: FLOATING_BAR_PLACE.control,
   gap: phoneBarInsets.gap,
-  bottomGap: phoneBarInsets.edge,
+  bottomGap: phoneBarInsets.bottom,
   glyph: 19,
   menuGlyph: 17,
   menuSymbol: 23.3,
@@ -425,6 +425,11 @@ export const floatingBarLayout = {
   addressLead: 13,
   addressSpacing: 6,
   siteIcon: 16,
+  searchSymbol: 17,
+  tabCount: 21,
+  tabCountStroke: 1.75,
+  tabCountCorner: 6,
+  tabCountText: 12,
   hostText: 15,
   maxTextScale: 1.35,
 } as const;
@@ -467,6 +472,7 @@ export const startLayout = {
 } as const;
 
 export const deckChromeLayout = {
+  edge: 16,
   headerCircle: 44,
   headerCenter: 26,
   headerSide: 12,
@@ -477,12 +483,15 @@ export const deckChromeLayout = {
   pillSpacing: 8,
   pillSpecs: 20,
   barCircle: controlSize.bar,
+  barSide: Platform.OS === "ios" ? phoneBarInsets.edge : 16,
   barGap: Platform.OS === "ios" ? phoneBarInsets.gap : 8,
-  searchLead: 13,
+  searchLead: floatingBarLayout.addressLead,
   searchTrail: 16,
   searchTrailFilled: 8,
-  searchSpacing: 8,
-  searchGlyph: 16.8,
+  searchSpacing: floatingBarLayout.addressSpacing,
+  searchGlyph: floatingBarLayout.siteIcon,
+  searchText: floatingBarLayout.hostText,
+  searchMaxTextScale: floatingBarLayout.maxTextScale,
   incognitoEyes: 30,
   clearHit: 32,
   archiveCenter: 78.5,
@@ -738,10 +747,6 @@ export const browseLayout = {
   hostPillHeight: 40,
   accessory: { width: 32, height: 40 },
   traySurfaceInset: 8,
-} as const;
-
-export const loadingLineLayout = {
-  thickness: 8 / 3,
 } as const;
 
 export const loadWashLayout = {

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.ardia.browser.ExternalLauncher
 import com.ardia.browser.NightShadeMode
 import com.ardia.browser.PageRequest
 import com.ardia.browser.PageZoom
@@ -171,6 +172,8 @@ class PageViewModule : Module() {
         AsyncFunction("goBack") { pageId: String -> PhonePages.require(pageId).goBack() }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("goForward") { pageId: String -> PhonePages.require(pageId).goForward() }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("visitDespiteCertificate") { pageId: String, token: String -> PhonePages.require(pageId).visitDespiteCertificate(token) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("find") { pageId: String, text: String -> PhonePages.find(pageId, text) }.runOnQueue(Queues.MAIN)
 
@@ -406,6 +409,15 @@ class PageViewModule : Module() {
         AsyncFunction("opensLinksInApps") { host: String ->
             PhonePages.engine(context)
             PhonePages.sitePreferences.opensLinksInApps(PhoneSitePreferences.siteKey(host), false)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("canOpenInApp") { url: String ->
+            ExternalLauncher.canOpenInApp(context, url)
+        }
+
+        AsyncFunction("openInApp") { url: String ->
+            val engine = PhonePages.engine(context)
+            ExternalLauncher.openInApp(context, engine.hostActivity(), url)
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("clearWebsiteData") Coroutine { kinds: List<String> ->

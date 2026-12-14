@@ -6,6 +6,7 @@ pub mod desktop;
 pub mod engine_api;
 pub mod error;
 pub mod events;
+pub mod extension_menu;
 pub mod launch;
 pub mod loader;
 pub mod mock;
@@ -14,6 +15,7 @@ pub mod policy;
 pub mod reply;
 pub mod services;
 pub mod types;
+mod wire_engine;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -38,6 +40,7 @@ pub use events::{
     DEFAULT_EVENT_CAPACITY, EngineEvent, EventBus, EventStamp, EventSubscription,
     OPEN_PROMPT_LIMIT, PromptKey, UrlSender,
 };
+pub use extension_menu::*;
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
 pub use policy::{
@@ -243,22 +246,8 @@ pub trait BrowserEngine {
         extension_ids: &[String],
     ) -> EngineResult<ExtensionActionStates>;
     fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>>;
-    fn has_host_capability(&self, capability: &str) -> bool {
-        let _ = capability;
-        false
-    }
-    fn extension_tab_menu(&self, tab: EngineTabId) -> Reply<Vec<ExtensionMenuItem>> {
-        let _ = tab;
-        Reply::err(EngineError::Unsupported(
-            "show extension items on the tab menu",
-        ))
-    }
-    fn click_extension_tab_menu(&self, tab: EngineTabId, click: &ExtensionMenuClick) -> Reply<()> {
-        let _ = (tab, click);
-        Reply::err(EngineError::Unsupported(
-            "show extension items on the tab menu",
-        ))
-    }
+    fn extension_tab_menu(&self, tab: EngineTabId) -> Reply<Vec<ExtensionMenuItem>>;
+    fn click_extension_tab_menu(&self, tab: EngineTabId, click: &ExtensionMenuClick) -> Reply<()>;
     fn page_window_drag_document_current(&self, _tab: EngineTabId, _press: f64) -> bool {
         false
     }
@@ -324,6 +313,8 @@ pub trait BrowserEngine {
     fn devtools_layout(&self, tab: EngineTabId, size: Size) -> EngineResult<DevToolsLayout>;
 
     fn call_service(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Value>;
+
+    fn call_service_raw(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Vec<u8>>;
 
     fn call_service_secret(
         &self,

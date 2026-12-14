@@ -15,6 +15,7 @@ use gpui::{Hsla, Rgba};
 use crate::live::{CalendarCommand, CalendarView, DismissedNow, SystemCalendar, now_badge_event};
 use crate::msg::Msg;
 use crate::popovers::context_menu::{MenuEntry, MenuItem};
+use crate::primitives::controls::CheckMark;
 use crate::primitives::theme_bridge::hsla;
 use crate::settings::automations::calendar::ALERT_LEADS;
 use crate::settings::rows::Pane;
@@ -50,15 +51,19 @@ pub fn extension_entries(tab: &TabId, items: &[ExtensionMenuItem]) -> Vec<MenuEn
             )
             .verbatim()
             .enabled(item.enabled)
-            .image(item.icon.clone()),
+            .icon_uri(item.icon.clone()),
             kind => {
                 let marked = kind != ExtensionMenuItemKind::Normal;
                 MenuItem::new(key, item.title.clone())
                     .verbatim()
-                    .image(item.icon.clone())
+                    .icon_uri(item.icon.clone())
                     .enabled(item.enabled)
                     .checked(marked && item.checked)
-                    .radio(kind == ExtensionMenuItemKind::Radio)
+                    .check_mark(if kind == ExtensionMenuItemKind::Radio {
+                        CheckMark::Dot
+                    } else {
+                        CheckMark::Check
+                    })
                     .msg(Msg::ExtensionMenuClick {
                         tab: tab.clone(),
                         click: ExtensionMenuClick {

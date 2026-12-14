@@ -6,12 +6,10 @@ use std::time::Instant;
 use ardia_shell::{
     CompiledStyle, NativeWidget, NativeWidgetRegistry, WidgetContext, WidgetEmitter,
 };
-use ardia_state::TabId;
 use ardia_state::docks::DockEdge;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
-    Point, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
+    AnyElement, App, Bounds, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathBuilder, Pixels, Point, SharedString, Subscription, Window, div, point,
     prelude::*, px, size,
 };
 use serde_json::json;
@@ -21,11 +19,12 @@ use crate::plugins::markdown::{Block, Span, parse_markdown};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::virtual_list::{self, VirtualItem};
 use crate::sidebar::motion_clock;
-use crate::window::viewports::tab_viewport;
+pub use thumbnail::TabViewportWidget;
 
 mod card_faces;
 mod group_faces;
 mod tab_faces;
+mod thumbnail;
 
 pub const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
 pub const MAX_LIST_ITEMS: usize = 100_000;
@@ -225,43 +224,6 @@ impl NativeWidget for SlotContent {
     fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
         native_slot(Some(self.0.as_str().into()))
             .styled(slot_style(cx.style))
-            .into_any_element()
-    }
-}
-
-pub struct TabViewportWidget {
-    pub allowed: bool,
-}
-
-impl NativeWidget for TabViewportWidget {
-    fn props_type(&self) -> &str {
-        "{ tabId: string; radius?: number }"
-    }
-
-    fn doc(&self) -> Option<&str> {
-        Some(
-            "Shows a live browser tab. The first viewport of a tab in a frame gets its page; later ones show a placeholder.",
-        )
-    }
-
-    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
-        if !self.allowed {
-            ardia_telemetry::counts::count("shell_tab_viewports_refused");
-            return styled(
-                div().debug_selector(|| "tab-viewport-refused".to_owned()),
-                cx.style,
-            )
-            .into_any_element();
-        }
-        let Some(tab) = cx
-            .prop_str("tabId")
-            .filter(|tab| !tab.is_empty() && tab.len() <= 256)
-        else {
-            return styled(div(), cx.style).into_any_element();
-        };
-        let radius = finite(cx.prop_f64("radius"), 0.0, 64.0, 0.0);
-        styled(div().relative(), cx.style)
-            .child(tab_viewport(TabId::new(tab)).radius(radius))
             .into_any_element()
     }
 }
@@ -609,7 +571,7 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
             .child(spans_text(spans))
             .into_any_element(),
         Block::Paragraph(spans) => div()
-            .text_size(px(13.0))
+            .text_size(px(crate::primitives::tokens::type_size::body()))
             .text_color(text)
             .child(spans_text(spans))
             .into_any_element(),
@@ -617,7 +579,7 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
             .p(px(8.0))
             .rounded(px(6.0))
             .bg(code)
-            .text_size(px(12.0))
+            .text_size(px(crate::primitives::tokens::type_size::small()))
             .font_family("Menlo")
             .text_color(text)
             .child(SharedString::from(body.clone()))
@@ -636,7 +598,7 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
                     .flex()
                     .gap(px(6.0))
                     .pl(px(12.0 * item.depth as f32))
-                    .text_size(px(13.0))
+                    .text_size(px(crate::primitives::tokens::type_size::body()))
                     .text_color(text)
                     .child(div().text_color(muted).child(SharedString::from(marker)))
                     .child(spans_text(&item.spans))
@@ -1264,6 +1226,7 @@ impl NativeWidget for ModalWidget {
             .prop_str("cancelLabel")
             .map(|label| clip(label, 64).to_owned());
         let destructive = cx.prop_bool("destructive").unwrap_or(false);
+        let body_size = px(crate::primitives::tokens::type_size::body());
         let text = color(&cx, "foreground", gpui::white());
         let muted = color(&cx, "muted", text.opacity(0.65));
         let card_bg = color(&cx, "elevated", gpui::black());
@@ -1292,7 +1255,7 @@ impl NativeWidget for ModalWidget {
                     .rounded(px(7.0))
                     .border_1()
                     .border_color(border)
-                    .text_size(px(13.0))
+                    .text_size(body_size)
                     .text_color(text)
                     .cursor_pointer()
                     .on_click(move |_, _, _| {
@@ -1308,7 +1271,7 @@ impl NativeWidget for ModalWidget {
                 .py(px(6.0))
                 .rounded(px(7.0))
                 .bg(confirm_bg)
-                .text_size(px(13.0))
+                .text_size(body_size)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(confirm_fg)
                 .cursor_pointer()
@@ -1333,14 +1296,14 @@ impl NativeWidget for ModalWidget {
             .when(!title.is_empty(), |this| {
                 this.child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(px(crate::primitives::tokens::type_size::title()))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text)
                         .child(title),
                 )
             })
             .when(!message.is_empty(), |this| {
-                this.child(div().text_size(px(13.0)).text_color(muted).child(message))
+                this.child(div().text_size(body_size).text_color(muted).child(message))
             })
             .children(cx.children)
             .child(actions);
@@ -1698,6 +1661,10 @@ fn register_widgets(
     webview: WebViewWidget,
 ) -> Result<(), String> {
     registry.register("NativeSlot", Arc::new(NativeSlotWidget))?;
+    registry.register(
+        "TabThumbnail",
+        Arc::new(thumbnail::TabThumbnailWidget(viewport.allowed)),
+    )?;
     registry.register("TabViewport", Arc::new(viewport))?;
     registry.register("DockArea", Arc::new(DockAreaWidget))?;
     registry.register("LiquidGlass", Arc::new(LiquidGlassWidget))?;

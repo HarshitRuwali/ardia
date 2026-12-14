@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { NightShadeMode } from "./pageMenu";
 import type { PressTarget } from "./pagePrompts";
+import { MENU_ACTIONS, type MenuActionId } from "./menuActionOrder.ts";
 
 export type MenuSite = { host: string | null; isPrivate: boolean; nightShade: NightShadeMode; blockersEnabled: boolean };
 
@@ -17,8 +18,10 @@ type PageUi = {
   menuOpening: number;
   siteSettingsOpening: number;
   menuPage: MenuPage;
+  menuActionOrder: readonly MenuActionId[];
   menuDocked: boolean;
   menuSite: MenuSite | null;
+  menuOpenInAppUrl: string | null;
   menuTranslation: MenuTranslation | null;
   translationAsk: TranslationAsk | null;
   titleFeedback: string | null;
@@ -35,8 +38,10 @@ export const usePageUi = create<PageUi>()(() => ({
   menuOpening: 0,
   siteSettingsOpening: 0,
   menuPage: "main",
+  menuActionOrder: MENU_ACTIONS,
   menuDocked: false,
   menuSite: null,
+  menuOpenInAppUrl: null,
   menuTranslation: null,
   translationAsk: null,
   titleFeedback: null,

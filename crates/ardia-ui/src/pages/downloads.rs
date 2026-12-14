@@ -19,7 +19,7 @@ use gpui::{
 use super::history_model::{host_label, matches_query};
 use super::links::{OpenMode, open_url};
 use super::shell::{PAGE_WIDTH, empty_state, page_frame_with, page_header};
-use crate::host::{NativeMenuItem, UiHost};
+use crate::host::{HostCommand, NativeMenuItem, UiHost};
 use crate::look::Palette;
 
 use crate::primitives::controls::{
@@ -51,9 +51,7 @@ pub const TRASH: &str = if cfg!(target_os = "windows") {
 
 pub const FILE_MANAGER: &str = crate::platform_copy::FILE_MANAGER;
 
-pub fn awaits_keep(download: &Download) -> bool {
-    download.state == DownloadState::Downloading && download.dangerous == Some(true)
-}
+pub use crate::popovers::downloads::awaits_keep;
 
 pub fn format_bytes(bytes: f64) -> String {
     if bytes < 0.0 || !bytes.is_finite() {
@@ -151,6 +149,7 @@ fn window_scope(state: &BrowserState, window: &WindowId) -> Option<WindowScope> 
 
 #[derive(Clone)]
 pub struct ShownDownloads {
+    pub held: bool,
     pub items: Rc<[Download]>,
     pub keys: Rc<[SharedString]>,
     pub revision: u64,
@@ -197,6 +196,7 @@ pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownload
             .map(|download| SharedString::from(download.id.to_string()))
             .collect();
         let shown = ShownDownloads {
+            held: items.iter().any(awaits_keep),
             items,
             keys,
             revision: virtual_list::next_revision(),
@@ -446,7 +446,8 @@ struct Ctx {
 
 impl Ctx {
     fn command(&self, id: &str, command: DownloadCommand) {
-        self.host.download_command(id.to_owned(), command);
+        self.host
+            .send(HostCommand::Download(id.to_owned(), command));
     }
 
     fn remove(&self, id: &str) {
@@ -465,7 +466,9 @@ impl Ctx {
         self.close_menu(cx);
         let id = download.id.as_str();
         match item {
-            DownloadMenuItem::WhenDone => self.host.toggle_open_when_done(id.to_owned()),
+            DownloadMenuItem::WhenDone => self
+                .host
+                .send(HostCommand::ToggleOpenWhenDone(id.to_owned())),
             DownloadMenuItem::Trash => {
                 if let Some(request) = trash_request(download) {
                     trash_download(self.host.as_ref(), request, cx);
@@ -477,8 +480,12 @@ impl Ctx {
             }
             DownloadMenuItem::Pause => self.command(id, DownloadCommand::Pause),
             DownloadMenuItem::Resume => self.command(id, DownloadCommand::Resume),
-            DownloadMenuItem::Open => self.host.open_download(download.path.clone()),
-            DownloadMenuItem::Reveal => self.host.reveal_path(download.path.clone()),
+            DownloadMenuItem::Open => self
+                .host
+                .send(HostCommand::OpenDownload(download.path.clone())),
+            DownloadMenuItem::Reveal => self
+                .host
+                .send(HostCommand::RevealPath(download.path.clone())),
             DownloadMenuItem::CopyLink => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(download.url.clone()));
                 ardia_telemetry::counts::count("url_copies_uncleaned");
@@ -720,7 +727,11 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
                 format!("Show in {FILE_MANAGER}"),
                 &p,
             )
-            .on_click(move |_, _, _| reveal.host.reveal_path(reveal_path.clone()))
+            .on_click(move |_, _, _| {
+                reveal
+                    .host
+                    .send(HostCommand::RevealPath(reveal_path.clone()))
+            })
             .into_any_element(),
         );
     }
@@ -797,8 +808,9 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
                         .when(done, |this| {
                             let path = path.clone();
                             let opener = opener_ctx.clone();
-                            this.cursor_pointer()
-                                .on_click(move |_, _, _| opener.host.open_download(path.clone()))
+                            this.cursor_pointer().on_click(move |_, _, _| {
+                                opener.host.send(HostCommand::OpenDownload(path.clone()))
+                            })
                         })
                         .child(SharedString::from(name)),
                 )

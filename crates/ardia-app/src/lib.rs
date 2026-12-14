@@ -31,6 +31,7 @@ pub mod config_theme;
 pub mod content_blocker;
 pub mod context_menu_share;
 pub mod control_apply;
+pub mod control_apply_closes;
 pub mod control_approvals;
 pub mod control_decide;
 pub mod control_doorbell;
@@ -47,6 +48,7 @@ pub mod control_targets;
 pub mod control_workspace;
 pub mod coordinator;
 mod counted;
+pub mod dock_default;
 pub mod download_hooks;
 pub mod download_mover;
 pub mod download_watch;
@@ -56,10 +58,10 @@ pub mod extension_package;
 pub mod extensions;
 pub mod favicons;
 pub mod file_arms;
-pub mod file_coordination;
+pub use ardia_fs::file_coordination;
 pub mod find_replace;
 pub mod folder_watch;
-pub(crate) mod fs_modes;
+pub(crate) use ardia_fs::fs_modes;
 pub mod full_screen_menu_bar;
 pub mod global_hotkey;
 pub mod gpu_access;
@@ -98,6 +100,8 @@ pub mod linux_page_keys;
 pub mod linux_update_kind;
 #[cfg(target_os = "linux")]
 pub mod linux_updates;
+#[cfg(test)]
+mod little_ardia_prompts_tests;
 pub mod little_handoff;
 pub mod live;
 pub mod load_focus;
@@ -118,6 +122,7 @@ pub mod mouse_shortcuts;
 pub mod mouse_watch;
 #[cfg(unix)]
 pub mod native_messaging;
+pub mod native_popover;
 pub mod native_ui;
 pub mod net;
 pub mod new_tab_links;
@@ -127,7 +132,7 @@ pub mod note_center;
 pub mod notifications;
 pub mod ntp_extras;
 pub mod onboarding_doc;
-pub mod opened_file;
+pub use ardia_import_readers::opened_file;
 pub mod os_secrets;
 pub mod page_actions;
 pub mod page_icons;
@@ -154,7 +159,7 @@ pub mod plugins;
 pub mod pointer_hold;
 pub mod policy;
 #[cfg(unix)]
-pub(crate) mod posix;
+pub(crate) use ardia_fs::posix;
 pub mod power_up;
 pub mod premain;
 pub mod private_folder;
@@ -194,7 +199,7 @@ pub mod shutdown_watchdog;
 pub mod sidebar_edge;
 pub mod site;
 #[cfg(test)]
-pub(crate) mod sparse_files;
+pub(crate) use ardia_fs::sparse_files;
 pub mod spawn;
 pub mod strip_follow;
 pub mod symbols;
@@ -227,6 +232,7 @@ pub use boot::run;
 pub use coordinator::{
     AppCoordinator, CoordinatorConfig, HostedWindow, Presentation, PumpReport, ShellEffect,
 };
+pub(crate) mod desktop_update_worker;
 pub mod synthetic_input;
 pub mod update_cadence;
 #[cfg(target_os = "macos")]
@@ -237,5 +243,6 @@ pub mod webui_import;
 pub mod window_corner;
 pub mod window_frames;
 pub mod window_occlusion;
+mod window_present;
 pub mod window_roles;
 pub mod windows_updates;
