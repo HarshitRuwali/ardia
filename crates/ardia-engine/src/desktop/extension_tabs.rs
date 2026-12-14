@@ -46,7 +46,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         let capabilities = match known {
             Some(known) => known,
             None => {
-                let Ok(info) = self.sync("host.info", json!({}), 0) else {
+                let Ok(info) = self.host_info() else {
                     return false;
                 };
                 let listed: Vec<String> = info

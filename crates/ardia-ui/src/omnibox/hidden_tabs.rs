@@ -32,28 +32,31 @@ pub(super) fn show_hidden_tabs_action(
             Command::ShowHiddenTabs.spec().command_bar_title(None)
         ),
         keywords: keyword_strings(id),
-        hint: keybindings::hint(state, id),
+        hint: None,
         icon: spec_symbol(Command::ShowHiddenTabs, None),
     })
 }
 
 impl CommandPanel {
     pub(super) fn sync_show_hidden_tabs_action(&mut self, state: &BrowserState, window: &WindowId) {
+        let id = Command::ShowHiddenTabs.id();
         let wanted = state
             .window(window.as_str())
-            .and_then(|_| show_hidden_tabs_action(state, window.as_str(), self.offers.hidden_tabs));
-        let id = Command::ShowHiddenTabs.id();
-        let at = self.actions.iter().position(|row| row.id == id);
-        if at.map(|at| &self.actions[at].title) == wanted.as_ref().map(|row| &row.title) {
+            .and_then(|_| show_hidden_tabs_action(state, window.as_str(), self.offers.hidden_tabs))
+            .map(|row| CommandAction {
+                hint: keybindings::hint(state, id),
+                ..row
+            });
+        let at = self.actions.iter().position(|row| row.action().id == id);
+        if at.map(|at| &self.actions[at].action().title) == wanted.as_ref().map(|row| &row.title) {
             return;
         }
-        let actions = Arc::make_mut(&mut self.actions);
-        match (at, wanted) {
-            (Some(at), Some(row)) => actions[at] = row,
+        match (at, wanted.map(PreparedAction::new)) {
+            (Some(at), Some(row)) => self.actions[at] = row,
             (Some(at), None) => {
-                actions.remove(at);
+                self.actions.remove(at);
             }
-            (None, Some(row)) => actions.push(row),
+            (None, Some(row)) => self.actions.push(row),
             (None, None) => {}
         }
     }

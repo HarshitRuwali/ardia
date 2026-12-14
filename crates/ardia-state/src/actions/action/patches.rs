@@ -24,16 +24,6 @@ pub struct PageUpdate {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct GroupPatch {
-    pub name: Option<String>,
-    pub icon: Option<Option<String>>,
-    pub color: Option<Option<GroupColor>>,
-    pub collapsed: Option<bool>,
-    pub pinned: Option<bool>,
-    pub shown_tab_ids: Option<Vec<TabId>>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfilePatch {
     pub name: Option<String>,
     pub color: Option<ProfileColor>,

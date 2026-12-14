@@ -446,7 +446,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `tab.create` | `{key, url?, profile?, container?, background?}`, `{key, lazy: true, url or state, title?, profile?}` (refused with a non-empty `container`) or `{key, adopt}`; `container` is the container id within `profile` (null for the profile's default storage; a request without the field never checks the page's partition); window = parent | `{tab}`, the Chromium tab id as an int32 | `open_tab`, `adopt_tab`, `adopt_offer` | `window_call {op:"openTab", container?}` / `{op:"adoptTab"}` | Win (ordinary tabs); container tabs Linux and Mac only |
 | `tab.show` | `{key, visible, x?, y?, width?, height?, unit?, radius?, holes?}`; frame in the window's DIPs unless `unit:"px"`; `radius` rounds the page's corners; `holes` is a list of `[x, y, width, height, radius?]` in the same units, cut out of the page so app content over it shows through | `{ok: true}` | `show_tab`, `NoteShown`, `ActivateTab`, `PlaceTab` | the tab's view is placed by the app on the Mac | Win |
 | `tab.close` | `{key}` | `{ok}` | `Close`, `CloseNow`, `WindowCommand::Close` | `tab_call {op:"close"}` | Win |
-| `window.hidden` | `{}` | `{window}`, a decimal string in `[2^62, 2^63)` | `create_window` on Linux: a host-side hidden parent that `tab.create` accepts on X11 and Wayland and that is never mapped; `window.op {op:"setInternal"}` answers `{ok}` for it and `window.op {op:"close"}` force-closes the pages it still owns and releases it | an engine window the app never shows | Linux |
+| `window.hidden` | `{}` | `{window}`, a decimal string in `[2^62, 2^63)` | `create_window` on Linux: a host-side hidden parent that `tab.create` accepts on X11 and Wayland and that is never mapped; `window.op {op:"setInternal"}` and `window.op {op:"setAutomation"}` answer `{ok}` for it and `window.op {op:"close"}` force-closes the pages it still owns and releases it | an engine window the app never shows | Linux |
 | `tab.discard` | `{adopt}` | `{ok}` | `refuse_offer`, a failed adopt | refusing a `windowCreatedByEngine` tab | Win |
 | `tab.offerHeard` | `{adopt}` | `{ok}` | marks an offer as seen so the engine doesn't fall back | none | Win |
 | `tab.hitTest` | `{key, x, y}` | `{hit, appHit}` | app drag regions over page content | `ardia_bridge_tab_at` | Win |
@@ -738,11 +738,12 @@ Tabs an extension hid with `chrome.tabs.hide` (`chromium-extension-tabs-hide.pat
   `ExtensionTabUtil::RegisterPendingTabHideDroppedCallback`. The Linux app host and the Windows host then send
   `hiddenByExtension` with the tab's current state, `{hidden: false}` unless another extension hid it, even though
   nothing changed since their last report. On a replacement the Linux app host drops the pending hide itself
-  (`ExtensionTabUtil::ShowTab` on the old contents while the key is still bound to them), because the pending state
-  stays with the old contents (the Windows host and the Mac handle no replacement). The Mac sends its
+  (`DesktopHostCore::ReplaceTabContents` calls `ExtensionTabUtil::ShowTab` on the old contents while the key is still
+  bound to them), because the pending state stays with the old contents (the Windows host and the Mac handle no
+  replacement). The Mac sends its
   `hiddenByExtension` event the same way (`TabBridge` subscribes to both callbacks). So an app that kept a restored tab hidden while `hideForExtension` answered
   `{pending: true}` always hears how it ended.
-- `tab.create {key, lazy: true, ...}` (Linux app host and Windows host, `ac_linux_lazy_tabs.h`) opens a tab for a
+- `tab.create {key, lazy: true, ...}` (Linux app host and Windows host, `ac_desktop_lazy_tabs.h` through `DesktopHostCore::OpenNewTab`) opens a tab for a
   restore without loading it: from `state`, the same base64 tab-history blob the Mac's `restoreTab` takes (version 1,
   selected index, count, then `sessions::SerializedNavigationEntry` pickles), or from `url`, with an optional `title`
   for the selected entry. The host adds it to a hidden hosted window through `chrome::AddRestoredTab` with
@@ -766,7 +767,7 @@ Tabs an extension hid with `chrome.tabs.hide` (`chromium-extension-tabs-hide.pat
   on screen in that app window when the request came is off screen, closed or shown in another window; a tab still on
   screen once the UI task that put the requested tab on screen has ended is a pane the app keeps beside it (a split
   view) and doesn't hold the call. A closed requested tab ends it too, and the host's stop ends every wait
-  (`ac_linux_activation_waits.h`, shared by both hosts). So a `tabs.hide` of the previous tab right after
+  (`ac_desktop_activation_waits.h`, shared by both hosts). So a `tabs.hide` of the previous tab right after
   `tabs.update` resolves is accepted.
 - `TabCommand::ShowHiddenByExtension` (`tab.op showHiddenByExtension`, no fields, `{ok}`) shows the tab, which then
   sends `hiddenByExtension {hidden: false}`; on a tab that isn't hidden it does nothing and sends no event. On the Mac it is the `showHiddenByExtension` tab op (`ArdiaCoreTab`

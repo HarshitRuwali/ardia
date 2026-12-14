@@ -1,11 +1,11 @@
 #include <cstdio>
 #include <optional>
 
-#include "ardia/linux/ac_linux_hidden_tab_report.h"
+#include "ardia/desktop/ac_desktop_hidden_tab_report.h"
 
 namespace {
 
-using ardiacore::linux_app::HiddenTabReport;
+using ardia::desktop::HiddenTabReport;
 
 int failures = 0;
 

@@ -8,9 +8,10 @@
 #include <set>
 #include <string>
 
-#include "ardia/linux/ac_linux_activation_waits.h"
-#include "ardia/linux/ac_linux_lazy_tabs.h"
+#include "ardia/desktop/ac_desktop_activation_waits.h"
+#include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/win/api.h"
+#include "ardia/win/tab_state.h"
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
@@ -39,8 +40,6 @@ class WebContents;
 }
 
 namespace ardia_win {
-
-class TabState;
 
 class Host : public TabStripModelObserver,
              public BrowserCollectionObserver,
@@ -93,6 +92,7 @@ class Host : public TabStripModelObserver,
   struct Hosted {
     HWND parent = nullptr;
     raw_ptr<Profile> profile = nullptr;
+    std::string profile_name;
     std::string shown;
     gfx::Rect place;
   };
@@ -103,7 +103,7 @@ class Host : public TabStripModelObserver,
   void CreateTab(base::DictValue args, HWND parent, Reply reply);
   void CreateTabInProfile(std::string key,
                           std::string url,
-                          std::optional<ardiacore::linux_app::LazyTabHistory> lazy,
+                          std::optional<ardia::desktop::LazyTabHistory> lazy,
                           std::string profile_name,
                           HWND parent,
                           Reply reply,
@@ -140,9 +140,7 @@ class Host : public TabStripModelObserver,
   void ApplyWantedKeyboard(HWND parent);
   std::string KeyboardPage() const;
   void CloseSparePages();
-  void NoteOffer(content::WebContents* contents, HWND parent);
-  void ExpireOffer(int id);
-  void CloseOffered(content::WebContents* contents);
+  void CloseBrowser(Browser* browser);
   void Place(HWND window, const Hosted& hosted);
   void WatchParent(HWND parent);
   void FocusFor(ui::Event* event);
@@ -156,7 +154,9 @@ class Host : public TabStripModelObserver,
                   content::WebContents* contents,
                   int index,
                   bool foreground);
-  std::string NameOf(Profile* profile) const;
+  std::string NameOf(Browser* browser,
+                     TabStripModel* model,
+                     int index) const;
   HWND ShownParentOf(HWND window);
   void PutBack(HWND window);
   void FullscreenLeft(HWND window);
@@ -169,25 +169,11 @@ class Host : public TabStripModelObserver,
   void FinishReadyActivations();
 
   std::map<Browser*, Hosted> hosted_;
-  std::set<Browser*> popup_browsers_;
-  struct Opening {
-    raw_ptr<Browser> browser = nullptr;
-    bool popup = false;
-    base::DictValue bounds;
-  };
-  struct Offer {
-    base::WeakPtr<content::WebContents> contents;
-    HWND parent = nullptr;
-    bool heard = false;
-  };
-  Opening opening_;
-  std::map<int, Offer> offers_;
-  std::set<Browser*> foreign_;
-  std::map<std::string, raw_ptr<content::WebContents>> tabs_;
+  ardia::desktop::DesktopHostCore core_;
   base::CallbackListSubscription tab_hidden_subscription_;
   base::CallbackListSubscription tab_activation_subscription_;
   base::CallbackListSubscription pending_hide_dropped_subscription_;
-  ardiacore::linux_app::ActivationWaits<base::OnceClosure> activation_waits_;
+  ardia::desktop::ActivationWaits<base::OnceClosure> activation_waits_;
   std::map<Profile*, std::string> profile_names_;
   std::set<HWND> parents_;
   std::map<HWND, std::string> keyboard_wanted_;
@@ -195,9 +181,6 @@ class Host : public TabStripModelObserver,
   std::set<HWND> leaving_fullscreen_;
   std::set<HWND> put_back_pending_;
   bool placing_ = false;
-  bool creating_browser_ = false;
-  bool creating_tab_ = false;
-  bool moving_tab_ = false;
   bool started_ = false;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browsers_observation_{this};

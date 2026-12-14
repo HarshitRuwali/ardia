@@ -3,11 +3,11 @@
 #include <string>
 #include <vector>
 
-#include "ardia/linux/ac_linux_activation_waits.h"
+#include "ardia/desktop/ac_desktop_activation_waits.h"
 
 namespace {
 
-using ardiacore::linux_app::ActivationWaits;
+using ardia::desktop::ActivationWaits;
 
 int failures = 0;
 

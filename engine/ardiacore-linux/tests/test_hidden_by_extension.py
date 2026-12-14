@@ -6,6 +6,8 @@ from support import compile_and_run
 ROOT = Path(__file__).resolve().parents[1]
 LINUX = ROOT / 'src/ardia/linux'
 REPO = ROOT.parents[1]
+DESKTOP = REPO / 'engine/ardiacore-desktop/src/ardia/desktop'
+WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 
 
 def body(source, start, end):
@@ -22,6 +24,9 @@ class HiddenTabReportTests(unittest.TestCase):
 class AppHostHiddenByExtensionTests(unittest.TestCase):
     def setUp(self):
         self.host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.observer = (DESKTOP / 'ac_desktop_tab_observer.cc').read_text()
+        self.core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.calls = (DESKTOP / 'ac_desktop_tab_calls.cc').read_text()
 
     def test_the_host_subscribes_once_and_looks_the_tab_up(self):
         self.assertEqual(self.host.count('RegisterTabHiddenChangedCallback('), 1)
@@ -35,46 +40,55 @@ class AppHostHiddenByExtensionTests(unittest.TestCase):
         self.assertIn('observer->SendHiddenByExtension();', changed)
 
     def test_the_observer_sends_the_engine_state_through_its_report(self):
-        send = body(self.host, 'void AppTabObserver::SendHiddenByExtension() {', 'void AppTabObserver::SendHiddenByExtensionNow() {')
+        send = body(self.observer, 'void DesktopTabObserver::SendHiddenByExtension() {', 'void DesktopTabObserver::SendHiddenByExtensionNow() {')
         self.assertIn('if (key_.empty() || !web_contents()) {', send)
         self.assertIn('hidden_report_.Change(\n          extensions::ExtensionTabUtil::IsTabHidden(web_contents()))', send)
         self.assertIn('Send("hiddenByExtension", HiddenByExtensionData(web_contents(), *hidden));', send)
         self.assertLess(send.index('key_.empty()'), send.index('hidden_report_.Change('))
 
-    def test_binding_reports_what_the_host_shows_and_sends_a_hidden_tab_at_once(self):
-        bind = body(self.host, 'AppTabObserver* AppTabObserver::Bind(', 'int AppTabObserver::TabIdOf(')
-        self.assertIn('extensions::ExtensionTabUtil::SetTabShownByHost(\n      contents, ShownByHost(contents).value_or(false));', bind)
-        self.assertIn('observer->SendHiddenByExtension();', bind)
-        self.assertLess(bind.index('observer->key_ = std::move(key);'), bind.index('observer->SendHiddenByExtension();'))
+    def test_attaching_reports_what_the_host_shows_and_sends_a_hidden_tab_at_once(self):
+        attach = body(self.observer, 'DesktopTabObserver* DesktopTabObserver::Attach(', 'int DesktopTabObserver::TabIdOf(')
+        self.assertIn('extensions::ExtensionTabUtil::SetTabShownByHost(\n        contents, ardiacore::ShownByHost(contents).value_or(false));', attach)
+        self.assertIn('observer->SendHiddenByExtension();', attach)
+        self.assertLess(attach.index('observer->key_ = std::move(key);'), attach.index('observer->SendHiddenByExtension();'))
 
     def test_new_contents_take_over_the_report_and_correct_the_app(self):
-        replace = body(self.host, '  void ReplaceTabContents(', '  void OnTabStripModelChanged(')
+        replace = body(self.core, 'void DesktopHostCore::ReplaceTabContents(', 'bool DesktopHostCore::HandleBrowserCreated(')
         continued = replace.index('new_observer->ContinueHiddenReport(*old_observer);')
-        self.assertLess(replace.index('AppTabObserver::Bind(new_contents, key);'), continued)
+        self.assertLess(replace.index('DesktopTabObserver::Attach(new_contents, key, std::move(delegate));'), continued)
         self.assertLess(continued, replace.index('new_observer->SendHiddenByExtension();'))
-        self.assertLess(replace.index('new_observer->SendHiddenByExtension();'), replace.index('NoteTabShownByHost(new_contents, true);'))
+        self.assertLess(replace.index('new_observer->SendHiddenByExtension();'), replace.index('std::move(sync_visibility).Run('))
+        linux_replace = body(self.host, '  void ReplaceTabContents(', '  void OnTabStripModelChanged(')
+        self.assertIn('NoteTabShownByHost(contents, true);', linux_replace)
 
-    def test_the_app_can_show_a_hidden_tab(self):
-        ops = body(self.host, '  void DispatchTabOp(', '    if (op == "closeDevTools") {')
-        self.assertIn('if (op == "showHiddenByExtension") {\n      extensions::ExtensionTabUtil::ShowTab(contents);\n      reply.SendDict(OkDict());', ops)
+    def test_the_app_can_show_a_hidden_tab_on_either_host(self):
+        hide = body(self.calls, 'bool DispatchExtensionHide(', '\n}\n\n}')
+        self.assertIn('if (name == "showHiddenByExtension") {\n    extensions::ExtensionTabUtil::ShowTab(contents);\n    ReplyOk(reply);', hide)
+        for dispatch in ('bool DispatchDesktopTabCall(', 'bool DispatchDesktopTabOp('):
+            entry = self.calls[self.calls.index(dispatch):]
+            entry = entry[:entry.index('return true;\n  }') + len('return true;\n  }')]
+            with self.subTest(dispatch=dispatch):
+                self.assertIn('if (DispatchExtensionHide(contents, ', entry)
 
     def test_the_app_reports_a_page_it_draws_on_and_off_screen_unless_the_host_shows_it(self):
-        ops = body(self.host, '  void DispatchTabOp(', '    if (op == "closeDevTools") {')
-        note = body(ops, 'if (op == "noteAppPageShown") {', '      return;')
+        ops = body(self.host, '  void DispatchTabOp(', '  static void ReadClipboardText(')
+        note = body(ops, 'if (StringArg(args, "op") == "noteAppPageShown") {', '      return;')
         self.assertIn('const bool placed = found != hosted_.end() && found->second.shown == key;', note)
         self.assertIn('if (!placed) {\n        NoteTabShownByHost(contents, shown);', note)
         self.assertIn('NoteActivationShown(\n              key, found != hosted_.end() ? found->second.parent : 0);', note)
         self.assertIn('NoteActivationOffScreen(key);', note)
+        self.assertLess(ops.index('"noteAppPageShown"'), ops.index('DispatchDesktopTabOp('))
         commands = (REPO / 'crates/ardia-engine/src/commands.rs').read_text()
         self.assertIn('Self::NoteAppPageShown { .. } => "noteAppPageShown",', commands)
 
     def test_every_show_and_hide_of_a_page_goes_through_the_host_shown_note(self):
         left = body(self.host, '  void NoteShownTabLeft(', '  void HidePage(')
         self.assertIn('NoteTabShownByHost(shown, false);', left)
-        hide = body(self.host, '  void HidePage(', '  void CreateTab(')
+        hide = body(self.host, '  void HidePage(', '  bool PlacePage(')
         self.assertIn('NoteShownTabLeft(browser, shown);', hide)
         self.assertEqual(self.host.count('NoteTabShownByHost(shown, false);'), 1)
-        self.assertEqual(self.host.count('NoteTabShownByHost(contents, true);'), 1)
+        show = body(self.host, '  base::DictValue ShowTab(', '  base::DictValue CloseTab(')
+        self.assertEqual(show.count('NoteTabShownByHost(contents, true);'), 1)
 
     def test_the_host_shown_note_reaches_the_extension_rule(self):
         shown = (LINUX / 'ac_linux_host_shown.cc').read_text()
@@ -96,11 +110,15 @@ class ActivationWaitsTests(unittest.TestCase):
 class AppHostActivationTests(unittest.TestCase):
     def setUp(self):
         self.host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.observer = (DESKTOP / 'ac_desktop_tab_observer.cc').read_text()
+        self.core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.calls = (DESKTOP / 'ac_desktop_tab_calls.cc').read_text()
 
     def test_the_host_subscribes_once_and_ends_every_wait_when_it_stops(self):
         self.assertEqual(self.host.count('RegisterTabActivationRequestedCallback('), 1)
         start = body(self.host, '  bool StartLibrary(', '    dlerror();')
         self.assertIn('&LinuxAppHost::OnTabActivationRequested,\n                                weak_factory_.GetWeakPtr()', start)
+        self.assertIn('core_.set_tab_gone(base::BindRepeating(&LinuxAppHost::NoteActivationGone,', start)
         stop = body(self.host, '  void StopLibrary() {', '  void SetEventSink(')
         self.assertIn('tab_activation_subscription_ = {};', stop)
         self.assertIn('activation_waits_.TakeAll()', stop)
@@ -109,30 +127,35 @@ class AppHostActivationTests(unittest.TestCase):
         request = body(self.host, '  void OnTabActivationRequested(', '  void NoteActivationShown(')
         self.assertIn('found->second.shown == observer->key()) {\n      std::move(done).Run();\n      return;', request)
         self.assertIn('if (hosted.parent == window && !hosted.shown.empty()) {', request)
-        self.assertIn('observer->Send(linux_app::kActivationRequestedEvent, base::DictValue());', request)
+        self.assertIn('observer->Send(ardia::desktop::kActivationRequestedEvent,\n                   base::DictValue());', request)
         shown = body(self.host, '  void NoteActivationShown(', '  void NoteActivationOffScreen(')
         self.assertIn('base::BindOnce(&LinuxAppHost::SettleActivation,', shown)
 
     def test_every_show_hide_and_close_reaches_the_waits(self):
         show = body(self.host, '  base::DictValue ShowTab(', '  base::DictValue CloseTab(')
         self.assertLess(show.index('NoteTabShownByHost(contents, true);'), show.index('NoteActivationShown(key, parent);'))
-        hide = body(self.host, '  void HidePage(', '  void CreateTab(')
+        hide = body(self.host, '  void HidePage(', '  bool PlacePage(')
         self.assertIn('NoteActivationOffScreen(was_shown);', hide)
-        close = body(self.host, '  base::DictValue CloseTab(', '  base::DictValue DiscardOffer(')
-        self.assertIn('NoteActivationGone(key);', close)
-        destroyed = body(self.host, '  void TabDestroyed(AppTabObserver* observer) {', ' private:')
-        self.assertIn('NoteActivationGone(observer->key());', destroyed)
-        removed = body(self.host, '    if (change.type() == TabStripModelChange::kRemoved) {', '        observer->ReleaseKey();\n        auto tab')
-        self.assertNotIn('NoteActivationGone', removed)
-        removed = body(self.host, '        observer->ReleaseKey();\n        auto tab = tabs_.find(key);', '    }\n  }')
-        self.assertIn('NoteActivationGone(key);', removed)
+        gone = body(self.core, 'void DesktopHostCore::NoteTabGone(', 'void DesktopHostCore::TabDestroyed(')
+        self.assertIn('tab_gone_.Run(key);', gone)
+        destroyed = body(self.core, 'void DesktopHostCore::TabDestroyed(', 'Browser* DesktopHostCore::CreateHostedBrowser(')
+        self.assertLess(destroyed.index("observer->key().empty()"), destroyed.index('NoteTabGone(observer->key());'))
+        close = body(self.core, 'base::DictValue DesktopHostCore::CloseTab(', 'void DesktopHostCore::DeleteClosedTab(')
+        self.assertEqual(close.count('NoteTabGone(key);'), 2)
+        self.assertEqual(close.count('tabs_.erase(key);'), 2)
+        forced = body(self.core, 'void DesktopHostCore::ForceCloseBrowser(', 'DesktopOpenedTab DesktopHostCore::BuildOpenedTab(')
+        self.assertLess(forced.index('tabs_.erase(tab);'), forced.index('NoteTabGone(observer->key());'))
+        self.assertLess(forced.index('NoteTabGone(observer->key());'), forced.index('observer->ReleaseKey();'))
+        removed = body(self.core, 'void DesktopHostCore::HandleTabRemoved(', '\n}\n\n}')
+        self.assertLess(removed.index('tabs_.erase(tab);'), removed.index('NoteTabGone(key);'))
+        replace = body(self.core, 'void DesktopHostCore::ReplaceTabContents(', 'bool DesktopHostCore::HandleBrowserCreated(')
+        self.assertNotIn('NoteTabGone', replace)
 
     def test_the_hidden_report_names_the_extension_and_the_app_can_hide_for_one(self):
-        data = body(self.host, 'base::DictValue HiddenByExtensionData(', 'void AppTabObserver::SendHiddenByExtension() {')
+        data = body(self.observer, 'base::DictValue HiddenByExtensionData(', 'void DesktopTabObserver::SendHiddenByExtension() {')
         self.assertIn('extensions::ExtensionTabUtil::GetTabHiddenBy(contents);\n      hidden && extension) {\n    data.Set("extension", *extension);', data)
-        ops = body(self.host, '  void DispatchTabOp(', '    if (op == "closeDevTools") {')
-        hide = body(ops, 'if (op == "hideForExtension") {', '      return;')
-        self.assertIn('HideTabForExtension(\n              contents, StringArg(args, "extension"));', hide)
+        hide = body(self.calls, 'if (name == "hideForExtension") {', '    return true;')
+        self.assertIn('HideTabForExtension(\n        contents, StringArg(args, "extension"));', hide)
         self.assertIn('answer.Set("hidden", result == HideResult::kHidden);', hide)
         self.assertIn('answer.Set("pending", result == HideResult::kPending);', hide)
 
@@ -141,7 +164,7 @@ class AppHostActivationTests(unittest.TestCase):
         self.assertIn('"hideForExtension"', commands)
         desktop = (REPO / 'crates/ardia-engine/src/desktop.rs').read_text()
         self.assertIn('"activationRequested"', desktop)
-        waits = (LINUX / 'ac_linux_activation_waits.h').read_text()
+        waits = (DESKTOP / 'ac_desktop_activation_waits.h').read_text()
         self.assertIn('kActivationRequestedEvent[] = "activationRequested";', waits)
 
 
@@ -149,9 +172,9 @@ class PendingHideDroppedTests(unittest.TestCase):
     def setUp(self):
         self.host = (LINUX / 'ac_linux_app_host.cc').read_text()
         self.patch = (REPO / 'engine/patches/chromium-extension-tabs-hide.patch').read_text()
-        win = REPO / 'scripts/windows/engine/src/ardia/win'
-        self.win_host = (win / 'host.cc').read_text()
-        self.win_tab_state = (win / 'tab_state.cc').read_text()
+        self.win_host = (WIN / 'host.cc').read_text()
+        self.observer = (DESKTOP / 'ac_desktop_tab_observer.cc').read_text()
+        self.core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
         self.mac_bridge = (REPO / 'engine/ardiacore/src/ardia/core/ac_tab_bridge.mm').read_text()
 
     def test_every_drop_of_a_pending_hide_tells_the_hosts(self):
@@ -169,8 +192,8 @@ class PendingHideDroppedTests(unittest.TestCase):
         self.assertEqual(restorer.count('RemoveUserData(PendingTabHide::UserDataKey())'), 1)
 
     def test_replaced_contents_drop_a_pending_hide_before_the_key_moves(self):
-        replace = body(self.host, '  void ReplaceTabContents(', '  void OnTabStripModelChanged(')
-        drop = replace.index('if (!extensions::ExtensionTabUtil::IsTabHidden(old_contents)) {\n      extensions::ExtensionTabUtil::ShowTab(old_contents);')
+        replace = body(self.core, 'void DesktopHostCore::ReplaceTabContents(', 'bool DesktopHostCore::HandleBrowserCreated(')
+        drop = replace.index('if (!extensions::ExtensionTabUtil::IsTabHidden(old_contents)) {\n    extensions::ExtensionTabUtil::ShowTab(old_contents);')
         self.assertLess(drop, replace.index('old_observer->ReleaseKey();'))
         self.assertLess(replace.index('const std::string key = old_observer->key();'), drop)
 
@@ -178,21 +201,21 @@ class PendingHideDroppedTests(unittest.TestCase):
         self.assertEqual(self.host.count('RegisterPendingTabHideDroppedCallback('), 1)
         dropped = body(self.host, '  void OnPendingTabHideDropped(', '  void OnTabActivationRequested(')
         self.assertIn('observer->SendHiddenByExtensionNow();', dropped)
-        now = body(self.host, 'void AppTabObserver::SendHiddenByExtensionNow() {', 'void AppTabObserver::ContinueHiddenReport(')
+        now = body(self.observer, 'void DesktopTabObserver::SendHiddenByExtensionNow() {', 'void DesktopTabObserver::ContinueHiddenReport(')
         self.assertIn('hidden_report_.Change(hidden);\n  Send("hiddenByExtension", HiddenByExtensionData(web_contents(), hidden));', now)
         stop = body(self.host, '  void StopLibrary() {', '  void SetEventSink(')
         self.assertIn('pending_hide_dropped_subscription_ = {};', stop)
         self.assertEqual(self.win_host.count('RegisterPendingTabHideDroppedCallback('), 1)
         self.assertIn('state->SendHiddenByExtensionNow();', self.win_host)
-        self.assertIn('hidden_report_.Change(hidden);\n  Send("hiddenByExtension", HiddenByExtensionData(web_contents(), hidden));', self.win_tab_state)
         self.assertIn('RegisterPendingTabHideDroppedCallback(\n          base::BindRepeating(&TabBridge::OnHiddenByExtensionChanged,', self.mac_bridge)
 
 
 class LazyTabTests(unittest.TestCase):
     def setUp(self):
         self.host = (LINUX / 'ac_linux_app_host.cc').read_text()
-        self.lazy = (LINUX / 'ac_linux_lazy_tabs.h').read_text()
-        self.win_host = (REPO / 'scripts/windows/engine/src/ardia/win/host.cc').read_text()
+        self.lazy = (DESKTOP / 'ac_desktop_lazy_tabs.h').read_text()
+        self.core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.win_host = (WIN / 'host.cc').read_text()
 
     def test_a_lazy_tab_is_restored_without_a_load(self):
         self.assertIn('chrome::RestoredTabLoadPolicy::kDeferUntilActivation);', self.lazy)
@@ -200,15 +223,15 @@ class LazyTabTests(unittest.TestCase):
         self.assertIn('kLazyTabsCapability[] = "ArdiaShell.lazyTabs";', self.lazy)
         create = body(self.host, '  void CreateTab(base::DictValue args', '  void FinishCreateTab(')
         lazy_branch = create[create.index('if (args.FindBool("lazy").value_or(false)) {'):]
-        self.assertLess(lazy_branch.index('reply.SendError("a lazy tab can\'t open in a container");'), lazy_branch.index('lazy = linux_app::LazyTabHistoryFrom(args);'))
+        self.assertLess(lazy_branch.index('reply.SendError("a lazy tab can\'t open in a container");'), lazy_branch.index('lazy = ardia::desktop::LazyTabHistoryFrom(args);'))
         self.assertIn('reply.SendError("a lazy tab needs a saved state or a url");', create)
-        finish = body(self.host, '  void FinishCreateTab(', '  base::DictValue ShowTab(')
-        self.assertLess(finish.index('base::AutoReset<bool> creating(&creating_tab_, true);'), finish.index('contents = linux_app::AddLazyTab(browser, *lazy);'))
-        self.assertIn('if (url.empty() && !lazy) {', finish)
+        opened = body(self.core, 'content::WebContents* DesktopHostCore::OpenNewTab(', 'base::DictValue DesktopHostCore::CloseTab(')
+        self.assertLess(opened.index('base::AutoReset<bool> creating(&creating_tab_, true);'), opened.index('contents = AddLazyTab(browser, *lazy);'))
+        self.assertIn('if (url.empty() && !lazy) {', opened)
         for source in (self.host, self.win_host):
-            self.assertIn('lazy = ', source)
-            self.assertIn('AddLazyTab(browser, *lazy)', source)
-            self.assertIn('kLazyTabsCapability', source)
+            self.assertIn('lazy = ardia::desktop::LazyTabHistoryFrom(args);', source)
+            opening = source[source.index('core_.OpenNewTab('):]
+            self.assertIn('std::string(), lazy,' if source is self.win_host else 'container, lazy,', opening[:opening.index(';')])
 
     def test_showing_a_lazy_tab_loads_it(self):
         show = body(self.host, '  base::DictValue ShowTab(', '  base::DictValue CloseTab(')
@@ -216,29 +239,27 @@ class LazyTabTests(unittest.TestCase):
         win_show = body(self.win_host, 'base::DictValue Host::ShowTab(', 'base::DictValue Host::CloseTab(')
         self.assertIn('contents->GetController().LoadIfNecessary();', win_show)
 
-    def test_the_hosts_advertise_lazy_tabs_in_host_info(self):
-        info = body(self.host, '  base::DictValue HostInfo() const {', '  base::DictValue ListTabs() const {')
-        self.assertIn('result.Set("capabilities",\n               base::ListValue().Append(linux_app::kLazyTabsCapability));', info)
-        win_info = body(self.win_host, 'base::DictValue Host::Info() {', '  return result;')
-        self.assertIn('result.Set("capabilities", base::ListValue().Append(', win_info)
+    def test_both_hosts_advertise_lazy_tabs_in_host_info(self):
+        info = body(self.core, 'base::DictValue DesktopHostCore::BuildHostInfo(', '  return result;')
+        self.assertIn('result.Set("capabilities", base::ListValue().Append(kLazyTabsCapability));', info)
+        self.assertIn('core_.BuildHostInfo(params)', body(self.host, '  base::DictValue HostInfo() const {', '  base::DictValue ListTabs() const {'))
+        self.assertIn('core_.BuildHostInfo(params)', body(self.win_host, 'base::DictValue Host::Info() {', '  return result;'))
 
 
 class WindowsHostActivationTests(unittest.TestCase):
     def setUp(self):
-        win = REPO / 'scripts/windows/engine/src/ardia/win'
-        self.host = (win / 'host.cc').read_text()
-        self.tab_state = (win / 'tab_state.cc').read_text()
+        self.host = (WIN / 'host.cc').read_text()
+        self.calls = (DESKTOP / 'ac_desktop_tab_calls.cc').read_text()
 
     def test_the_windows_host_follows_the_same_waits(self):
         self.assertEqual(self.host.count('RegisterTabActivationRequestedCallback('), 1)
+        self.assertIn('core_.set_tab_gone(base::BindRepeating(&Host::NoteActivationGone,', self.host)
         show = body(self.host, 'base::DictValue Host::ShowTab(', 'base::DictValue Host::CloseTab(')
         self.assertIn('NoteActivationShown(key, parent);', show)
         hide = body(self.host, 'void Host::Hide(Browser* browser, Hosted& hosted) {', 'void Host::GiveKeyboard(')
         self.assertIn('NoteActivationOffScreen(was_shown);', hide)
-        self.assertIn('NoteActivationGone(key);', body(self.host, 'base::DictValue Host::CloseTab(', 'std::optional<base::DictValue> Host::CallTab('))
-        self.assertIn('NoteActivationGone(state->key());', body(self.host, 'void Host::TabDestroyed(', 'void Host::ParentDestroying('))
-        self.assertIn('} else if (method == "hideForExtension") {', self.host)
-        self.assertIn('data.Set("extension", *extension);', self.tab_state)
+        self.assertIn('state->Send(ardia::desktop::kActivationRequestedEvent, base::DictValue());', self.host)
+        self.assertIn('if (name == "hideForExtension") {', self.calls)
 
 
 class LegacyHostHiddenByExtensionTests(unittest.TestCase):

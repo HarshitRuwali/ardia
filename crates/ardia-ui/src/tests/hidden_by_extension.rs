@@ -41,10 +41,9 @@ fn shown_on_request(browser: &Browser) -> Vec<Vec<TabId>> {
 
 fn hidden_tabs_row(browser: &Browser) -> Option<String> {
     let state = browser.state();
-    crate::omnibox::command_actions(
+    crate::omnibox::window_actions(
         &state,
         Some(browser.window.as_str()),
-        false,
         browser.host.shows_hidden_tabs(),
     )
     .into_iter()
@@ -82,7 +81,8 @@ fn the_command_bar_offers_show_hidden_tabs_with_a_count_only_while_tabs_are_hidd
         hidden_tabs_row(&browser).as_deref(),
         Some("Show Hidden Tabs (2)")
     );
-    let catalog_only = crate::omnibox::command_actions(&browser.state(), None, false, true);
+    let mut catalog_only = crate::omnibox::base_actions(false);
+    catalog_only.extend(crate::omnibox::window_actions(&browser.state(), None, true));
     assert!(
         !catalog_only
             .iter()

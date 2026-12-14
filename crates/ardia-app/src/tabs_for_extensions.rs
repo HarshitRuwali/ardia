@@ -655,7 +655,7 @@ mod tests {
         let l = launch(saved_session(0), None, |_| {});
         assert!(l.lazy_opens().is_empty());
         with_extension(&l.engine);
-        l.app.extensions_changed();
+        l.app.extensions_changed(None);
         l.settle();
         assert_eq!(l.lazy_urls(), opened_by_extensions());
     }
@@ -725,7 +725,7 @@ mod tests {
         );
         l.engine
             .set_service_handler("ac_extensions_list", |_, _| Ok(listing(Vec::new())));
-        l.app.extensions_changed();
+        l.app.extensions_changed(None);
         l.settle();
         assert!(
             read_profiles(data.path()).is_empty(),

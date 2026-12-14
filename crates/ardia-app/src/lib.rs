@@ -123,6 +123,7 @@ pub mod mouse_shortcuts;
 pub mod mouse_watch;
 #[cfg(unix)]
 pub mod native_messaging;
+pub mod native_popover;
 pub mod native_ui;
 pub mod net;
 pub mod new_tab_links;
@@ -232,6 +233,7 @@ pub use boot::run;
 pub use coordinator::{
     AppCoordinator, CoordinatorConfig, HostedWindow, Presentation, PumpReport, ShellEffect,
 };
+pub(crate) mod desktop_update_worker;
 pub mod synthetic_input;
 pub mod update_cadence;
 #[cfg(target_os = "macos")]
@@ -242,5 +244,6 @@ pub mod webui_import;
 pub mod window_corner;
 pub mod window_frames;
 pub mod window_occlusion;
+mod window_present;
 pub mod window_roles;
 pub mod windows_updates;

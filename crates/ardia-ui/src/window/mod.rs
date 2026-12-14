@@ -37,6 +37,7 @@ pub mod switch_hold;
 mod tab_moves;
 pub mod viewport_devtools;
 pub mod viewport_focus;
+pub mod viewport_release;
 pub mod viewports;
 
 use std::collections::HashMap;
