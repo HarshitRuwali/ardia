@@ -299,8 +299,8 @@ pub fn inked_svg_icon(image: &Arc<Image>, ink: gpui::Hsla) -> Arc<Image> {
         .filter(|inked| inked.as_bytes() != image.bytes.as_slice())
         .filter(|inked| flat_svg_tree(inked.as_bytes()).is_some())
         .map(|inked| Arc::new(Image::from_bytes(ImageFormat::Svg, inked.into_bytes())));
-    let bytes = std::mem::size_of::<(u64, [u8; 4])>()
-        + inked.as_ref().map_or(0, |inked| inked.bytes.len());
+    let bytes =
+        std::mem::size_of::<(u64, [u8; 4])>() + inked.as_ref().map_or(0, |inked| inked.bytes.len());
     inked_svg_icons()
         .lock()
         .insert_sized(key, inked.clone(), bytes);
