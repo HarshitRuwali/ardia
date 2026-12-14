@@ -28,6 +28,9 @@ pub fn launch_window_switch(switches: &[impl AsRef<str>]) -> Option<LaunchWindow
         let switch = switch
             .as_ref()
             .trim_matches(|c: char| c.is_ascii_whitespace());
+        if switch == "--" {
+            break;
+        }
         let Some(name) = switch
             .strip_prefix("--")
             .or_else(|| switch.strip_prefix('-'))
@@ -220,6 +223,9 @@ impl AppCoordinator {
         mut rest: VecDeque<String>,
         verdict: Option<Opening>,
     ) -> Result<WindowLinks, ControlError> {
+        if self.is_shutting_down() {
+            return Err(ControlError::new("failed", QUITTING));
+        }
         match admitted_first(first, verdict) {
             Some(first) => {
                 rest.push_front(first);
@@ -240,18 +246,18 @@ impl AppCoordinator {
         let failed = |problem: ardia_state::actions::ActionError| {
             ControlError::new("failed", problem.to_string())
         };
-        let opened = self
-            .dispatch_action(Action::OpenWindow {
-                kind: if private {
-                    WindowKind::Incognito
-                } else {
-                    WindowKind::Main
-                },
-                profile: None,
-                url: targets.next(),
-                frame: None,
-            })
-            .map_err(failed)?;
+        let first = Action::OpenWindow {
+            kind: if private {
+                WindowKind::Incognito
+            } else {
+                WindowKind::Main
+            },
+            profile: None,
+            url: targets.next(),
+            frame: None,
+        };
+        let opened =
+            crate::control_decide::passing_gate(|| self.dispatch_action(first)).map_err(failed)?;
         let window = opened
             .window
             .ok_or_else(|| ControlError::new("failed", "no window opened"))?;
@@ -666,6 +672,16 @@ mod tests {
             (vec!["incognito"], None),
             (vec!["---incognito"], None),
             (vec!["--Incognito"], None),
+            (vec!["--", "--incognito"], None),
+            (vec![" -- ", "--new-window"], None),
+            (
+                vec!["--incognito", "--", "--new-window"],
+                Some(LaunchWindow::Private),
+            ),
+            (
+                vec!["--new-window", "--", "--incognito"],
+                Some(LaunchWindow::New),
+            ),
         ] {
             assert_eq!(launch_window_switch(&switches), asked, "{switches:?}");
         }
@@ -820,6 +836,63 @@ mod tests {
             [vec!["https://b.test/private".to_owned()]],
             "tab.opening never applies to private windows"
         );
+    }
+
+    #[test]
+    fn a_decided_first_link_that_is_the_home_page_is_not_asked_again() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("dir");
+        let app = app_with_hooks(
+            dir.path(),
+            json!({ "hooks": [
+                { "name": "Home", "on": "tab.opening", "match": ["*://a.test/*"],
+                  "rewrite": [{ "match": "*://a.test/*", "to": "https://home.test" }] },
+                { "name": "NoHome", "on": "tab.opening", "match": ["*://home.test*"], "cancel": true }
+            ] }),
+        );
+        app.dispatch_action(ardia_state::actions::Action::UpdateSettings {
+            patch: SettingsPatch::new().set("newTabUrl", "home.test"),
+            from_sync: false,
+        })
+        .unwrap();
+        settle(&app);
+        assert_eq!(
+            ardia_state::new_tab_home::home_url(&app.store().snapshot().settings).as_deref(),
+            Some("https://home.test")
+        );
+        let before = windows(&app, WindowKind::Main).len();
+        assert_eq!(
+            app.answer_control("open_window", &json!({ "urls": ["https://a.test/"] }))
+                .unwrap(),
+            json!({ "opened": true, "links": 1 })
+        );
+        settle(&app);
+        let main = windows(&app, WindowKind::Main);
+        assert_eq!(main.len(), before + 1);
+        let (_, urls) = main.last().unwrap();
+        assert_eq!(urls.len(), 1);
+        assert!(
+            urls[0].starts_with("https://home.test"),
+            "the rewritten link opens as decided, not asked again as the home page: {urls:?}"
+        );
+    }
+
+    #[test]
+    fn a_link_decided_after_quit_begins_opens_no_window() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let before = app.store().snapshot().window_order.len();
+        app.begin_shutdown();
+        let refused = app
+            .open_decided_window(
+                "https://a.test/".to_owned(),
+                std::collections::VecDeque::new(),
+                None,
+            )
+            .err()
+            .expect("a window decided after quit begins doesn't open");
+        assert_eq!(refused.message, crate::control_protocol::QUITTING);
+        assert_eq!(app.store().snapshot().window_order.len(), before);
     }
 
     fn incognito_urls(app: &AppCoordinator) -> Vec<Vec<String>> {
