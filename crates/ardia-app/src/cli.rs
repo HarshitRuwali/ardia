@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 
 use ardia_engine::LaunchOptions;
 
+use crate::cli_args::{
+    is_cocoa_default, is_single_dash_launch_window, is_single_dash_user_data_dir,
+};
+
 pub const DATA_DIR_ENV: &str = "ARDIA_DATA_DIR";
 pub const BACKGROUND_ENV: &str = "ARDIA_BACKGROUND";
 pub const MOCK_ENGINE_ENV: &str = "ARDIA_MOCK_ENGINE";
@@ -196,18 +200,6 @@ fn open_url_arg(arg: &str) -> Option<String> {
         return Some(arg.to_owned());
     }
     local_path_to_file_url(arg)
-}
-
-fn is_single_dash_launch_window(arg: &str) -> bool {
-    arg.starts_with('-')
-        && crate::launch_open::launch_window_switch(std::slice::from_ref(&arg)).is_some()
-}
-
-fn is_cocoa_default(arg: &str) -> bool {
-    let mut chars = arg.chars();
-    chars.next() == Some('-')
-        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && !arg.starts_with("-psn_")
 }
 
 pub const DEV_BUNDLE_ID: &str = "dev.ardia.browser";
@@ -448,10 +440,6 @@ fn named_engine_dir(switch: &str) -> Option<PathBuf> {
         .or_else(|| switch.strip_prefix("-user-data-dir="))
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-}
-
-fn is_single_dash_user_data_dir(arg: &str) -> bool {
-    arg == "-user-data-dir" || arg.starts_with("-user-data-dir=")
 }
 
 pub const PIPE_REFUSAL: &str = "\
