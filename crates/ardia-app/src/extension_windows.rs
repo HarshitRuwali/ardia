@@ -55,7 +55,7 @@ fn engine_tab_order(
         .iter()
         .filter_map(|id| state.tab(id.as_str()))
         .filter(|tab| tab.window_id == window.id)
-        .partition(|tab| tab.is_pinned());
+        .partition(|tab| state.in_pinned_container(tab.id.as_str()));
     pinned
         .into_iter()
         .chain(rest)
@@ -220,6 +220,7 @@ impl AppCoordinator {
             return;
         }
         let focused = self.extension_focused_window(state);
+        let platform_focused = self.platform_focus_window();
         let mut orphaned: Vec<String> = Vec::new();
         let mut changed: Vec<(WindowId, ExtensionWindow, Vec<String>)> = {
             let mut bridge = self.bridge.lock();
@@ -268,7 +269,9 @@ impl AppCoordinator {
                         .get(id)
                         .into_iter()
                         .flatten()
-                        .filter(|pending| pending.settled_by(wanted.state, wanted.focused))
+                        .filter(|pending| {
+                            pending.settled_by(wanted.state, platform_focused.as_ref() == Some(id))
+                        })
                         .map(|pending| pending.request.clone())
                         .collect();
                     (bridge.extension_windows.sent.get(id) != Some(&wanted) || !done.is_empty())

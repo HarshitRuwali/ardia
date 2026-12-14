@@ -230,15 +230,24 @@ inline std::vector<Event> Diff(const Snapshot& before,
       events.push_back({.change = Change::kWindowCreated, .window = window.id});
     }
   }
+  std::map<int, std::vector<int>> sources;
+  for (const WindowState& window : before.windows) {
+    sources[window.id] = window.tabs;
+  }
   for (const WindowState& window : after.windows) {
     for (size_t index = 0; index < window.tabs.size(); ++index) {
       const int tab = window.tabs[index];
-      const auto [old_window, old_index] = before.Locate(tab);
+      const int old_window = before.Locate(tab).first;
       if (old_window != kNoWindow && old_window != window.id) {
+        std::vector<int>& source = sources[old_window];
+        const auto left = std::find(source.begin(), source.end(), tab);
         events.push_back({.change = Change::kDetached,
                           .window = old_window,
                           .tab = tab,
-                          .index = old_index});
+                          .index = static_cast<int>(left - source.begin())});
+        if (left != source.end()) {
+          source.erase(left);
+        }
       }
       if ((old_window != kNoWindow && old_window != window.id) ||
           (old_window == kNoWindow && arrived.contains(tab))) {
@@ -254,19 +263,6 @@ inline std::vector<Event> Diff(const Snapshot& before,
     if (!old) {
       continue;
     }
-    std::vector<int> stayed;
-    std::vector<int> old_positions;
-    std::vector<int> new_positions;
-    for (size_t index = 0; index < window.tabs.size(); ++index) {
-      auto found = std::find(old->tabs.begin(), old->tabs.end(), window.tabs[index]);
-      if (found != old->tabs.end()) {
-        stayed.push_back(window.tabs[index]);
-        old_positions.push_back(static_cast<int>(found - old->tabs.begin()));
-        new_positions.push_back(static_cast<int>(index));
-      }
-    }
-    const std::vector<size_t> kept = LongestIncreasingRun(old_positions);
-    std::set<size_t> in_place(kept.begin(), kept.end());
     std::vector<int> working;
     for (int tab : old->tabs) {
       if (std::find(window.tabs.begin(), window.tabs.end(), tab) !=
@@ -283,24 +279,36 @@ inline std::vector<Event> Diff(const Snapshot& before,
                        tab);
       }
     }
-    for (size_t i = 0; i < stayed.size(); ++i) {
-      if (in_place.contains(i)) {
+    std::map<int, int> final_index;
+    for (size_t index = 0; index < window.tabs.size(); ++index) {
+      final_index[window.tabs[index]] = static_cast<int>(index);
+    }
+    std::vector<int> positions;
+    for (int tab : working) {
+      positions.push_back(final_index[tab]);
+    }
+    std::set<int> in_place;
+    for (size_t kept : LongestIncreasingRun(positions)) {
+      in_place.insert(working[kept]);
+    }
+    for (size_t index = 0; index < window.tabs.size(); ++index) {
+      const int tab = window.tabs[index];
+      if (in_place.contains(tab)) {
         continue;
       }
-      const auto from = std::find(working.begin(), working.end(), stayed[i]);
+      const auto from = std::find(working.begin(), working.end(), tab);
       const int from_index = static_cast<int>(from - working.begin());
       working.erase(from);
-      const size_t final_index = static_cast<size_t>(new_positions[i]);
       int to_index = 0;
-      if (final_index > 0) {
+      if (index > 0) {
         const auto after = std::find(working.begin(), working.end(),
-                                     window.tabs[final_index - 1]);
+                                     window.tabs[index - 1]);
         to_index = static_cast<int>(after - working.begin()) + 1;
       }
-      working.insert(working.begin() + to_index, stayed[i]);
+      working.insert(working.begin() + to_index, tab);
       events.push_back({.change = Change::kMoved,
                         .window = window.id,
-                        .tab = stayed[i],
+                        .tab = tab,
                         .index = from_index,
                         .to_index = to_index});
     }
