@@ -25,12 +25,15 @@ use crate::sidebar::EmptyFieldButtons;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
+mod new_tab;
 mod pane;
 mod trailing;
 
 use crate::chrome_slots::{self, SlotId};
 use trailing::{leading_width, slot_needed, trailing, trailing_row};
 
+use new_tab::new_tab_items;
+pub use new_tab::new_tab_menus;
 use pane::pane_buttons;
 pub use pane::{
     PaneBadges, PaneControlLook, PaneOverflow, empty_pane_height, has_lower_row, lower_pane_bar,
@@ -1379,39 +1382,6 @@ pub(crate) fn sidebar_field_items(
         overflow: true,
         ..items
     }
-}
-
-fn new_tab_items(
-    casting: bool,
-    actions: usize,
-    slots: usize,
-    menus: EmptyFieldButtons,
-) -> TrailingItems {
-    let pinned = minimum_slots(casting, actions);
-    let menu = menus.extensions && slots > pinned;
-    let bookmarks = menus.bookmarks && slots > pinned + usize::from(menu);
-    let rest = slots - usize::from(bookmarks);
-    let items = if menu {
-        TrailingItems {
-            bookmarks: false,
-            cast: casting,
-            actions: actions.min(rest - usize::from(casting) - 1),
-            overflow: true,
-        }
-    } else {
-        trailing_items(casting, actions, rest)
-    };
-    TrailingItems { bookmarks, ..items }
-}
-
-pub fn new_tab_menus(c: &Chrome, tab: Option<&Tab>, in_split: bool) -> EmptyFieldButtons {
-    if in_split || tab.is_none() || !is_new_tab_page(tab) || c.shows_extension_new_tab_page(tab) {
-        return EmptyFieldButtons::default();
-    }
-    crate::sidebar::empty_field_buttons(
-        ardia_state::shortcuts::Platform::current(),
-        c.state.settings.show_bookmarks,
-    )
 }
 
 pub fn sidebar_field_has_accessories(c: &Chrome, menu: bool) -> bool {
