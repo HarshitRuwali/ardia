@@ -120,6 +120,7 @@ struct ArdiaApp: App {
             .environment(\.mediaPreferences, mediaPreferences)
             .environment(\.onboardingSettings, live?.onboarding)
             .environment(\.pageMenuSource, live?.pageMenu)
+            .environment(\.designSystemGallery, BuildFlags.isTestBuild ? .designSystemGallery : nil)
             .modifier(VisibleTabEntity(model: model))
         }
       }
@@ -138,6 +139,7 @@ struct ArdiaApp: App {
       }
       .onChange(of: scenePhase, initial: true) { _, phase in live?.scenePhaseChanged(phase) }
       .onChange(of: mediaPreferences, initial: true) { _, preferences in WebSession.shared.mediaPreferences = preferences }
+      .onChange(of: live?.settings.bool(.miniPlayerEverySpace) ?? false, initial: true) { _, everySpace in model.miniPlayerEverySpace = everySpace }
     }
     .commands { BrowserCommands(keys: BrowserKeyCommands(controller: deck)) }
   }
@@ -171,6 +173,7 @@ extension ShellFeatures {
       case .reader, .browseForMe, .scanner: AnyView(ReaderRoot(route: route))
       }
     },
-    onboarding: { AnyView(OnboardingRoot()) }
+    onboarding: { AnyView(OnboardingRoot()) },
+    miniPlayer: { AnyView(MiniPlayerLayer()) }
   )
 }
