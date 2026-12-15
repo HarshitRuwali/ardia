@@ -3013,39 +3013,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                     Err(EngineError::UnknownTab(tab))
                 }
             }
-            WindowCommand::ExtensionWindow {
-                tabs,
-                focused,
-                state: look,
-                done,
-                active,
-            } => {
-                self.shared.state.lock().window(window)?;
-                if !self.host_presents_extension_windows() {
-                    return Ok(());
-                }
-                let (keys, active_key): (Vec<String>, Option<String>) = {
-                    let state = self.shared.state.lock();
-                    let key_of =
-                        |tab: &EngineTabId| state.tabs.get(tab).map(|entry| entry.key.clone());
-                    (
-                        tabs.iter().filter_map(key_of).collect(),
-                        active.as_ref().and_then(key_of),
-                    )
-                };
-                let mut payload = json!({ "op": "extensionWindow", "tabs": keys, "focused": focused, "state": look, "active": active_key });
-                if !done.is_empty() {
-                    payload["done"] = json!(done);
-                }
-                self.window_op_payload(window, payload)
-            }
-            command @ (WindowCommand::ExtensionWindowClosing
+            command @ (WindowCommand::ExtensionWindow { .. }
+            | WindowCommand::ExtensionWindowClosing
             | WindowCommand::ExtensionRequestFailed { .. }) => {
-                self.shared.state.lock().window(window)?;
-                if !self.host_presents_extension_windows() {
-                    return Ok(());
-                }
-                self.window_op_command(window, command)
+                self.extension_window_command(window, command)
             }
             WindowCommand::Close => {
                 let tabs = self.shared.state.lock().window(window)?.tabs.clone();
