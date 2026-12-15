@@ -249,6 +249,9 @@ void DetachesAndAttachesReplayAgainstTheOrderBetweenThem() {
   after.windows = {{.id = 5, .tabs = {11, 12, 10}, .active = 10}, {.id = 6, .tabs = {}, .active = kNoTab}};
   const std::vector<Event> joined = windows::Diff(before, after);
   EXPECT(ReplayWindow(5, {10, 11}, joined) == std::vector<int>({11, 12, 10}));
+  before.windows = {{.id = 5, .tabs = {1, 2}, .active = 1}, {.id = 6, .tabs = {3}, .active = 3}};
+  after.windows = {{.id = 5, .tabs = {2, 3, 1}, .active = 1}, {.id = 6, .tabs = {}, .active = kNoTab}};
+  EXPECT(ReplayWindow(5, {1, 2}, windows::Diff(before, after)) == std::vector<int>({2, 3, 1}));
 }
 
 void AMoveAcrossWindowsDetachesThenAttachesOnce() {

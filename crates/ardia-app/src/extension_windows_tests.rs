@@ -153,6 +153,21 @@ pub(crate) fn sidebar_engine_tabs(app: &AppCoordinator, window: &WindowId) -> Ve
 }
 
 #[test]
+fn a_completion_the_host_has_given_up_on_is_dropped() {
+    let now = std::time::Instant::now();
+    let pending = |age: std::time::Duration| PendingDone {
+        request: "u1".into(),
+        awaits: None,
+        from: None,
+        awaits_focus: true,
+        noted: now - age,
+    };
+    assert!(!pending(std::time::Duration::from_secs(1)).expired(now));
+    assert!(pending(PENDING_LIFETIME).expired(now));
+    assert!(pending(std::time::Duration::from_secs(60)).expired(now));
+}
+
+#[test]
 fn a_pinned_group_keeps_its_place_among_pinned_tabs() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, window) = world(true);

@@ -19,14 +19,21 @@ struct ExtensionWindow {
     active: Option<EngineTabId>,
 }
 
+const PENDING_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5);
+
 struct PendingDone {
     request: String,
     awaits: Option<ExtensionWindowState>,
     from: Option<ExtensionWindowState>,
     awaits_focus: bool,
+    noted: std::time::Instant,
 }
 
 impl PendingDone {
+    fn expired(&self, now: std::time::Instant) -> bool {
+        now.saturating_duration_since(self.noted) >= PENDING_LIFETIME
+    }
+
     fn settled_by(&self, look: ExtensionWindowState, focused: bool) -> bool {
         (focused || !self.awaits_focus)
             && self
@@ -125,6 +132,7 @@ impl AppCoordinator {
                 awaits,
                 from,
                 awaits_focus,
+                noted: std::time::Instant::now(),
             });
     }
 
@@ -224,6 +232,11 @@ impl AppCoordinator {
         let mut orphaned: Vec<String> = Vec::new();
         let mut changed: Vec<(WindowId, ExtensionWindow, Vec<String>)> = {
             let mut bridge = self.bridge.lock();
+            let now = std::time::Instant::now();
+            bridge.extension_windows.done.retain(|_, pending| {
+                pending.retain(|waiting| !waiting.expired(now));
+                !pending.is_empty()
+            });
             let attached: Vec<WindowId> = bridge.windows.lefts();
             bridge
                 .extension_windows
