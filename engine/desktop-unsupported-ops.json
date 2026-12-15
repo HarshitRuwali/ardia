@@ -700,6 +700,18 @@
       "issue": 6646,
       "reason": "Windows engine exports API v1 and Host::Call has no window.op dispatcher"
     },
+    "window.extensionRequestFailed": {
+      "status": "linux-only",
+      "reason": "Linux extension windows registry (chrome.windows per Ardia window); the app sends it only to a host listing ArdiaShell.extensionWindows, which the Mac and Windows hosts don't"
+    },
+    "window.extensionWindow": {
+      "status": "linux-only",
+      "reason": "Linux extension windows registry (chrome.windows per Ardia window); the app sends it only to a host listing ArdiaShell.extensionWindows, which the Mac and Windows hosts don't"
+    },
+    "window.extensionWindowClosing": {
+      "status": "linux-only",
+      "reason": "Linux extension windows registry (chrome.windows per Ardia window); the app sends it only to a host listing ArdiaShell.extensionWindows, which the Mac and Windows hosts don't"
+    },
     "window.openExtensionView": {
       "status": "tracked",
       "issue": 8352,

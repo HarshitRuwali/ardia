@@ -86,6 +86,7 @@ class ExtensionWindows : public extensions::ardia_app_windows::Host {
     std::string active;
   };
 
+  base::DictValue Describe(const base::DictValue& args, uint64_t app_window);
   void Push(uint64_t app_window, std::vector<std::string> done = {});
   std::optional<base::ListValue> KeysOf(const std::vector<int>& tabs) const;
 
