@@ -297,6 +297,14 @@ fn an_svg_whose_drawing_would_differ_from_what_was_checked_is_refused() {
             "viewBox='0 0 8 8'",
         ),
         svg(
+            "<style>svg > rect{fill:red}svg svg > rect{fill:blue}</style><rect width='8' height='8'/>",
+            "viewBox='0 0 8 8'",
+        ),
+        svg(
+            "<rect width='8' height='8' display='v&#97;r(--x, none)'/>",
+            "viewBox='0 0 8 8'",
+        ),
+        svg(
             "<rect width='8' height='8' fill='light-dark(light-dark(red, blue), green)'/>",
             "viewBox='0 0 8 8'",
         ),
