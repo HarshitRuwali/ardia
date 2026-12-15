@@ -1129,11 +1129,7 @@ impl AppCoordinator {
                 tab,
                 opener,
                 disposition,
-            } => {
-                self.finish_adopting_offer(tab, true);
-                self.on_tab_inserted(window, tab, opener, &disposition);
-                self.place_adopted_extension_tab(tab);
-            }
+            } => self.on_engine_tab_inserted(window, tab, opener, &disposition),
             EngineEvent::TabRemoved { window, tab } => {
                 self.finish_adopting_offer(tab, false);
                 self.hidden_tab_removed(window, tab);
@@ -1386,6 +1382,13 @@ impl AppCoordinator {
                 self.bridge.lock().prompts.hold(event);
                 self.signal
                     .emit(ardia_ui::host_data::HostTopics::EXTENSIONS);
+            }
+            EngineEvent::ExtensionInstallDismissed { request_id } => {
+                let key = PromptKey::ExtensionInstall(request_id);
+                if self.bridge.lock().prompts.release(&key).is_some() {
+                    self.signal
+                        .emit(ardia_ui::host_data::HostTopics::EXTENSIONS);
+                }
             }
             EngineEvent::ExtensionInstallFailed { message, .. } => {
                 self.notify(ToastKind::Error, message);
@@ -2127,7 +2130,7 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
-    fn on_tab_inserted(
+    pub(crate) fn on_tab_inserted(
         &self,
         window: EngineWindowId,
         tab: EngineTabId,

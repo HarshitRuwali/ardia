@@ -74,9 +74,14 @@ std::optional<base::DictValue> ExtensionWindows::HandleWindowOp(
     app_windows::SetAppWindowClosing(app_window);
     return Ok();
   }
-  if (op != "extensionWindow") {
-    return std::nullopt;
+  if (op == "extensionWindow") {
+    return Describe(args, app_window);
   }
+  return std::nullopt;
+}
+
+base::DictValue ExtensionWindows::Describe(const base::DictValue& args,
+                                           uint64_t app_window) {
   const base::ListValue* tabs = args.FindList("tabs");
   if (app_window == 0 || !tabs) {
     base::DictValue error;
