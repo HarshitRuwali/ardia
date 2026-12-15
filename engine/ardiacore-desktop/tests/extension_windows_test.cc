@@ -254,6 +254,54 @@ void DetachesAndAttachesReplayAgainstTheOrderBetweenThem() {
   EXPECT(ReplayWindow(5, {1, 2}, windows::Diff(before, after)) == std::vector<int>({2, 3, 1}));
 }
 
+std::map<int, std::vector<int>> ReplayAll(const Snapshot& before, const Snapshot& after,
+                                          const std::vector<Event>& events) {
+  std::map<int, std::vector<int>> windows_now;
+  for (const auto& window : before.windows) {
+    for (int tab : window.tabs) {
+      if (after.Locate(tab).first != kNoWindow) {
+        windows_now[window.id].push_back(tab);
+      }
+    }
+  }
+  for (const Event& event : events) {
+    std::vector<int>& tabs = windows_now[event.window];
+    if (event.change == Change::kDetached || event.change == Change::kMoved) {
+      EXPECT(event.index >= 0 && static_cast<size_t>(event.index) < tabs.size());
+      EXPECT(tabs[static_cast<size_t>(event.index)] == event.tab);
+      tabs.erase(tabs.begin() + event.index);
+    }
+    if (event.change == Change::kAttached) {
+      EXPECT(event.index >= 0 && static_cast<size_t>(event.index) <= tabs.size());
+      tabs.insert(tabs.begin() + event.index, event.tab);
+    }
+    if (event.change == Change::kMoved) {
+      tabs.insert(tabs.begin() + event.to_index, event.tab);
+    }
+  }
+  return windows_now;
+}
+
+void TabsTradedBetweenWindowsReplayEverywhere() {
+  const std::vector<std::pair<std::vector<windows::WindowState>, std::vector<windows::WindowState>>> cases = {
+      {{{.id = 5, .tabs = {1, 2}}, {.id = 6, .tabs = {3}}}, {{.id = 5, .tabs = {2, 3}}, {.id = 6, .tabs = {1}}}},
+      {{{.id = 5, .tabs = {1, 2}}, {.id = 6, .tabs = {3, 4}}}, {{.id = 5, .tabs = {3, 2}}, {.id = 6, .tabs = {1, 4}}}},
+      {{{.id = 5, .tabs = {1, 2, 3}}, {.id = 6, .tabs = {4, 5}}}, {{.id = 5, .tabs = {5, 1, 4}}, {.id = 6, .tabs = {3, 2}}}},
+      {{{.id = 5, .tabs = {1, 2}}, {.id = 6, .tabs = {3}}}, {{.id = 5, .tabs = {2, 3, 1}}, {.id = 6, .tabs = {}}}},
+  };
+  for (const auto& [from, to] : cases) {
+    Snapshot before;
+    before.windows = from;
+    Snapshot after;
+    after.windows = to;
+    const std::map<int, std::vector<int>> replayed = ReplayAll(before, after, windows::Diff(before, after));
+    for (const windows::WindowState& window : to) {
+      auto found = replayed.find(window.id);
+      EXPECT(found != replayed.end() && found->second == window.tabs);
+    }
+  }
+}
+
 void AMoveAcrossWindowsDetachesThenAttachesOnce() {
   Snapshot before;
   before.windows = {{.id = 5, .tabs = {1, 2}, .active = 2}, {.id = 6, .tabs = {3}, .active = 3}};
@@ -331,6 +379,7 @@ int main() {
   AReorderMovesOnlyTheDraggedTab();
   MovesOfSeveralTabsReplayToTheFinalOrder();
   DetachesAndAttachesReplayAgainstTheOrderBetweenThem();
+  TabsTradedBetweenWindowsReplayEverywhere();
   AMoveAcrossWindowsDetachesThenAttachesOnce();
   MovingTheLastTabOutRemovesTheWindowAfterTheTabEvents();
   LosingFocusEverywhereSaysNone();

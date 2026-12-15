@@ -70,9 +70,14 @@ const PROMPT_EVENTS: &[&str] = &[
 ];
 
 static REJECTION_COUNTER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static UNSUPPORTED_OP_COUNTER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 pub fn count_rejected_host_input_with(counter: fn()) {
     let _ = REJECTION_COUNTER.set(counter);
+}
+
+pub fn count_unsupported_ops_with(counter: fn()) {
+    let _ = UNSUPPORTED_OP_COUNTER.set(counter);
 }
 
 fn length_within(text: *const c_char, limit: usize) -> Option<usize> {
@@ -988,6 +993,7 @@ struct DesktopShared {
     policy: RwLock<Arc<dyn HostPolicy>>,
     state: Mutex<DesktopState>,
     rejected: AtomicU64,
+    unsupported_ops: AtomicU64,
 }
 
 fn chromium_tab_id(answer: &Value) -> Option<i32> {
@@ -1061,6 +1067,13 @@ impl DesktopShared {
             counter();
         }
         log::debug!("dropped a message from the desktop host: {why}");
+    }
+
+    pub(super) fn note_unsupported_op(&self) {
+        self.unsupported_ops.fetch_add(1, Ordering::Relaxed);
+        if let Some(counter) = UNSUPPORTED_OP_COUNTER.get() {
+            counter();
+        }
     }
 
     fn answer(&self, question: &Value) -> Option<Value> {
@@ -1820,6 +1833,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             policy: RwLock::new(Arc::new(DefaultPolicy::new())),
             state: Mutex::new(DesktopState::default()),
             rejected: AtomicU64::new(0),
+            unsupported_ops: AtomicU64::new(0),
         });
         let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
         transport.install_sink(Arc::new(move |topic, payload| {
@@ -1859,6 +1873,10 @@ impl<T: DesktopTransport> DesktopEngine<T> {
 
     pub fn rejected_host_input(&self) -> u64 {
         self.shared.rejected.load(Ordering::Relaxed)
+    }
+
+    pub fn unsupported_ops(&self) -> u64 {
+        self.shared.unsupported_ops.load(Ordering::Relaxed)
     }
 
     pub fn host_launch_args(&self) -> Option<Vec<String>> {
@@ -2129,8 +2147,23 @@ impl<T: DesktopTransport> DesktopEngine<T> {
 
     fn fire(&self, verb: &str, args: Value, window: u64) -> EngineResult<()> {
         self.on_owner()?;
-        self.transport
-            .host_call(verb, &args, window, Box::new(log_failure(verb)));
+        let shared = Arc::downgrade(&self.shared);
+        let verb_name = verb.to_owned();
+        self.transport.host_call(
+            verb,
+            &args,
+            window,
+            Box::new(move |result| {
+                if matches!(&result, Err(EngineError::Unsupported(_)))
+                    && let Some(shared) = shared.upgrade()
+                {
+                    shared.note_unsupported_op();
+                }
+                if let Err(error) = result {
+                    log::warn!("desktop host {verb_name} failed: {error}");
+                }
+            }),
+        );
         Ok(())
     }
 
@@ -2145,11 +2178,15 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             Box::new(move |result| *filled.lock() = Some(result)),
         );
         let answer = slot.lock().take();
-        answer.unwrap_or_else(|| {
+        let result = answer.unwrap_or_else(|| {
             Err(EngineError::failed(format!(
                 "the host answers {verb} later; use the async call"
             )))
-        })
+        });
+        if matches!(&result, Err(EngineError::Unsupported(_))) {
+            self.shared.note_unsupported_op();
+        }
+        result
     }
 
     fn tab_call(
@@ -2354,6 +2391,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         if self.transport.has_host_calls() {
             Ok(())
         } else {
+            self.shared.note_unsupported_op();
             Err(EngineError::Unsupported(what))
         }
     }
@@ -2398,15 +2436,6 @@ fn quietly(verb: &str) -> impl FnOnce(EngineResult<Value>) + Send + 'static {
     }
 }
 
-fn log_failure(verb: &str) -> impl FnOnce(EngineResult<Value>) + Send + 'static {
-    let verb = verb.to_owned();
-    move |result| {
-        if let Err(error) = result {
-            log::warn!("desktop host {verb} failed: {error}");
-        }
-    }
-}
-
 fn media_command_args(json: &str) -> Option<Value> {
     let payload: Value = serde_json::from_str(json).ok()?;
     let action = payload.get("action")?.as_str()?;
@@ -2424,7 +2453,6 @@ fn media_command_args(json: &str) -> Option<Value> {
     }
     Some(Value::Object(args))
 }
-
 fn tab_method(command: &TabCommand) -> Option<(&'static str, Value)> {
     Some(match command {
         TabCommand::LoadUrl {
@@ -2753,6 +2781,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
         if self.backend() != EngineBackend::Windows {
+            self.shared.note_unsupported_op();
             return Err(EngineError::Unsupported("set the link peek keys"));
         }
         self.require_host("set the link peek keys")?;
@@ -2770,15 +2799,19 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 request,
                 close_anyway,
             } => self.resolve_open_confirmation(request, close_anyway),
-            GlobalCommand::AskBeforeTerminating => Err(EngineError::Unsupported(
-                "resolve engine prompts outside the desktop host",
-            )),
+            GlobalCommand::AskBeforeTerminating => {
+                self.shared.note_unsupported_op();
+                Err(EngineError::Unsupported(
+                    "resolve engine prompts outside the desktop host",
+                ))
+            }
             command => self.global_op(command),
         }
     }
 
     fn read_clipboard_text(&self) -> Reply<String> {
         if self.backend() != EngineBackend::Linux {
+            self.shared.note_unsupported_op();
             return Reply::err(EngineError::Unsupported("read the clipboard"));
         }
         if let Err(error) = self
@@ -2788,11 +2821,17 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             return Reply::err(error);
         }
         let (responder, reply) = Reply::channel();
+        let shared = Arc::downgrade(&self.shared);
         self.transport.host_call(
             "engine.op",
             &json!({ "op": "readClipboardText" }),
             0,
             Box::new(move |result| {
+                if matches!(&result, Err(EngineError::Unsupported(_)))
+                    && let Some(shared) = shared.upgrade()
+                {
+                    shared.note_unsupported_op();
+                }
                 responder.send(result.and_then(|answer| {
                     answer
                         .get("text")
@@ -3156,6 +3195,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         password: Option<&str>,
     ) -> EngineResult<()> {
         if password.is_some() {
+            self.shared.note_unsupported_op();
             return Err(EngineError::Unsupported(
                 "save an edited password on this platform",
             ));
@@ -3250,7 +3290,11 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         };
         let (args, native) = self.tab_call(tab, "discard", json!({ "unload": unload }))?;
         let answer = self.sync("tab.call", args, native)?;
-        Ok(answer.get("outcome").and_then(Value::as_str) == Some("discarded"))
+        let outcome = answer.get("outcome").and_then(Value::as_str);
+        if outcome == Some("unsupported") {
+            self.shared.note_unsupported_op();
+        }
+        Ok(outcome == Some("discarded"))
     }
 
     fn sleep_if_hidden(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
@@ -3413,11 +3457,19 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             Err(error) => return Reply::err(error),
         };
         let (responder, reply) = Reply::channel();
+        let shared = Arc::downgrade(&self.shared);
         self.transport.host_call(
             "tab.call",
             &args,
             native,
-            Box::new(move |result| responder.send(result.and_then(|answer| evaluated(&answer)))),
+            Box::new(move |result| {
+                if matches!(&result, Err(EngineError::Unsupported(_)))
+                    && let Some(shared) = shared.upgrade()
+                {
+                    shared.note_unsupported_op();
+                }
+                responder.send(result.and_then(|answer| evaluated(&answer)))
+            }),
         );
         reply
     }
@@ -3477,12 +3529,14 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     }
 
     fn page_view(&self, _: &NativeView, _: PageViewQuery) -> EngineResult<bool> {
+        self.shared.note_unsupported_op();
         Err(EngineError::Unsupported(
             "inspect page views on this platform",
         ))
     }
 
     fn set_scroll_observer(&self, _: bool) -> EngineResult<()> {
+        self.shared.note_unsupported_op();
         Err(EngineError::Unsupported(
             "observe page scrolling on this platform",
         ))
@@ -3963,10 +4017,12 @@ mod tests {
     #[test]
     fn a_host_without_tab_containers_refuses_them_instead_of_using_default_storage() {
         let (engine, host, window, profile) = desktop();
+        assert_eq!(engine.unsupported_ops(), 0);
         assert!(matches!(
             container_tab(&engine, window, profile),
             Err(EngineError::Unsupported(_))
         ));
+        assert_eq!(engine.unsupported_ops(), 1);
         assert!(
             host.calls
                 .lock()
@@ -3978,6 +4034,7 @@ mod tests {
             futures::executor::block_on(engine.delete_container(profile, "ctr-test")),
             Err(EngineError::Unsupported(_))
         ));
+        assert_eq!(engine.unsupported_ops(), 2);
     }
 
     fn window_ops(host: &FakeHost) -> Vec<(Value, u64)> {
