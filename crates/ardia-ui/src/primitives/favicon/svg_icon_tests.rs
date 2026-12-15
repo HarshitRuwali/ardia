@@ -282,3 +282,35 @@ fn an_unclosed_light_dark_is_left_alone_after_a_bounded_look() {
         "<rect fill=\"blue\"/>"
     );
 }
+
+#[test]
+fn an_svg_whose_drawing_would_differ_from_what_was_checked_is_refused() {
+    let svg = |inner: &str, root: &str| {
+        format!("<svg xmlns='http://www.w3.org/2000/svg' {root}>{inner}</svg>")
+    };
+    let square = "<rect width='8' height='8' fill='#e33'/>";
+    for refused in [
+        svg(square, "width='8' height='8' x='8' y='8'"),
+        svg(square, "width='50%' height='50%' viewBox='0 0 8 8'"),
+        svg(
+            "<rect width='8' height='8' fill='context-&#102;ill'/>",
+            "viewBox='0 0 8 8'",
+        ),
+        svg(
+            "<rect width='8' height='8' fill='light-dark(light-dark(red, blue), green)'/>",
+            "viewBox='0 0 8 8'",
+        ),
+        svg(
+            "<defs><linearGradient id='g'><stop offset='0' stop-color='light-dark(red, blue)'/></linearGradient></defs><rect width='8' height='8' fill='url(#g)'/>",
+            "viewBox='0 0 8 8'",
+        ),
+    ] {
+        assert!(
+            svg_icon_of_data_uri(&base64_svg(&refused)).is_none(),
+            "{refused}"
+        );
+    }
+    assert!(svg_icon_of_data_uri(&base64_svg(&svg(square, "width='8' height='8'"))).is_some());
+    assert!(svg_icon_of_data_uri(&base64_svg(STG_BUILT_ICON)).is_some());
+    assert!(svg_icon_of_data_uri(&base64_svg(MAIN_SQUARES)).is_some());
+}

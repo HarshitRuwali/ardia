@@ -30,6 +30,17 @@ fn boxed_svg(text: &str) -> Option<String> {
     )
     .ok()?;
     let element = document.root_element();
+    let placed_or_relative = ["x", "y"]
+        .iter()
+        .any(|name| element.attribute(*name).is_some())
+        || ["width", "height"].iter().any(|name| {
+            element
+                .attribute(*name)
+                .is_some_and(|value| value.contains('%'))
+        });
+    if placed_or_relative {
+        return None;
+    }
     let root = text.get(element.range())?;
     let root = if element.attribute("overflow").is_some() {
         root.to_owned()
@@ -52,9 +63,14 @@ fn boxed_svg(text: &str) -> Option<String> {
 }
 
 fn draws_in_every_appearance(boxed: &str) -> bool {
-    [false, true]
-        .into_iter()
-        .all(|dark| flat_svg_tree(ink_context_paint(boxed, CHECK_INK, dark).as_bytes()).is_some())
+    [false, true].into_iter().all(|dark| {
+        let inked = ink_context_paint(boxed, CHECK_INK, dark);
+        let lower = inked.to_ascii_lowercase();
+        let unresolved = [LIGHT_DARK, "context-fill", "context-stroke"]
+            .iter()
+            .any(|word| lower.contains(word));
+        !unresolved && flat_svg_tree(inked.as_bytes()).is_some()
+    })
 }
 
 pub fn svg_icon_of_data_uri(uri: &str) -> Option<Arc<Image>> {
@@ -71,7 +87,7 @@ pub fn svg_icon_of_data_uri(uri: &str) -> Option<Arc<Image>> {
     }
     let text = std::str::from_utf8(&bytes).ok()?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text.to_ascii_lowercase().contains("var(") {
+    if text.to_ascii_lowercase().contains("var(") || text.contains("&#") {
         return None;
     }
     let boxed = boxed_svg(text).filter(|boxed| draws_in_every_appearance(boxed))?;
