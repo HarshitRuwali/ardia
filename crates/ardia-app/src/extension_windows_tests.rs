@@ -164,7 +164,7 @@ fn a_completion_the_host_has_given_up_on_is_dropped() {
     };
     assert!(!pending(std::time::Duration::from_secs(1)).expired(now));
     assert!(pending(PENDING_LIFETIME).expired(now));
-    assert!(pending(std::time::Duration::from_secs(60)).expired(now));
+    assert!(pending(std::time::Duration::from_secs(6)).expired(now));
 }
 
 #[test]
