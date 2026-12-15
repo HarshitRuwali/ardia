@@ -71,7 +71,7 @@ pub fn svg_icon_of_data_uri(uri: &str) -> Option<Arc<Image>> {
     }
     let text = std::str::from_utf8(&bytes).ok()?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text.contains("var(") {
+    if text.to_ascii_lowercase().contains("var(") {
         return None;
     }
     let boxed = boxed_svg(text).filter(|boxed| draws_in_every_appearance(boxed))?;

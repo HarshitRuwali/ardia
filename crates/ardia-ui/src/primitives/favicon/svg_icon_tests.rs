@@ -259,6 +259,16 @@ fn paint_words_are_found_however_they_interleave() {
 fn an_svg_with_css_variables_is_refused_so_the_checked_tree_is_the_drawn_one() {
     let hidden = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><g display='var(--x, none)' opacity='0.5'><path d='M0 0h16v16H0z' stroke='#000' stroke-dasharray='1 1'/></g><rect width='8' height='8'/></svg>";
     assert!(svg_icon_of_data_uri(&base64_svg(hidden)).is_none());
+    for spelling in ["VAR", "Var", "vAr"] {
+        let shouted = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='{spelling}(--x, red)'/></svg>"
+        );
+        assert!(
+            svg_icon_of_data_uri(&base64_svg(&shouted)).is_none(),
+            "{spelling}"
+        );
+    }
+    assert!(svg_icon_of_data_uri(&base64_svg(SVG)).is_some());
 }
 
 #[test]
