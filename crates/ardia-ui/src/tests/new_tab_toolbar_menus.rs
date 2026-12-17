@@ -156,3 +156,85 @@ fn the_new_tab_toolbar_menus_never_push_a_pinned_extension_off(cx: &mut TestAppC
         assert!(shown(&browser, cx, "toolbar-back"), "{width} pt");
     }
 }
+
+#[gpui::test]
+fn the_command_panel_anchor_plans_the_private_toolbars_new_tab_menus_beside_an_update(
+    cx: &mut TestAppContext,
+) {
+    if !menus().extensions {
+        return;
+    }
+    let _linux = super::support::DrawnPlatform::on(cx, ardia_state::platform::Platform::Linux);
+    let browser = Browser::open_kind(cx, ardia_state::windows::WindowKind::Incognito, |_| {});
+    super::support::apply_settings_and_redraw(
+        &browser,
+        cx,
+        ardia_state::settings::SettingsPatch::new()
+            .set("addressBar", "toolbar")
+            .set("commandBarPlacement", "field")
+            .set("windowButtons", "native"),
+    );
+    browser.new_tab(cx, "");
+    browser.toggle_sidebar(cx);
+    let measure = |cx: &mut TestAppContext, update: Option<crate::host::PendingUpdate>| {
+        browser.host.set_pending_update(update);
+        browser.redraw(cx);
+        let drawn = ["toolbar-bookmarks", "toolbar-extensions"]
+            .into_iter()
+            .filter(|button| shown(&browser, cx, button))
+            .count();
+        let updated = shown(&browser, cx, "update-button");
+        let (anchor_right, radius) = browser.view(cx, |view| {
+            let state = browser.state();
+            let window = state.window(browser.window.as_str()).expect("window");
+            let tab = state.tab(browser.active().as_str()).cloned().expect("tab");
+            let layout = view.layout.as_ref().expect("layout");
+            let sections = std::rc::Rc::new(crate::sidebar::model::Sections::default());
+            let c = crate::window::chrome::Chrome {
+                drag_source: Default::default(),
+                state: &state,
+                window,
+                active: Some(&tab),
+                look: &view.look,
+                p: &view.look.p,
+                layout,
+                emit: &view.emit,
+                host: &view.host,
+                ui: &view.ui,
+                rename_input: &view.rename_input,
+                sections: &sections,
+                toast_focus: None,
+            };
+            let anchor = crate::omnibox::view::url_anchor(&c);
+            (anchor.left + anchor.width, layout.frame.radius)
+        });
+        (drawn, updated, anchor_right, radius)
+    };
+    let field_right = |items, radius| {
+        crate::content::toolbar::trailing_layout(
+            ardia_theme::layout::toolbar::row(false),
+            items,
+            radius,
+        )
+        .field_right
+    };
+    let mut squeezed = 0;
+    for width in (500..=1000).step_by(2) {
+        let width = width as f32;
+        cx.simulate_window_resize(
+            browser.handle.into(),
+            gpui::size(gpui::px(width), gpui::px(600.0)),
+        );
+        let (alone, _, alone_right, radius) = measure(cx, None);
+        let (beside, updated, beside_right, _) =
+            measure(cx, Some(crate::host::PendingUpdate::ready("0.2.60")));
+        let moved = beside_right - alone_right;
+        let dropped = field_right(alone, radius) - field_right(beside, radius);
+        assert!(
+            (moved - dropped).abs() < 0.5,
+            "{width} pt: the toolbar drew {alone} then {beside} menus beside the update, the anchor moved {moved}"
+        );
+        squeezed += usize::from(updated && beside < alone);
+    }
+    assert!(squeezed > 0, "some width drops a menu for the update");
+}

@@ -35,7 +35,7 @@ use crate::chrome_slots::{self, SlotId};
 use trailing::{leading_width, slot_needed, trailing, trailing_row};
 
 pub(crate) use little_extensions::LittleExtensions;
-pub use new_tab::{NewTabTrail, new_tab_trail};
+pub use new_tab::{NewTabTrail, new_tab_trail, update_room};
 use pane::pane_buttons;
 pub use pane::{
     PaneBadges, PaneControlLook, PaneOverflow, empty_pane_height, has_lower_row, lower_pane_bar,
@@ -1709,10 +1709,7 @@ fn stock_pane_bar(
         pane.upper,
         pane.in_split.then_some(badges),
     );
-    let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
-    let update_room = (!tabs_shown && leading)
-        .then(|| crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Icon));
-    let mut plan = trail.fitted(update_room.unwrap_or(0.0), |trail| {
+    let mut plan = trail.fitted(update_room(c, leading), |trail| {
         let mut plan = plan(
             row,
             width,
@@ -1757,6 +1754,7 @@ fn stock_pane_bar(
     }
     let centers = icon_centers(sidebar_toggle);
     let extension_new_tab = c.shows_extension_new_tab_page(tab);
+    let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
     let update_fit = toolbar_update_fit(
         plan.field_width,
         crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),

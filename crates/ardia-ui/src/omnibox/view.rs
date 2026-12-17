@@ -185,7 +185,7 @@ pub fn url_anchor(c: &Chrome) -> UrlAnchor {
         in_split,
         crate::content::toolbar::shows_incognito_badge_for_active(c),
     );
-    let plan = trail.fitted(0.0, |trail| {
+    let plan = trail.fitted(crate::content::toolbar::update_room(c, true), |trail| {
         let mut plan = crate::content::toolbar::plan(
             row,
             (card.w - corner_room).max(0.0),

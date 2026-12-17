@@ -97,6 +97,14 @@ fn new_tab_items(
     }
 }
 
+pub fn update_room(c: &Chrome, leading: bool) -> f32 {
+    let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
+    if tabs_shown || !leading {
+        return 0.0;
+    }
+    crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Icon)
+}
+
 pub fn new_tab_trail(
     c: &Chrome,
     tab: Option<&Tab>,
