@@ -7,7 +7,9 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub use crate::tab_offer::TabOffer;
+#[path = "tab_offer.rs"]
+mod tab_offer;
+pub use tab_offer::TabOffer;
 
 macro_rules! engine_id {
     ($name:ident, $prefix:literal) => {

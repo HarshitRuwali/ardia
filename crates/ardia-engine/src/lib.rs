@@ -5,7 +5,6 @@ pub mod commands;
 pub mod desktop;
 pub mod engine_api;
 pub mod error;
-mod event_weight;
 pub mod events;
 pub mod launch;
 pub mod loader;
@@ -15,7 +14,6 @@ mod page_script;
 pub mod policy;
 pub mod reply;
 pub mod services;
-mod tab_offer;
 pub mod types;
 mod wire_engine;
 
@@ -158,9 +156,7 @@ pub trait BrowserEngine {
     fn detach_app_window(&self, window: EngineWindowId) {
         let _ = window;
     }
-    fn presents_extension_windows(&self) -> bool {
-        false
-    }
+    fn presents_extension_windows(&self) -> bool;
     fn set_tab_slot(
         &self,
         _window: EngineWindowId,
