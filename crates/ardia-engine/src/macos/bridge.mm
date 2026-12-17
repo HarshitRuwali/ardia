@@ -1421,6 +1421,16 @@ bool Listening() {
 - (ArdiaCoreWindow *)engineWindowForNewBrowserOfProfile:(ArdiaCoreProfile *)profile type:(NSString *)type {
   const uint64_t profileId = ProfileIdent(profile);
   const uint64_t answer = Hosted() && gHost.new_window ? gHost.new_window(gHost.context, profileId, type.UTF8String ?: "") : 0;
+  if (!answer && [type isEqualToString:@"app"] && Hosted()) {
+    NSWindow *opener = nil;
+    for (ArdiaCoreWindow *core in [Windows() liveObjects]) {
+      if (core.window.isKeyWindow && core.activeProfile == profile) {
+        opener = core.window;
+        break;
+      }
+    }
+    ardia_host::ChromeAppWindowFrom(opener);
+  }
   if (!answer) return nil;
   if (answer != ARDIA_BRIDGE_CREATE_WINDOW) {
     ArdiaCoreWindow *existing = [Windows() objectFor:answer];
@@ -2421,6 +2431,12 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
       @"setAutoPictureInPicture" : ENGINE_VOID(ardia_pip::NoteAutoPictureInPicture(Flag(a, @"enabled"));
                                                [E setAutoPictureInPicture:Flag(a, @"enabled")]),
       @"setPictureInPictureClosePausesVideo" : ENGINE_VOID([E setPictureInPictureClosePausesVideo:Flag(a, @"pauses")]),
+      @"setPictureInPictureGlass" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
+        if ([E respondsToSelector:@selector(setPictureInPictureGlass:)]) {
+          [E setPictureInPictureGlass:Flag(a, @"glass")];
+        }
+        return nil;
+      },
       @"setVideoUpscaling" : ENGINE_VOID([E setVideoUpscaling:Flag(a, @"enabled")]),
       @"setVideoUpscalingTestConditions" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
         NSMutableDictionary<NSString *, NSNumber *> *conditions = [NSMutableDictionary dictionary];

@@ -7,6 +7,7 @@ use gpui::{
 use serde_json::json;
 
 use crate::primitives::favicon::favicon_of;
+use crate::primitives::tokens::{line_height, type_size};
 use crate::scale::px;
 use crate::sidebar::{folders, group_list, model, pinned_grid, row_look};
 
@@ -104,6 +105,7 @@ impl NativeWidget for PinnedFolderWidget {
                     named(&cx.id, "member"),
                     width,
                     &cx,
+                    true,
                 ))
                 .child(folders::folder_badge(look.p.text_secondary)),
             None => pinned_grid::folder_face(
@@ -229,8 +231,8 @@ impl NativeWidget for TabGroupWidget {
                 group_list::group_title(
                     group.label.clone(),
                     ink,
-                    look.points(13.),
-                    look.points(18.),
+                    look.points(type_size::body()),
+                    look.points(line_height::PROSE_BODY),
                 )
                 .child(group_list::disclosure(
                     ink.alpha(0.5),
