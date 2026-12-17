@@ -28,10 +28,12 @@ public final class AppModel {
   public var preferredDark: Bool?
   public var spaceLook: SpaceLook { chosenLook ?? macLook ?? syncedLook }
   public var isIncognito = false
-  public var isSearchClosing = false
+  public private(set) var isSearchClosing = false
+  public private(set) var searchEpoch = 0
   public var onboardingStep: Int?
   public private(set) var outboxWaiting: UInt32 = 0
   public private(set) var presentationOrigin: PresentationOrigin?
+  public private(set) var awaitingHydration: Bool
 
   @ObservationIgnored private let intake: LinkIntake
   @ObservationIgnored private let background: any BackgroundWork
@@ -39,7 +41,7 @@ public final class AppModel {
   @ObservationIgnored private let wallClockMs: () -> Int64
   @ObservationIgnored private var recentOpens = RecentOpens()
   @ObservationIgnored var pinnedTabs = PinnedTabs()
-  @ObservationIgnored private var awaitingHydration = true
+  @ObservationIgnored private var hydrationPending = true
   @ObservationIgnored private var linkEpoch = 0
   @ObservationIgnored private var restoredSurface: Surface?
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
@@ -66,12 +68,23 @@ public final class AppModel {
     self.wallClockMs = wallClockMs
     toasts = ToastCenter(haptics: haptics, clock: toastClock)
     intake = LinkIntake(core: core, signer: signer)
+    let opening = core.isOpening
     let snapshot = core.tabsSnapshot()
     tabs = snapshot
     shell = ShellState(surface: snapshot.selected?.hasPage == true ? .browsing : .start)
+    awaitingHydration = opening
   }
 
   public static let linkDeadline: Duration = .seconds(8)
+  public static let hydrationWait: Duration = .milliseconds(250)
+
+  public var holdsStartForHydration: Bool {
+    awaitingHydration && shell.surface == .start && shell.search == nil && shell.sheet == nil && shell.cover == nil && !shell.isOnboarding
+  }
+
+  public func stopAwaitingHydration() {
+    if awaitingHydration { awaitingHydration = false }
+  }
 
   public static func preview(surface: Surface = .start) -> AppModel {
     let model = AppModel(core: PreviewCoreServices.demo())
@@ -96,12 +109,25 @@ public final class AppModel {
     presentationOrigin?.presentation == presentation ? presentationOrigin?.source : nil
   }
 
+  public func beginSearchClose() -> Int {
+    isSearchClosing = true
+    return searchEpoch
+  }
+
+  public func finishSearchClose(_ epoch: Int) {
+    guard isSearchClosing, epoch == searchEpoch else { return }
+    send(.closeSearch)
+  }
+
   public func send(_ event: ShellEvent) {
     let wasOnboarding = shell.isOnboarding
     var next = shell
     next.handle(event)
     if next != shell { shell = next }
-    if isSearchClosing, shell.search == nil || event.opensSearch { isSearchClosing = false }
+    if isSearchClosing, shell.search == nil || event.opensSearch {
+      isSearchClosing = false
+      searchEpoch += 1
+    }
     if event.endsPresentation, let origin = presentationOrigin, !origin.isShowing(in: shell) { presentationOrigin = nil }
     if wasOnboarding, !shell.isOnboarding, let held = heldLink {
       heldLink = nil
@@ -317,7 +343,7 @@ public final class AppModel {
   }
 
   public func refreshTabs() {
-    guard awaitingHydration || core.tabsRevision != tabs.revision else { return }
+    guard hydrationPending || core.tabsRevision != tabs.revision else { return }
     reloadTabs()
   }
 
@@ -339,7 +365,7 @@ public final class AppModel {
     case .resync:
       hydrate()
     case .tabsChanged(let revision):
-      if awaitingHydration || revision > tabs.revision { refreshTabs() }
+      if hydrationPending || revision > tabs.revision { refreshTabs() }
     case .storageProblem(let code):
       toasts.show(.storageProblem(code))
     case .outboxWaiting(let count):
@@ -350,9 +376,11 @@ public final class AppModel {
   }
 
   private func hydrate() {
+    let opening = core.isOpening
+    defer { if !opening { stopAwaitingHydration() } }
     reloadTabs()
-    guard awaitingHydration, tabs.revision > 0 || !tabs.tabs.isEmpty else { return }
-    awaitingHydration = false
+    guard hydrationPending, tabs.revision > 0 || !tabs.tabs.isEmpty else { return }
+    hydrationPending = false
     let wanted = restoredSurface ?? (tabs.selected?.hasPage == true ? .browsing : .start)
     restoredSurface = nil
     guard shell.surface == .start, shell.search == nil, !shell.isOnboarding else { return }

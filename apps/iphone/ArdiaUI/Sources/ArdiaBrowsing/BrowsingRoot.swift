@@ -41,7 +41,7 @@ public struct BrowsingRoot: View {
         fontScale: Typography.fontScale(for: dynamicTypeSize)
       )
       if let core = model.selectedTab {
-        surface(core: core, geometry: geometry, safeTop: proxy.safeAreaInsets.top)
+        surface(core: core, geometry: geometry, safe: proxy.safeAreaInsets)
           .frame(width: screen.width, height: screen.height)
           .ignoresSafeArea()
       } else {
@@ -65,15 +65,22 @@ public struct BrowsingRoot: View {
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
       session.didReceiveMemoryWarning()
     }
-    .onDisappear { session.parkLive() }
+    .onDisappear {
+      if let id = model.selectedTab?.id { session.existingTab(id)?.finishElementZap() }
+      session.parkLive()
+    }
     .onChange(of: model.shell.surface) { _, surface in
-      if surface != .browsing { frozenOrder = nil }
+      if surface != .browsing {
+        frozenOrder = nil
+        session.closePeek()
+      }
     }
     .task { await runLaunchScript() }
   }
 
   @ViewBuilder
-  private func surface(core: CoreTab, geometry: BarGeometry, safeTop: CGFloat) -> some View {
+  private func surface(core: CoreTab, geometry: BarGeometry, safe: EdgeInsets) -> some View {
+    let safeTop = safe.top
     let tab = session.tab(for: core)
     let page = tab.state
     let presentation = BarFoldInput(
@@ -127,19 +134,32 @@ public struct BrowsingRoot: View {
         },
         onEvent: { event in barEvent(event, core: core, line: line, index: index, geometry: geometry) }
       ))
+      .opacity(page.isZapping ? 0 : 1)
+      .allowsHitTesting(!page.isZapping)
+      .accessibilityHidden(page.isZapping)
+      .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: page.isZapping)
       miniPlayerBeside(geometry: geometry, presentation: presentation, barPage: shown.state)
         .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: miniPlayerState(presentation: presentation))
       SaveOfferLayer(tab: tab, safeTop: safeTop)
       SummaryLayer(tab: tab)
         .zIndex(5)
+      ElementZapLayer(tab: tab, geometry: geometry)
+        .zIndex(5)
       PagerCatcher(pager: pager) { event in barEvent(event, core: core, line: line, index: index, geometry: geometry) }
         .zIndex(6)
+      if let peek = session.peek, peek.sourceID == core.id {
+        peekStage(peek, geometry: geometry, safe: safe, bottomInset: bottomInset)
+          .zIndex(7)
+      }
     }
     .modifier(LoginOfferPill(tab: tab, bottomPadding: geometry.screen.height - geometry.row.minY + 10))
     .modifier(PageRequestPresenter(page: page))
     .modifier(PageHandoff(page: page, tabID: core.id))
     .onChange(of: page.scrollDirection) { _, direction in
       if direction == .down { pillTapped = false }
+    }
+    .onChange(of: core.id) { previous, _ in
+      session.existingTab(previous)?.finishElementZap()
     }
     .onChange(of: core.id) {
       pillTapped = false
@@ -163,6 +183,22 @@ public struct BrowsingRoot: View {
         ? geometry.screen.height - geometry.pill(width: 0).minY
         : geometry.toastAnchorBottom)
     }
+  }
+
+  private func peekStage(_ peek: PagePeek, geometry: BarGeometry, safe: EdgeInsets, bottomInset: CGFloat) -> some View {
+    let region = CGRect(origin: .zero, size: geometry.screen)
+    let displayCorner = geometry.insets.displayCorner?.radius
+    return PeekStage(
+      peek: peek,
+      session: session,
+      region: region,
+      card: PeekMetrics.cardFrame(region: region, insets: safe, margin: PeekMetrics.margin),
+      corner: PeekMetrics.corner(outer: displayCorner, margin: PeekMetrics.margin),
+      tabCorner: displayCorner ?? 0,
+      tabTopInset: safe.top,
+      tabBottomInset: bottomInset
+    )
+    .id(peek.id)
   }
 
   private func pageStack(tab: WebTab, line: [CoreTab], index: Int, geometry: BarGeometry, safeTop: CGFloat, bottomInset: CGFloat) -> some View {
@@ -385,10 +421,11 @@ private struct DeckPose: ViewModifier {
     let progress = transition?.progress ?? 0
     let moves = pose != nil && !reduceMotion && screen.width > 0
     let frame = moves ? pose?.frame(at: progress) ?? CGRect(origin: .zero, size: screen) : CGRect(origin: .zero, size: screen)
-    let radius = moves ? pose?.corner(at: progress) ?? 0 : 0
+    let scale = moves ? frame.width / screen.width : 1
+    let radius = moves ? (pose?.corner(at: progress) ?? 0) / max(scale, 0.01) : 0
     content
       .clipShape(.rect(cornerRadius: radius, style: .continuous))
-      .scaleEffect(moves ? frame.width / screen.width : 1, anchor: .topLeading)
+      .scaleEffect(scale, anchor: .topLeading)
       .offset(x: frame.minX, y: frame.minY)
       .opacity(pose != nil && reduceMotion ? Double(1 - min(max(progress, 0), 1)) : 1)
   }
