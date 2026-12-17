@@ -1,5 +1,5 @@
 use super::{
-    FIELD_MIN_WIDTH, TrailingItems, is_new_tab_page, items_fitting, minimum_slots,
+    FIELD_MIN_WIDTH, ToolbarPlan, TrailingItems, is_new_tab_page, items_fitting, minimum_slots,
     shows_incognito_badge, trailing_items, trailing_layout,
 };
 use crate::sidebar::EmptyFieldButtons;
@@ -16,6 +16,26 @@ pub struct NewTabTrail {
 impl NewTabTrail {
     pub fn shown(self) -> bool {
         self.menus != EmptyFieldButtons::default()
+    }
+
+    pub fn fitted(self, later: f32, plan: impl Fn(NewTabTrail) -> ToolbarPlan) -> ToolbarPlan {
+        let without_bookmarks = NewTabTrail {
+            menus: EmptyFieldButtons {
+                bookmarks: false,
+                ..self.menus
+            },
+            ..self
+        };
+        for trail in [self, without_bookmarks] {
+            if !trail.shown() {
+                continue;
+            }
+            let planned = plan(trail);
+            if !trail.incognito_cue || planned.field_width - later >= FIELD_MIN_WIDTH {
+                return planned;
+            }
+        }
+        plan(NewTabTrail::default())
     }
 
     pub(super) fn press_counter(self) -> Option<&'static str> {

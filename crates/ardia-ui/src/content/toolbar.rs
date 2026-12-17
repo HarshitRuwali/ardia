@@ -1709,19 +1709,25 @@ fn stock_pane_bar(
         pane.upper,
         pane.in_split.then_some(badges),
     );
-    let mut plan = plan(
-        row,
-        width,
-        c.layout.frame.radius,
-        sidebar_toggle,
-        casting,
-        shown_actions,
-        trail,
-    );
+    let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
+    let update_room = (!tabs_shown && leading)
+        .then(|| crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Icon));
+    let mut plan = trail.fitted(update_room.unwrap_or(0.0), |trail| {
+        let mut plan = plan(
+            row,
+            width,
+            c.layout.frame.radius,
+            sidebar_toggle,
+            casting,
+            shown_actions,
+            trail,
+        );
+        if !pane.in_split {
+            plan.reserve_plugins(c, tab);
+        }
+        plan
+    });
     let window_id = c.window.id.as_str();
-    if !pane.in_split {
-        plan.reserve_plugins(c, tab);
-    }
     let mut split_room = split_trailing(row);
     let mut folded = plan.navigation_left.is_some();
     sidebar_toggle &= plan.navigation_left != Some(0.0);
@@ -1751,7 +1757,6 @@ fn stock_pane_bar(
     }
     let centers = icon_centers(sidebar_toggle);
     let extension_new_tab = c.shows_extension_new_tab_page(tab);
-    let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
     let update_fit = toolbar_update_fit(
         plan.field_width,
         crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
@@ -2497,6 +2502,41 @@ mod tests {
                 + 2.0 * (toolbar::REGULAR.extension_button + toolbar::REGULAR.item_gap),
             without.field_width
         );
+    }
+
+    #[test]
+    fn a_private_new_tab_drops_its_menus_before_later_buttons_squeeze_the_cue() {
+        use crate::sidebar::EmptyFieldButtons;
+        let private = NewTabTrail {
+            menus: EmptyFieldButtons {
+                bookmarks: true,
+                extensions: true,
+            },
+            incognito_cue: true,
+        };
+        let plugins = 102.0;
+        for width in 300..=1400 {
+            let width = width as f32;
+            let planned = |trail| {
+                let mut plan = plan(&toolbar::REGULAR, width, 10.0, true, false, 0, trail);
+                plan.field_width = (plan.field_width - plugins).max(0.0);
+                plan
+            };
+            let main = planned(NewTabTrail::default());
+            for later in [0.0, 32.0] {
+                let fitted = private.fitted(later, planned);
+                assert!(
+                    fitted.field_width >= main.field_width.min(FIELD_MIN_WIDTH + later) - 1e-3,
+                    "{width} pt, {later} pt later"
+                );
+                if width >= 800.0 {
+                    assert!(
+                        fitted.items.bookmarks && fitted.items.overflow,
+                        "{width} pt"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
