@@ -4,7 +4,7 @@ use ardia_engine::{
 };
 use ardia_state::actions::Action;
 use ardia_state::{ProfileId, TabId, WindowId};
-use ardia_ui::{HostTabView, UtilityWindowKind};
+use ardia_ui::HostTabView;
 
 use super::{AppCoordinator, HostedWindow, Owner, Presentation, platform};
 use crate::maps::ProfileOwner;
