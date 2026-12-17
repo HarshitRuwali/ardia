@@ -41,6 +41,7 @@ pub use pane::{
     PaneBadges, PaneControlLook, PaneOverflow, empty_pane_height, has_lower_row, lower_pane_bar,
     pane_controls, toolbar_width,
 };
+#[cfg(test)]
 pub(crate) use sidebar_field::sidebar_field_items;
 pub use sidebar_field::{
     sidebar_field_accessories, sidebar_field_extensions_shown, sidebar_field_has_accessories,
