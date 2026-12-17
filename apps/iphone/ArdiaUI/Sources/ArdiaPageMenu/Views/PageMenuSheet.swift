@@ -31,6 +31,7 @@ struct PageMenuSheet: View {
       } message: {
         Text("Google will see this page’s address.")
       }
+      .task { await source.refresh() }
       .onDisappear {
         feedbackTask?.cancel()
         if let pending { source.perform(pending) }
@@ -99,6 +100,9 @@ struct PageMenuSheet: View {
         return
       }
       show(PageMenuLayout.pinFeedback(wasPinned: PageMenuLayout.isPinned(facts)))
+    }
+    if case .toggleReadingList = action, let facts = source.facts {
+      show(PageMenuLayout.readingListFeedback(wasSaved: PageMenuLayout.isSavedForLater(facts)))
     }
     guard PageMenuLayout.closesMenu(action) else {
       source.perform(action)

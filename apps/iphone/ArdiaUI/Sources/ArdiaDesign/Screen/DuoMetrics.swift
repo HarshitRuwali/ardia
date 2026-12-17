@@ -54,8 +54,6 @@ nonisolated public enum DuoMetrics {
   public static let hitTarget: CGFloat = HitTarget.minimum
   public static let panelTop: CGFloat = 16
   public static let commandTop: CGFloat = 127
-  public static let commandSide: CGFloat = 27
-  public static let commandPanelInset: CGFloat = 8
   public static let commandMaxHeight: CGFloat = 484
   public static let commandAboveKeyboard: CGFloat = 24
   public static let commandRestScale: CGFloat = 0.96
@@ -107,7 +105,12 @@ nonisolated public enum DuoMetrics {
 
   public static func splitCardFrame(width: CGFloat, insets: EdgeInsets, fold: ScreenLayout.Fold) -> CGRect {
     let y = cardTop(safeTop: insets.top)
-    return CGRect(x: cardInset, y: y, width: width - cardInset * 2, height: max(fold.top - y - cardInset, cardMinHeight))
+    return CGRect(
+      x: cardInset + insets.leading,
+      y: y,
+      width: max(width - cardInset * 2 - insets.leading - insets.trailing, 0),
+      height: max(fold.top - y - cardInset, cardMinHeight)
+    )
   }
 
   public static func toolbarFrame(card: CGRect) -> CGRect {
@@ -160,13 +163,20 @@ nonisolated public enum DuoMetrics {
     }
   }
 
-  public static func commandBarPlacement(width: CGFloat, insets: EdgeInsets, keyboardTop: CGFloat, stageTop: CGFloat = 0) -> CommandBarPlacement {
-    let top = cardTop(safeTop: insets.top) + commandTop - stageTop
-    let side = commandSide + commandPanelInset
+  public static func commandBarIgnoredEdges(in space: ScreenSpace) -> Edge.Set {
+    let insets = space.safeInsets
+    guard space.isDuo else { return .top }
+    if insets.leading > 0 && insets.trailing == 0 { return [.top, .leading] }
+    if insets.trailing > 0 && insets.leading == 0 { return [.top, .trailing] }
+    return .top
+  }
+
+  public static func commandBarPlacement(availableWidth: CGFloat, safeTop: CGFloat, keyboardTop: CGFloat, stageTop: CGFloat = 0) -> CommandBarPlacement {
+    let top = cardTop(safeTop: safeTop) + commandTop - stageTop
     return CommandBarPlacement(
       top: top,
-      left: insets.leading + side,
-      width: max(width - insets.leading - insets.trailing - side * 2, 0),
+      left: Spacing.page,
+      width: max(availableWidth - Spacing.page * 2, 0),
       maxHeight: max(min(commandMaxHeight, keyboardTop - top - commandAboveKeyboard), 0)
     )
   }

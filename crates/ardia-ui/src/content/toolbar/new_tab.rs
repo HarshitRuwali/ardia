@@ -1,10 +1,11 @@
 use super::{
-    FIELD_MIN_WIDTH, TrailingItems, is_new_tab_page, minimum_slots, shows_incognito_badge,
-    trailing_items,
+    FIELD_MIN_WIDTH, TrailingItems, is_new_tab_page, items_fitting, minimum_slots,
+    shows_incognito_badge, trailing_items, trailing_layout,
 };
 use crate::sidebar::EmptyFieldButtons;
 use crate::window::chrome::Chrome;
 use ardia_state::tabs::Tab;
+use ardia_theme::layout::toolbar;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NewTabTrail {
@@ -17,16 +18,46 @@ impl NewTabTrail {
         self.menus != EmptyFieldButtons::default()
     }
 
-    pub(super) fn field_floor(self) -> f32 {
-        if self.incognito_cue {
+    pub(super) fn press_counter(self) -> Option<&'static str> {
+        self.shown()
+            .then_some("empty_tab_toolbar_extension_presses")
+    }
+
+    pub(super) fn reserved_field(self, minimum: f32) -> (f32, usize) {
+        if self.shown() && !self.incognito_cue {
+            (0.0, 0)
+        } else {
+            (minimum, 1)
+        }
+    }
+
+    pub(super) fn items(
+        self,
+        row: &toolbar::ToolbarRow,
+        room: f32,
+        card_radius: f32,
+        (casting, actions, guaranteed): (bool, usize, usize),
+    ) -> Option<TrailingItems> {
+        if !self.shown() {
+            return None;
+        }
+        let floor = if self.incognito_cue {
             FIELD_MIN_WIDTH
         } else {
             0.0
-        }
+        };
+        let edge = trailing_layout(row, 1, card_radius).field_right - row.extension_button;
+        let free = items_fitting(row, room - edge - floor);
+        let needed = usize::from(casting)
+            + actions
+            + usize::from(self.menus.extensions)
+            + usize::from(self.menus.bookmarks);
+        let fit = needed.min(free).max(guaranteed);
+        Some(new_tab_items(casting, actions, fit, self.menus))
     }
 }
 
-pub(super) fn new_tab_items(
+fn new_tab_items(
     casting: bool,
     actions: usize,
     slots: usize,

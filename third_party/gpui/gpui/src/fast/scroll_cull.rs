@@ -990,11 +990,11 @@ fn definite_horizontal_outer_px(
         );
     }
     if tid == std::any::TypeId::of::<crate::Img>() {
-        let s = &inner
-            .downcast_mut::<crate::Img>()
-            .unwrap()
-            .interactivity()
-            .base_style;
+        let img = inner.downcast_ref::<crate::Img>().unwrap();
+        if let Some(sz) = img.fast_size_only() {
+            return resolve_len_opt_px(sz.width, parent_width, text_ctx)?;
+        }
+        let s = img.existing_base_style()?;
         if s.flex_basis.is_some() && !matches!(s.flex_basis, Some(Length::Auto)) {
             return None;
         }
@@ -1159,11 +1159,20 @@ fn any_element_extent(
         );
     }
     if tid == std::any::TypeId::of::<crate::Img>() {
-        let s = &inner
-            .downcast_mut::<crate::Img>()
-            .unwrap()
-            .interactivity()
-            .base_style;
+        let img = inner.downcast_ref::<crate::Img>().unwrap();
+        if let Some(sz) = img.fast_size_only() {
+            let len = match axis {
+                ScrollAxis::Vertical => sz.height,
+                ScrollAxis::Horizontal => sz.width,
+            };
+            let size_px = resolve_len_opt_px(len, basis_px, text_ctx)??;
+            return if size_px <= budget_px {
+                Some(size_px)
+            } else {
+                None
+            };
+        }
+        let s = img.existing_base_style()?;
         return leaf_styled_extent(s, axis, basis_px, budget_px, text_ctx);
     }
     if tid == std::any::TypeId::of::<crate::Svg>() {
@@ -1708,11 +1717,33 @@ fn is_pure_any_element(elem: &mut AnyElement) -> bool {
         return is_pure_div_subtree(inner.downcast_mut::<Div>().unwrap());
     }
     if tid == std::any::TypeId::of::<crate::Img>() {
-        let img = inner.downcast_mut::<crate::Img>().unwrap();
+        let img = inner.downcast_ref::<crate::Img>().unwrap();
         if !img.is_pure_render_source() {
             return false;
         }
-        return is_pure_interactivity(img.interactivity());
+        if let Some(interactivity) = img.existing_interactivity() {
+            return is_pure_interactivity(interactivity);
+        }
+        if let Some(s) = img.existing_base_style() {
+            if s.position == Some(Position::Absolute)
+                || !inset_is_empty(&s.inset)
+                || s.overflow.x == Some(Overflow::Scroll)
+                || s.overflow.y == Some(Overflow::Scroll)
+                || s.box_shadow.as_ref().is_some_and(|v| !v.is_empty())
+                || s.scale.is_some()
+                || s.scale_xy.is_some()
+                || s.rotation.is_some()
+                || s.mouse_cursor.is_some()
+                || !margins_are_nonneg_or_unset(&s.margin)
+            {
+                return false;
+            }
+            #[cfg(debug_assertions)]
+            if s.debug == Some(true) || s.debug_below == Some(true) {
+                return false;
+            }
+        }
+        return true;
     }
     if tid == std::any::TypeId::of::<SharedString>()
         || tid == std::any::TypeId::of::<&'static str>()
@@ -3608,14 +3639,9 @@ pub(crate) fn prepaint_culled(
     let mut indices = Vec::with_capacity(32);
     for (idx, &layout_id) in child_layout_ids.iter().enumerate() {
         let b = window.layout_bounds(layout_id);
-        let visible = if mask_empty {
-            false
-        } else {
-            b.right() > expanded.left()
-                && b.left() < expanded.right()
-                && b.bottom() > expanded.top()
-                && b.top() < expanded.bottom()
-        };
+        let visible = !mask_empty
+            && (!check_x || (b.right() > expanded.left() && b.left() < expanded.right()))
+            && (!check_y || (b.bottom() > expanded.top() && b.top() < expanded.bottom()));
         if visible
             || !is_child_pure_at(children, idx)
             || !child_contained_for_cull(children, idx, b, check_y, check_x, text_ctx)
@@ -5068,6 +5094,55 @@ mod tests {
         );
 
         let _ = (scroll_before, scroll_after_full, dash_before, dash_after);
+    }
+
+    #[test]
+    fn mixed_rows_keep_overflow_visible_across_the_scroll_axis() {
+        struct MixedRows;
+
+        impl Render for MixedRows {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl crate::IntoElement {
+                div()
+                    .id("mixed-rows")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .ml(px(220.0))
+                            .size(px(20.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .w(px(120.0))
+                                    .h(px(20.0))
+                                    .flex_shrink_0()
+                                    .bg(rgb(0xff0000)),
+                            ),
+                    )
+                    .child(div().id("interactive-row"))
+                    .children((0..20).map(|_| div().h(px(20.0)).flex_shrink_0()))
+            }
+        }
+
+        let paint = |enabled| {
+            let mut cx = new_test_context();
+            let win = open_sized_window(&mut cx, 200.0, 200.0, enabled, |window, _| {
+                window.set_scroll_layers(false);
+                MixedRows
+            });
+            draw_scene(&mut cx, win.into(), enabled).0
+        };
+        let baseline = paint(false);
+        assert!(!baseline.is_empty());
+        assert_eq!(paint(true), baseline);
     }
 
     #[test]

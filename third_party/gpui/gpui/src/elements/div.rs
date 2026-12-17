@@ -1449,6 +1449,12 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    #[doc(hidden)]
+    fn aria_busy(mut self, busy: bool) -> Self {
+        self.interactivity().aria.busy = busy;
+        self
+    }
+
     /// Set the accessible label for this element.
     fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.interactivity().aria.label = Some(label.into());
@@ -2257,7 +2263,7 @@ impl Drop for PooledDivExtra {
 pub(crate) struct TextLeaf {
     pub(crate) text: SharedString,
     layout_id: LayoutId,
-    layout: Option<crate::elements::text::TextLayout>,
+    layout: crate::elements::text::TextLeafLayout,
 }
 
 impl TextLeaf {
@@ -2266,7 +2272,7 @@ impl TextLeaf {
         Self {
             text,
             layout_id: LayoutId::from(taffy::NodeId::new(0)),
-            layout: None,
+            layout: crate::elements::text::TextLeafLayout::NONE,
         }
     }
 }
@@ -2836,41 +2842,33 @@ impl Div {
     ) -> LayoutId {
         let _key = crate::fast::layout_key::push_layout_key(window, None);
         let (layout_id, text_layout) =
-            <SharedString as Element>::request_layout(&mut leaf.text, None, None, window, cx);
+            crate::elements::text::layout_text_leaf(&leaf.text, window, cx);
         crate::fast::layout_key::pop_layout_key(window);
         leaf.layout_id = layout_id;
-        leaf.layout = Some(text_layout);
+        leaf.layout = text_layout;
         layout_id
     }
 
     #[inline(always)]
     fn prepaint_text_leaf(leaf: &mut TextLeaf, window: &mut Window, cx: &mut App) {
         let bounds = window.layout_bounds(leaf.layout_id);
-        let layout = leaf
-            .layout
-            .as_mut()
-            .expect("text leaf laid out before prepaint");
         if window.is_inspector_picking(cx) {
             let _node_id = window.next_frame.dispatch_tree.push_node();
             let _hitbox_owner = window.hitbox_owners.push(None);
-            <SharedString as Element>::prepaint(
-                &mut leaf.text,
-                None,
-                None,
+            crate::elements::text::prepaint_text_leaf(
+                &leaf.text,
                 bounds,
-                layout,
+                &mut leaf.layout,
                 window,
                 cx,
             );
             drop(_hitbox_owner);
             window.next_frame.dispatch_tree.pop_node();
         } else {
-            <SharedString as Element>::prepaint(
-                &mut leaf.text,
-                None,
-                None,
+            crate::elements::text::prepaint_text_leaf(
+                &leaf.text,
                 bounds,
-                layout,
+                &mut leaf.layout,
                 window,
                 cx,
             );
@@ -2879,18 +2877,7 @@ impl Div {
 
     #[inline(always)]
     fn paint_text_leaf(leaf: &mut TextLeaf, window: &mut Window, cx: &mut App) {
-        if let Some(layout) = leaf.layout.as_mut() {
-            <SharedString as Element>::paint(
-                &mut leaf.text,
-                None,
-                None,
-                Bounds::default(),
-                layout,
-                &mut (),
-                window,
-                cx,
-            );
-        }
+        crate::elements::text::paint_text_leaf(&leaf.text, &mut leaf.layout, window, cx);
     }
 
     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
@@ -5080,6 +5067,7 @@ pub(crate) struct AriaProperties {
     pub(crate) column_count: Option<usize>,
     pub(crate) pressable: bool,
     pub(crate) disabled: bool,
+    pub(crate) busy: bool,
 }
 
 /// The interactivity struct. Powers all of the general-purpose
@@ -5540,8 +5528,10 @@ impl Interactivity {
                             let (scroll_offset, scroll_max) =
                                 self.clamp_scroll_position(bounds, style, window, cx);
                             self.scroll_max = scroll_max;
-                            let children_opacity =
-                                window.children_opacity(style.opacity, style.opacity_group);
+                            let children_opacity = window.children_opacity(
+                                style.opacity,
+                                style.opacity_group || style.glass_surface.is_some(),
+                            );
                             let result = window.with_element_opacity(children_opacity, |window| {
                                 f(style, scroll_offset, hitbox, window, cx)
                             });
@@ -5744,8 +5734,31 @@ impl Interactivity {
                 let (scale, rotation) = self.prepainted_transform;
                 let transform =
                     window.push_transform(bounds.center(), scale.unwrap_or((1., 1.)), rotation);
-                window.with_opacity(style.opacity, style.opacity_group, |window| {
+                let glass_id = global_id.map(GlobalElementId::path_hash);
+                window.with_opacity_or_glass_surface(glass_id, &style, bounds, |window| {
                     style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
+                        if window.fast_layers.painting.is_some()
+                            && let Some(hitbox) = hitbox
+                            && let Some(hover) = self.hover_style.as_ref()
+                            && let Some(state) = element_state
+                                .as_ref()
+                                .and_then(|state| state.hover_state.as_ref())
+                            && self.can_cache_style(None)
+                            && style.box_shadow.is_empty()
+                            && window.element_opacity() == 1.
+                            && let Some(normal) = self
+                                .base_style
+                                .background
+                                .as_ref()
+                                .and_then(crate::Fill::color)
+                            && let Some(highlight) =
+                                hover.background.as_ref().and_then(crate::Fill::color)
+                            && **hover == StyleRefinement::default().bg(highlight)
+                        {
+                            crate::fast::layers::lists::note_hover_fill(
+                                window, hitbox, normal, highlight, state,
+                            );
+                        }
                         window.with_text_style(style.text_style().cloned(), |window| {
                             window.with_content_mask(
                                 style.overflow_mask(bounds, window.current_rem_size()),
@@ -6277,6 +6290,7 @@ impl Interactivity {
                                 external_payload_source,
                                 external_payload_over_native_views: listener
                                     .external_payload_over_native_views,
+                                source_window: Some(window.window_handle().window_id()),
                             });
                             pending_mouse_down.take();
                             window.refresh();
@@ -6678,7 +6692,12 @@ impl Interactivity {
                     scroll_offset.x += delta_x;
                     if *scroll_offset != old_scroll_offset {
                         crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
-                        crate::fast::layers::invalidate::note_scrolled(window, &fast_container);
+                        crate::fast::layers::invalidate::note_scrolled(
+                            window,
+                            &fast_container,
+                            *scroll_offset,
+                            scroll_max,
+                        );
                         cx.notify(current_view);
                     }
                 }
@@ -6851,6 +6870,9 @@ impl Interactivity {
         if let Some(label) = &self.aria.label {
             node.set_label(label.to_string());
         }
+        if self.aria.busy {
+            node.set_busy();
+        }
         if self.aria.disabled {
             node.set_disabled();
         }
@@ -6911,7 +6933,9 @@ impl Interactivity {
         if let Some(count) = self.aria.column_count {
             node.set_column_count(count);
         }
-        if !self.click_listeners.is_empty() || self.aria.pressable {
+        if !(self.aria.busy && self.aria.disabled)
+            && (!self.click_listeners.is_empty() || self.aria.pressable)
+        {
             node.add_action(accesskit::Action::Click);
         }
         if self.tracked_focus_handle.is_some() || self.focusable {
@@ -6946,6 +6970,28 @@ pub struct InteractiveElementState {
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
     drag_over_state: Option<Rc<Cell<DragOverState>>>,
+}
+
+impl InteractiveElementState {
+    pub(crate) fn only_hover(&self, state: &Rc<RefCell<ElementHoverState>>) -> bool {
+        self.hover_state
+            .as_ref()
+            .is_some_and(|held| Rc::ptr_eq(held, state))
+            && self.focus_handle.is_none()
+            && self
+                .clicked_state
+                .as_ref()
+                .is_none_or(|state| !state.borrow().is_clicked())
+            && self.hover_listener_state.is_none()
+            && self.pending_mouse_down.is_none()
+            && self.pending_keyboard_down.is_none()
+            && self.scroll_offset.is_none()
+            && self.last_scroll_viewport.is_none()
+            && self.ongoing_scroll.is_none()
+            && self.active_tooltip.is_none()
+            && self.long_press_tooltip_active.is_none()
+            && self.drag_over_state.is_none()
+    }
 }
 
 /// Whether the drag in progress was over the element, and over which of its
@@ -8140,6 +8186,7 @@ struct ScrollActiveItem {
 enum ScrollStrategy {
     #[default]
     FirstVisible,
+    Inset(Pixels, Pixels),
     Top,
 }
 
@@ -8259,11 +8306,16 @@ impl ScrollHandle {
 
     /// Update [ScrollHandleState]'s active item for scrolling to in prepaint
     pub fn scroll_to_item(&self, ix: usize) {
+        self.scroll_to_item_with_insets(ix, Pixels::ZERO, Pixels::ZERO);
+    }
+
+    #[allow(missing_docs)]
+    pub fn scroll_to_item_with_insets(&self, ix: usize, top: Pixels, bottom: Pixels) {
         let mut state = self.0.borrow_mut();
         crate::fast::dependencies::StateVersion::bump(&state.version);
         state.active_item = Some(ScrollActiveItem {
             index: ix,
-            strategy: ScrollStrategy::default(),
+            strategy: ScrollStrategy::Inset(top, bottom),
         });
     }
 
@@ -8293,16 +8345,20 @@ impl ScrollHandle {
                 let mut scroll_offset = state.offset.borrow_mut();
 
                 match active_item.strategy {
-                    ScrollStrategy::FirstVisible => {
+                    ScrollStrategy::FirstVisible | ScrollStrategy::Inset(..) => {
                         if state.overflow.y == Overflow::Scroll {
-                            let child_height = bounds.size.height;
-                            let viewport_height = state.bounds.size.height;
-                            if child_height > viewport_height {
-                                scroll_offset.y = state.bounds.top() - bounds.top();
-                            } else if bounds.top() + scroll_offset.y < state.bounds.top() {
-                                scroll_offset.y = state.bounds.top() - bounds.top();
-                            } else if bounds.bottom() + scroll_offset.y > state.bounds.bottom() {
-                                scroll_offset.y = state.bounds.bottom() - bounds.bottom();
+                            let (top, bottom) = match active_item.strategy {
+                                ScrollStrategy::Inset(top, bottom) => (top, bottom),
+                                _ => (Pixels::ZERO, Pixels::ZERO),
+                            };
+                            let start = state.bounds.top() + top;
+                            let end = state.bounds.bottom() - bottom;
+                            if bounds.size.height > end - start
+                                || bounds.top() + scroll_offset.y < start
+                            {
+                                scroll_offset.y = start - bounds.top();
+                            } else if bounds.bottom() + scroll_offset.y > end {
+                                scroll_offset.y = end - bounds.bottom();
                             }
                         }
                     }

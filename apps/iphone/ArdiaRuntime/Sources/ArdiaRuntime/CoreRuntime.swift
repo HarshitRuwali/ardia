@@ -75,6 +75,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
   public static let setAsideDamagedAndReopen: Opener? = { config in try await CoreClient.setAsideAndReopen(config) }
 
   public var phase: CorePhase { state.withLock { $0.phase } }
+  public var isOpening: Bool { phase == .opening }
   public var client: CoreClient? { state.withLock { $0.client } }
 
   public func openedClient() async -> CoreClient? {
@@ -217,7 +218,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
   }
 
   func receive(_ event: MobileEvent) {
-    if case .tabsChanged(let revision) = event { dropTabsBefore(revision) }
+    if case .tabsChanged(let revision, let change) = event { syncTabs(to: revision, change: change) }
     let mobileListeners = state.withLock { Array($0.mobileListeners.values) }
     for listener in mobileListeners { listener.yield(event) }
     guard let shellEvent = CoreMapping.event(event) else { return }
@@ -340,10 +341,10 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     return CoreMapping.snapshot(currentTabsSnapshot(client))
   }
 
-  private func dropTabsBefore(_ revision: UInt64) {
+  private func syncTabs(to revision: UInt64, change: TabsChange?) {
     state.withLock { state in
       guard let cached = state.cachedTabs, cached.revision < revision else { return }
-      state.cachedTabs = nil
+      state.cachedTabs = change.flatMap { Self.applyDelta($0, to: cached) }
       state.cacheGeneration &+= 1
     }
   }
@@ -386,6 +387,23 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     return try applyMobileWithSnapshot(action, client: client, nowMs: nowMs).change
   }
 
+  @discardableResult
+  func changeTabs(_ change: (CoreClient) throws -> TabsChange) throws(ArdiaShell.CoreError) -> TabsChange {
+    guard let client else { throw .storage(code: .busy) }
+    let result: TabsChange
+    do {
+      result = try change(client)
+    } catch {
+      throw CoreMapping.error(folding: error)
+    }
+    state.withLock { state in
+      guard state.client === client else { return }
+      state.cacheGeneration &+= 1
+      state.cachedTabs = nil
+    }
+    return result
+  }
+
   private func applyMobileWithSnapshot(
     _ action: TabAction, client: CoreClient, nowMs: Int64
   ) throws(ArdiaShell.CoreError) -> (change: TabsChange, snapshot: TabsSnapshot?) {
@@ -410,6 +428,10 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   static func applyDelta(_ change: TabsChange, for action: TabAction, to cached: TabsSnapshot) -> TabsSnapshot? {
     guard deltaCoversAction(action, change: change, cached: cached) else { return nil }
+    return applyDelta(change, to: cached)
+  }
+
+  static func applyDelta(_ change: TabsChange, to cached: TabsSnapshot) -> TabsSnapshot? {
     let changeMutated =
       !change.upserted.isEmpty || !change.removedIds.isEmpty || !change.endedPageIds.isEmpty || change.clearArchived || change.opened != nil
     let expectedRevision = changeMutated ? (cached.revision == .max ? .max : cached.revision + 1) : cached.revision

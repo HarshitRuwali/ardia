@@ -3,7 +3,7 @@ import Testing
 
 nonisolated struct DesignTokenGuardTests {
   static let rawColorPattern = #"\b(?:Color\(red:|Color\(white:|Color\.adaptive\(|RGB\(hex:|RGBA\(hex:|RGBA\(red:)"#
-  static let hardcodedRadiusPattern = #"cornerRadius:\s*(?:12|16|22|38)\b"#
+  static let hardcodedRadiusPattern = #"cornerRadius:\s*(?:6|12|16|22|38)\b"#
   static let rawTypographyPattern = #"\.system\(\s*size:\s*[0-9]"#
   static let handBuiltControlPattern = #"\.onTapGesture\b|\.buttonStyle\(\s*\.(?:plain|borderless)\s*\)|PlainButtonStyle\(\)|BorderlessButtonStyle\(\)"#
 
@@ -13,13 +13,12 @@ nonisolated struct DesignTokenGuardTests {
     "ArdiaDeck/Views/DeckBottomBar.swift": 3,
     "ArdiaDeck/Views/DeckCardHeader.swift": 2,
     "ArdiaDeck/Views/DeckHeaderRow.swift": 2,
-    "ArdiaLibrary/Views/SpacesSheet.swift": 2,
+    "ArdiaLibrary/Views/SpacesSheet.swift": 1,
     "ArdiaOnboarding/Steps/DefaultBrowserStepIcon.swift": 2,
     "ArdiaPageMenu/Views/NavCapsule.swift": 1,
     "ArdiaPageMenu/Views/PageMenuTiles.swift": 1,
     "ArdiaSearch/Field/IncognitoToggle.swift": 1,
     "ArdiaSearch/Rows/SearchPinsRow.swift": 1,
-    "ArdiaSearch/Stage/SearchLeaves.swift": 1,
     "ArdiaSearch/Stage/SearchStage.swift": 1,
     "ArdiaSettings/Pages/AppearancePage.swift": 5,
     "ArdiaSettings/Pages/SyncPages.swift": 1,
@@ -162,5 +161,14 @@ nonisolated struct DesignTokenGuardTests {
     ]
     let found = try Self.matchCounts(Self.handBuiltControlPattern, in: files)
     #expect(found == ["Feature/Hand.swift": 4])
+  }
+
+  @Test func `radius guard catches all five corner tiers including badge`() throws {
+    let files: [(relativePath: String, text: String)] = [
+      ("Feature/Raw.swift", "RoundedRectangle(cornerRadius: 6)\n.clipShape(.rect(cornerRadius: 12))\n.clipShape(.rect(cornerRadius: 38))"),
+      ("Feature/Tokens.swift", ".clipShape(.rect(cornerRadius: Radius.badge))\n.clipShape(.rect(cornerRadius: Radius.control))"),
+    ]
+    let found = try Self.matchCounts(Self.hardcodedRadiusPattern, in: files)
+    #expect(found == ["Feature/Raw.swift": 3])
   }
 }
