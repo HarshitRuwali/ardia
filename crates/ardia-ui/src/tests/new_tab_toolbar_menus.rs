@@ -184,7 +184,7 @@ fn the_command_panel_anchor_plans_the_private_toolbars_new_tab_menus_beside_an_u
             .filter(|button| shown(&browser, cx, button))
             .count();
         let updated = shown(&browser, cx, "update-button");
-        let (anchor_right, radius) = browser.view(cx, |view| {
+        let (anchor_right, radius, gap) = browser.view(cx, |view| {
             let state = browser.state();
             let window = state.window(browser.window.as_str()).expect("window");
             let tab = state.tab(browser.active().as_str()).cloned().expect("tab");
@@ -206,9 +206,10 @@ fn the_command_panel_anchor_plans_the_private_toolbars_new_tab_menus_beside_an_u
                 toast_focus: None,
             };
             let anchor = crate::omnibox::view::url_anchor(&c);
-            (anchor.left + anchor.width, layout.frame.radius)
+            let gap = layout.card.x + layout.card.w - anchor.left - anchor.width;
+            (anchor.left + anchor.width, layout.frame.radius, gap)
         });
-        (drawn, updated, anchor_right, radius)
+        (drawn, updated, anchor_right, radius, gap)
     };
     let field_right = |items, radius| {
         crate::content::toolbar::trailing_layout(
@@ -218,23 +219,43 @@ fn the_command_panel_anchor_plans_the_private_toolbars_new_tab_menus_beside_an_u
         )
         .field_right
     };
-    let mut squeezed = 0;
-    for width in (500..=1000).step_by(2) {
-        let width = width as f32;
-        cx.simulate_window_resize(
-            browser.handle.into(),
-            gpui::size(gpui::px(width), gpui::px(600.0)),
+    for sidebar_button in [true, false] {
+        super::support::apply_settings_and_redraw(
+            &browser,
+            cx,
+            ardia_state::settings::SettingsPatch::new().set("showSidebarButton", sidebar_button),
         );
-        let (alone, _, alone_right, radius) = measure(cx, None);
-        let (beside, updated, beside_right, _) =
-            measure(cx, Some(crate::host::PendingUpdate::ready("0.2.60")));
-        let moved = beside_right - alone_right;
-        let dropped = field_right(alone, radius) - field_right(beside, radius);
+        let mut squeezed = 0;
+        let mut corner = None;
+        for width in (500..=1000).step_by(2) {
+            let width = width as f32;
+            cx.simulate_window_resize(
+                browser.handle.into(),
+                gpui::size(gpui::px(width), gpui::px(600.0)),
+            );
+            let case = format!("{width} pt, sidebar button {sidebar_button}");
+            let (alone, _, alone_right, radius, alone_gap) = measure(cx, None);
+            let (beside, updated, beside_right, _, beside_gap) =
+                measure(cx, Some(crate::host::PendingUpdate::ready("0.2.60")));
+            let moved = beside_right - alone_right;
+            let dropped = field_right(alone, radius) - field_right(beside, radius);
+            assert!(
+                (moved - dropped).abs() < 0.5,
+                "{case}: the toolbar drew {alone} then {beside} menus beside the update, the anchor moved {moved}"
+            );
+            for (gap, drawn) in [(alone_gap, alone), (beside_gap, beside)] {
+                let room = gap - field_right(drawn, radius);
+                let corner = *corner.get_or_insert(room);
+                assert!(
+                    (room - corner).abs() < 0.5,
+                    "{case}: the anchor leaves {room} beside the toolbar's {drawn} menus, not {corner}"
+                );
+            }
+            squeezed += usize::from(updated && beside < alone);
+        }
         assert!(
-            (moved - dropped).abs() < 0.5,
-            "{width} pt: the toolbar drew {alone} then {beside} menus beside the update, the anchor moved {moved}"
+            squeezed > 0,
+            "sidebar button {sidebar_button}: some width drops a menu for the update"
         );
-        squeezed += usize::from(updated && beside < alone);
     }
-    assert!(squeezed > 0, "some width drops a menu for the update");
 }

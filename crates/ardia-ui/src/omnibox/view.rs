@@ -167,8 +167,9 @@ fn incognito(c: &Chrome) -> bool {
 pub fn url_anchor(c: &Chrome) -> UrlAnchor {
     let card = c.layout.card;
     let row = toolbar::row(c.state.settings.compact_toolbar);
-    let sidebar_toggle =
-        c.layout.layout != EffectiveLayout::TopStrip && c.window.kind.shows_sidebar();
+    let sidebar_toggle = c.layout.layout != EffectiveLayout::TopStrip
+        && c.window.kind.shows_sidebar()
+        && c.state.settings.show_sidebar_button;
     let active = c.active.map(|t| &t.id);
     let feed =
         crate::content::toolbar_extensions::feed_from_host(c.host.as_ref(), &c.window.id, active);
