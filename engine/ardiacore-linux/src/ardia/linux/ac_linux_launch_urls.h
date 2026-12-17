@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ardia/linux/ac_linux_open_urls.h"
 #include "base/command_line.h"
 #include "base/functional/callback.h"
 
@@ -25,7 +26,7 @@ bool TakeLinuxLaunchUrls(const base::CommandLine& command_line, const std::vecto
 base::CommandLine LinuxLaunchWithoutUrls(const base::CommandLine& command_line);
 bool LinuxOpenUrlsPending();
 std::vector<std::string> TakeLinuxOpenUrls();
-bool TakeLinuxWindowRequest();
+std::vector<linux_open_urls::WindowAsk> TakeLinuxWindowRequests();
 
 }
 

@@ -2,6 +2,7 @@
 #define ARDIA_LINUX_AC_LINUX_OPEN_URLS_H_
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +16,7 @@ inline constexpr const char* kOpenUrlCapabilities[] = {"ArdiaShell.onOpenURLs", 
 inline constexpr size_t kUrlBytes = 32 * 1024;
 inline constexpr size_t kLaunchUrls = 64;
 inline constexpr size_t kPendingUrls = 256;
+inline constexpr size_t kPendingWindows = 16;
 
 struct Launch {
   std::vector<std::string> switches;
@@ -28,7 +30,12 @@ bool SwitchKeepsChromiumOpening(std::string_view name);
 bool SchemeGoesToShell(std::string_view url);
 bool ShellTakesUrl(std::string_view url);
 bool ShellTakesLaunch(const Launch& launch);
-bool ShellOpensWindowFor(const Launch& launch);
+struct WindowAsk {
+  bool private_window = false;
+  std::vector<std::string> urls;
+};
+
+std::optional<WindowAsk> ShellWindowFor(const Launch& launch);
 
 class Inbox {
  public:
