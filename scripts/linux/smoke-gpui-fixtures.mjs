@@ -366,42 +366,6 @@ if (${lateClick}) setTimeout(() => fetch(origin + "/event?type=click&count=2&seq
 `);
 }
 
-const EXTENSION_UI = {
-  site: siteControlsPoint(PAGE_RECT, 1),
-  menu: { x: 980, y: 110, width: 250, height: 380 },
-  icon: { x: 1000, y: 300, width: 16, height: 16 },
-  popup: { x: 900, y: 110, width: 320, height: 240 },
-  outside: { x: 20, y: 110, width: 320, height: 240 },
-  colours: { icon: PROBE_ICON_COLOR, popup: PROBE_POPUP_COLOR, clicked: PROBE_CLICKED_COLOR, loading: [64, 64, 64], menu: [40, 40, 40] },
-};
-
-function extensionPress(state, point, now, ui, behaviour) {
-  const inside = (box) => point.x >= box.x && point.x < box.x + box.width && point.y >= box.y && point.y < box.y + box.height;
-  if (state.popup && inside(ui.popup)) {
-    const clicks = state.popup.clicks + (behaviour.takesClicks === false ? 0 : 1);
-    const closes = clicks >= 2 && behaviour.closesItself !== false;
-    return { state: { ...state, popup: closes ? null : { ...state.popup, clicks }, closedAt: closes ? now : null }, page: behaviour.clicksReachPage === true };
-  }
-  if (state.menu && inside(ui.icon)) return { state: { menu: false, popup: behaviour.opensPopup === false ? null : { opened: now, clicks: 0 } }, page: false };
-  if (Math.abs(point.x - ui.site.x) <= 4 && Math.abs(point.y - ui.site.y) <= 4) return { state: { ...state, menu: behaviour.menuOpens !== false }, page: false };
-  return { state, page: true };
-}
-
-function extensionDraw(state, fill, now, ui, behaviour) {
-  if (state.menu) [[ui.menu, ui.colours.menu], [ui.icon, ui.colours.icon]].forEach(([box, colour]) => fill(box, colour));
-  if (!state.popup) return;
-  const loaded = now - state.popup.opened >= (behaviour.loadMs ?? 0);
-  fill(!loaded ? { ...ui.popup, width: 160, height: 120 } : behaviour.outsidePage ? ui.outside : { ...ui.popup, ...behaviour.cardSize }, !loaded ? ui.colours.loading : state.popup.clicks ? ui.colours.clicked : ui.colours.popup);
-}
-
-function extensionUiScript(dir) {
-  return `const extensionUi = ${JSON.stringify(EXTENSION_UI)};
-const extensionFile = (name) => ${JSON.stringify(dir)} + "/extension-" + name + ".json";
-const extensionRead = (name, empty) => (existsSync(extensionFile(name)) ? JSON.parse(readFileSync(extensionFile(name), "utf8")) : empty);
-${extensionPress.toString()}
-${extensionDraw.toString()}`;
-}
-
 function fakeGrim(dir, { blank = false, resizesPage = false, menuUnderPage = false, menuStays = false, barUnderPage = false, dropsGrain = false, keepsGrain = false } = {}) {
   return script(join(dir, "grim"), `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
@@ -539,4 +503,41 @@ async function failingWaylandSmoke(t, tools, pattern, { strayLibrary = false } =
 }
 
 export { wtypeKeycodes, WTYPE_MODIFIER_KEYS, swayTree, paintedScreen, blankScreen, makeTempDir, killRecorded, fakeApp, alive, OUTPUT, PAGE_RECT, FIELD_RECT, script, fakeSway, fakeSwaymsg, fakeWtype, fakeGrim, waylandApp, waylandOptions, withEnv, failingWaylandSmoke, deafChromeOptions, typingDoneClock };
+
+const EXTENSION_UI = {
+  site: siteControlsPoint(PAGE_RECT, 1),
+  menu: { x: 980, y: 110, width: 250, height: 380 },
+  icon: { x: 1000, y: 300, width: 16, height: 16 },
+  popup: { x: 900, y: 110, width: 320, height: 240 },
+  outside: { x: 20, y: 110, width: 320, height: 240 },
+  colours: { icon: PROBE_ICON_COLOR, popup: PROBE_POPUP_COLOR, clicked: PROBE_CLICKED_COLOR, loading: [64, 64, 64], menu: [40, 40, 40] },
+};
+
+function extensionPress(state, point, now, ui, behaviour) {
+  const inside = (box) => point.x >= box.x && point.x < box.x + box.width && point.y >= box.y && point.y < box.y + box.height;
+  if (state.popup && inside(ui.popup)) {
+    const clicks = state.popup.clicks + (behaviour.takesClicks === false ? 0 : 1);
+    const closes = clicks >= 2 && behaviour.closesItself !== false;
+    return { state: { ...state, popup: closes ? null : { ...state.popup, clicks }, closedAt: closes ? now : null }, page: behaviour.clicksReachPage === true };
+  }
+  if (state.menu && inside(ui.icon)) return { state: { menu: false, popup: behaviour.opensPopup === false ? null : { opened: now, clicks: 0 } }, page: false };
+  if (Math.abs(point.x - ui.site.x) <= 4 && Math.abs(point.y - ui.site.y) <= 4) return { state: { ...state, menu: behaviour.menuOpens !== false }, page: false };
+  return { state, page: true };
+}
+
+function extensionDraw(state, fill, now, ui, behaviour) {
+  if (state.menu) [[ui.menu, ui.colours.menu], [ui.icon, ui.colours.icon]].forEach(([box, colour]) => fill(box, colour));
+  if (!state.popup) return;
+  const loaded = now - state.popup.opened >= (behaviour.loadMs ?? 0);
+  fill(!loaded ? { ...ui.popup, width: 160, height: 120 } : behaviour.outsidePage ? ui.outside : { ...ui.popup, ...behaviour.cardSize }, !loaded ? ui.colours.loading : state.popup.clicks ? ui.colours.clicked : ui.colours.popup);
+}
+
+function extensionUiScript(dir) {
+  return `const extensionUi = ${JSON.stringify(EXTENSION_UI)};
+const extensionFile = (name) => ${JSON.stringify(dir)} + "/extension-" + name + ".json";
+const extensionRead = (name, empty) => (existsSync(extensionFile(name)) ? JSON.parse(readFileSync(extensionFile(name), "utf8")) : empty);
+${extensionPress.toString()}
+${extensionDraw.toString()}`;
+}
+
 export { EXTENSION_UI, extensionPress, extensionDraw };
