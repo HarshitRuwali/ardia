@@ -34,8 +34,7 @@ mod host_commands;
 mod launch;
 mod links;
 mod new_tab;
-#[cfg_attr(target_os = "macos", path = "coordinator/platform/macos.rs")]
-mod platform;
+use crate::platform::coordinator_platform as platform;
 mod pump;
 mod quit;
 mod spare_renderer;
@@ -144,9 +143,9 @@ pub struct AppCoordinator {
     pub(crate) background_executor: OnceLock<gpui::BackgroundExecutor>,
     pub(crate) auto_clean_up: OnceLock<crate::auto_clean_up::AutoCleanUp>,
     pub(crate) web_notifier: OnceLock<Arc<dyn crate::notifications::Notifier>>,
-    side: MainThread<RefCell<EngineSide>>,
+    pub(crate) side: MainThread<RefCell<EngineSide>>,
     pub(crate) bridge: ardia_profile::strict::Mutex<Bridge>,
-    platform: platform::State,
+    pub(crate) platform: platform::State,
     effects: Mutex<Vec<ShellEffect>>,
     pub(crate) key_history: Mutex<crate::undo_reopen::KeyHistory>,
     jobs: Mutex<VecDeque<Job>>,
@@ -412,4 +411,4 @@ pub(crate) struct ContainerData {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1281,31 +1281,6 @@ fn app_for(url: &NSURL) -> Option<(String, String)> {
     }
 }
 
-fn icon_data_url(app_path: &str) -> Option<String> {
-    unsafe {
-        let workspace: Retained<AnyObject> = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-        let icon: Retained<AnyObject> = msg_send![&*workspace, iconForFile: &*ns(app_path)];
-        let _: () = msg_send![&*icon, setSize: NSSize::new(64.0, 64.0)];
-        let tiff: Option<Retained<AnyObject>> = msg_send![&*icon, TIFFRepresentation];
-        let rep: Option<Retained<AnyObject>> =
-            msg_send![objc2::class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
-        let empty: Retained<AnyObject> = msg_send![objc2::class!(NSDictionary), dictionary];
-        let png: Option<Retained<AnyObject>> =
-            msg_send![&*rep?, representationUsingType: 4usize, properties: &*empty];
-        let png = png?;
-        let bytes: *const c_void = msg_send![&*png, bytes];
-        let bytes = bytes.cast::<u8>();
-        let length: usize = msg_send![&*png, length];
-        if bytes.is_null() {
-            return None;
-        }
-        use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::STANDARD
-            .encode(std::slice::from_raw_parts(bytes, length));
-        Some(format!("data:image/png;base64,{encoded}"))
-    }
-}
-
 fn open_external(url: &str, from: Option<TabId>) {
     if background() {
         log::info!("[webkit] external URL (background mode, not opened)");
@@ -1370,7 +1345,6 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
             },
         );
     }
-    let icon = app.as_ref().and_then(|(_, path)| icon_data_url(path));
     let request = text::external_app_request(&text::ExternalApp {
         id: &id,
         url: text_url,
@@ -1378,7 +1352,6 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
         origin: origin.as_deref(),
         app: app.as_ref().map(|(n, _)| n.as_str()),
         app_path: app.as_ref().map(|(_, p)| p.as_str()),
-        icon: icon.as_deref(),
         rememberable: rememberable.is_some(),
     });
     delegate.emit(WebKitEvent::Page(PageEvent::ExternalApp(request)));
@@ -2994,40 +2967,41 @@ fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u
     Some((url.to_owned(), bytes))
 }
 
-fn restore_history(web: &WKWebView, delegate: &PageDelegate, spec: &PageSpec) -> bool {
+fn history_to_restore(web: &WKWebView, spec: &PageSpec) -> Option<SavedHistory> {
     let copied = take_copied_history(spec);
     if spec.private || spec.url.is_empty() {
-        return false;
+        return None;
     }
-    let Some(folder) = history_folder(&spec.profile) else {
-        return false;
-    };
-    let Some((url, bytes)) = copied.or_else(|| saved_history(&folder, &spec.tab)) else {
-        return false;
-    };
+    let folder = history_folder(&spec.profile)?;
+    let generation = history_generation(&folder);
+    let (url, state) = copied.or_else(|| saved_history(&folder, &spec.tab))?;
     if !text::same_page(&url, &spec.url) {
-        return false;
+        return None;
     }
     let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(setInteractionState:)] };
-    if !responds {
-        return false;
-    }
+    responds.then_some(SavedHistory { state, generation })
+}
+
+fn history_still_current(profile: &str, generation: u64) -> bool {
+    history_folder(profile).is_some_and(|folder| {
+        history_generation(&folder) == generation && !history_marker(&folder, "forgotten").exists()
+    })
+}
+
+fn apply_history(web: &WKWebView, state: &[u8]) -> bool {
     unsafe {
         let data: Retained<AnyObject> = msg_send![
             objc2::class!(NSData),
-            dataWithBytes: bytes.as_ptr().cast::<c_void>(),
-            length: bytes.len()
+            dataWithBytes: state.as_ptr().cast::<c_void>(),
+            length: state.len()
         ];
         let _: () = msg_send![web, setInteractionState: &*data];
     }
     let restored = unsafe { web.backForwardList().currentItem() }.is_some();
     if restored {
         crate::telemetry::note_webkit_count("historyRestored");
-    } else {
-        start_loading(web, &spec.url);
     }
-    let _ = delegate;
-    true
+    restored
 }
 
 fn live_history(web: &WKWebView) -> Option<(String, Vec<u8>)> {

@@ -9,9 +9,9 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSArray, NSString};
 
-use super::*;
 use crate::coordinator::AppCoordinator;
 use crate::little_handoff::recent::RecentApps;
+use crate::pip_activation::*;
 
 const COMMAND_FLAG: usize = 1 << 20;
 
@@ -318,7 +318,7 @@ fn gives_focus_back(scene: Scene) -> bool {
     }
     if app
         .as_ref()
-        .is_some_and(|app| crate::little_handoff::activate_other_app(app))
+        .is_some_and(|app| crate::platform::little_handoff::activate(app))
     {
         with(|w| w.leaving.gave_focus_back_at = Some(now));
         note_hand_back(false, consent.as_ref());
@@ -384,6 +384,18 @@ fn browser_kind(coordinator: &AppCoordinator, window: &ardia_state::WindowId) ->
 }
 
 impl AppCoordinator {
+    pub(crate) fn hold_auto_pip_for_window_exit(&self) {
+        if let Some(engine) = self.engine() {
+            let now = self.clock_now();
+            self.bridge
+                .lock()
+                .media
+                .full_screen_pip_hold
+                .hold_for(now, crate::media::AUTO_PIP_FULL_SCREEN_TAIL);
+            self.apply_auto_pip_for(&self.store.snapshot(), &engine);
+        }
+    }
+
     fn webkit_focus_held_full_screen(&self, pip_key_window: Option<usize>) -> bool {
         let state = self.store().snapshot();
         let Some(window_id) = crate::menu_bridge::focused_window(&state) else {

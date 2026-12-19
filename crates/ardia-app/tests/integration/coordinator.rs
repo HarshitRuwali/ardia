@@ -26,9 +26,6 @@ use serde_json::{Value, json};
 
 use crate::common::fresh_store;
 
-#[cfg(target_os = "macos")]
-mod macos;
-
 struct Harness {
     engine: Arc<MockBrowserEngine>,
     app: Arc<AppCoordinator>,
@@ -1278,38 +1275,6 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     h.pump();
     assert_eq!(h.windows(WindowKind::Main).len(), 2);
     assert!(h.has_tab("https://keep.example") && h.state().window(first.as_str()).is_some());
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn the_desktop_quit_command_waits_for_confirmation_and_can_be_retried() {
-    let h = Harness::new();
-    let window = h.window();
-    h.patch_settings(SettingsPatch::new().set("warnBeforeQuitting", true));
-    h.effects();
-
-    for confirmed in [false, true] {
-        h.app.run_app_command(window.clone(), "std:quit:");
-        h.app.run_app_command(window.clone(), "std:quit:");
-        let confirmations: Vec<_> = h
-            .effects()
-            .into_iter()
-            .filter_map(|effect| match effect {
-                ShellEffect::Confirm(request) => Some(request),
-                _ => None,
-            })
-            .collect();
-        let [request] = confirmations.as_slice() else {
-            panic!("expected one quit confirmation, got {confirmations:?}");
-        };
-        assert_eq!(request.confirm, "Quit");
-        assert!(!h.app.is_shutting_down());
-        h.app.answer_confirm(request.id, confirmed);
-        h.app.poll_parked();
-        h.pump();
-        assert_eq!(h.app.is_shutting_down(), confirmed);
-        assert_eq!(h.effects().contains(&ShellEffect::Quit), confirmed);
-    }
 }
 
 #[test]

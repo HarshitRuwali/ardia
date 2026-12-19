@@ -67,6 +67,8 @@ mod menu_focus;
 mod overlay_catcher;
 mod overlay_claims;
 #[cfg(test)]
+mod probes;
+#[cfg(test)]
 mod quiet_bar_tests;
 mod store_draw;
 mod swipes;
@@ -94,11 +96,6 @@ impl Destination {
     }
 }
 pub const REMOVED_PIN_TITLE: &str = "Removed Pinned Tab";
-#[derive(Clone, Debug)]
-struct DockSlide {
-    held_counted: bool,
-}
-
 pub const PAGE_FOCUS_RESTORE_WINDOW: Duration = Duration::from_secs(1);
 pub const PAGE_FOCUS_RETRY: Duration = Duration::from_millis(50);
 const PAGE_DRAW_POLL: Duration = Duration::from_millis(16);
@@ -161,7 +158,7 @@ pub struct BrowserWindowView {
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
-    dock_slide: Option<DockSlide>,
+    pub(super) dock_slide: Option<super::dock_motion::DockSlide>,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
     pub(crate) float_morph: Motion,
@@ -227,6 +224,8 @@ pub struct BrowserWindowView {
     cover_turns: crate::window::page_full_screen::CoverTurns,
     uncover_tick: Option<Task<()>>,
     root_draw: Entity<()>,
+    #[cfg(test)]
+    root_renders: u64,
     sidebar_pane: PaneSlot<SidebarSpec>,
     strip_pane: PaneSlot<TabStripSpec>,
     card_pane: PaneSlot<CardSpec>,
@@ -373,15 +372,6 @@ fn backdrop_frame(window: &Window, layout: Option<&ChromeLayout>) -> [f32; 4] {
 }
 
 impl BrowserWindowView {
-    #[cfg(test)]
-    pub(crate) fn pane_render_counts(&self, cx: &gpui::App) -> [(u64, u64); 3] {
-        [
-            self.sidebar_pane.render_counts(cx),
-            self.card_pane.render_counts(cx),
-            self.strip_pane.render_counts(cx),
-        ]
-    }
-
     pub fn new(
         host: Arc<dyn UiHost>,
         window_id: WindowId,
@@ -487,6 +477,7 @@ impl BrowserWindowView {
         ];
         subscriptions.push(recovery_interceptor(window, cx));
         subscriptions.push(Self::watch_hot_reload(window, cx));
+        window.splice_only_around_isolated_views(cx.entity_id());
         let extension_paste = crate::window::extension_new_tab_keys::ExtensionPaste::default();
         subscriptions.push(
             crate::window::extension_new_tab_keys::pending_paste_interceptor(
@@ -636,6 +627,8 @@ impl BrowserWindowView {
             cover_turns: Default::default(),
             uncover_tick: None,
             root_draw: cx.new(|_| ()),
+            #[cfg(test)]
+            root_renders: 0,
             sidebar_pane: PaneSlot::new(crate::window::panes::draw_sidebar, cx),
             strip_pane: PaneSlot::new(crate::window::panes::draw_tab_strip, cx),
             card_pane: PaneSlot::new(crate::window::panes::draw_card, cx),
@@ -1043,6 +1036,7 @@ impl BrowserWindowView {
         if let Some(before) = shown_before {
             let shown_now = self.shown_page_ids();
             if before != shown_now {
+                self.refresh_dock_resize_ack(motion_clock::now());
                 ardia_telemetry::counts::count("window_pages_shown_this_turn");
                 window.redraw_this_turn();
                 self.switch_hold = self.begin_switch_hold(before, &shown_now, window, cx);
@@ -1160,21 +1154,11 @@ impl BrowserWindowView {
                 peek_out > 0.01,
             );
             let animated = movement != DockMove::Jump;
-            let slowest_ack = animated.then(|| self.slowest_resize_ack()).flatten();
-            self.dock_slide = animated.then_some(DockSlide {
-                held_counted: false,
-            });
             if animated {
                 crate::window::motion::begin_chrome_motion(window);
                 ardia_telemetry::counts::count("sidebar_slides");
                 if movement == DockMove::HoverToDock {
                     ardia_telemetry::counts::count("sidebar_peeks_docked");
-                }
-                if let Some(ack) = slowest_ack {
-                    ardia_telemetry::perf::sample(
-                        "sidebar_slide_page_resize_ack",
-                        ack.as_secs_f64() * 1000.0,
-                    );
                 }
                 if cx.power_mode() == gpui::PowerMode::LowPower {
                     ardia_telemetry::counts::count("sidebar_slides_low_power");
@@ -1773,6 +1757,7 @@ impl BrowserWindowView {
             Msg::NewTabInGroup(group) => self.new_tab_in_group(group, window, cx),
             Msg::NewGroupWithTabs(tabs) => self.new_group_with_tabs(tabs, window, cx),
             Msg::PaneOverlay(msg) => self.pane_overlay(msg, window, cx),
+            Msg::DropInBar(tab, inputs) => self.drop_in_bar(tab, inputs, window, cx),
             Msg::Site(msg) => self.site_msg(msg, window, cx),
             Msg::People(msg) => self
                 .people
@@ -4245,19 +4230,9 @@ impl BrowserWindowView {
         let recorded = browser.is_full_screen();
         let full = self.window_full_screen(window);
         let now = motion_clock::now();
-        use crate::window::full_screen_restore::{FullScreenRestore, Turn, saved_order};
-        if !cx.default_global::<FullScreenRestore>().armed() {
-            let order = saved_order(&self.state);
-            let focus = self.state.focus_order.first().cloned();
-            cx.global_mut::<FullScreenRestore>().arm(order, focus, now);
-        }
-        let state = Arc::clone(&self.state);
-        cx.global_mut::<FullScreenRestore>()
-            .retain(|id| state.window(id.as_str()).is_some(), now);
-        let turn = cx
-            .global_mut::<FullScreenRestore>()
-            .step(&self.window_id, full, now);
-        if cx.global::<FullScreenRestore>().busy() {
+        use crate::window::full_screen_restore::{Turn, settle_turn};
+        let (turn, busy) = settle_turn(&self.state, &self.window_id, full, now, cx);
+        if busy {
             self.restore_tick = Some(cx.spawn_in(window, async move |view, cx| {
                 cx.background_executor()
                     .timer(FULL_SCREEN_RESTORE_POLL)
@@ -4598,29 +4573,6 @@ impl BrowserWindowView {
 
     fn shown_page_ids(&self) -> Vec<TabId> {
         shown_page_ids_in(&self.state, &self.window_id)
-    }
-
-    fn dock_holds_page(&mut self, now: Instant) -> bool {
-        if !self.dock.running(now)
-            || self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::TopStrip
-        {
-            return false;
-        }
-        let Some(slide) = self.dock_slide.as_mut() else {
-            return false;
-        };
-        if !slide.held_counted {
-            slide.held_counted = true;
-            ardia_telemetry::counts::count("sidebar_slides_held_page_width");
-        }
-        true
-    }
-
-    fn slowest_resize_ack(&self) -> Option<Duration> {
-        self.visible_tabs()
-            .iter()
-            .filter_map(|tab| self.host.resize_ack_latency(&tab.id))
-            .max()
     }
 
     pub(crate) fn visible_tabs(&self) -> Vec<Arc<Tab>> {
@@ -4991,11 +4943,15 @@ impl BrowserWindowView {
             .get(&tab.id)
             .filter(|_| crate::content::split_empty::shows_split_empty(chrome.state, tab))
         {
-            return Some(crate::content::split_empty::split_empty_state(
+            return Some(crate::window::page_overlays::new_tab_drop_area(
+                crate::content::split_empty::split_empty_state(
+                    chrome,
+                    tab,
+                    rect,
+                    crate::content::split_empty::SplitEmptyView { pane },
+                ),
                 chrome,
-                tab,
-                rect,
-                crate::content::split_empty::SplitEmptyView { pane },
+                &tab.id,
             ));
         }
         if is_new_tab_page(Some(tab)) {
@@ -5007,8 +4963,8 @@ impl BrowserWindowView {
                     tab,
                     Some(&self.panel),
                 ),
+                chrome,
                 &tab.id,
-                chrome.emit,
             ));
         }
         if crate::window::frozen_page::is_frozen(tab) {
@@ -5368,6 +5324,8 @@ pub use super::preview_hooks::{PreviewAlert, PreviewPill};
 impl Render for BrowserWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.root_draw.read(cx);
+        #[cfg(test)]
+        self.count_root_render();
         self.thumbnail_visible.set(false);
         crate::sidebar::drag::note_frame();
         let glows = crate::ntp::GlowPass::begin();
@@ -5527,11 +5485,10 @@ impl BrowserWindowView {
             .active_tab(self.window_id.as_str())
             .map(|tab| tab.id.clone());
         let panel_card = layout.card;
-        let dock_holds = self.dock_holds_page(now);
         let held_page = self.prepare_held_page(
             &mut layout,
             active_id.as_ref(),
-            dock_holds,
+            now,
             side_panel.is_some() && panel_motion.moving,
             window,
         );
@@ -6399,17 +6356,11 @@ impl BrowserWindowView {
                 Self::close_prompt_takes_escape_first::<crate::primitives::text_input::Cancel>,
             ))
             .on_action(cx.listener(Self::on_dismiss))
-            .when(!browser.profile_id.is_incognito(), |this| {
-                let emit = self.emit.clone();
-                this.on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
-                    let paths: Vec<String> = paths
-                        .paths()
-                        .iter()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .collect();
-                    emit.send(Msg::DropFiles(paths), window, cx);
-                })
-            })
+            .on_drop(crate::window::file_drop::root_drop(
+                &self.window_id,
+                browser.profile_id.is_incognito(),
+                &self.emit,
+            ))
             .children(crate::sidebar::header::frame_drag_strips(
                 crate::window::layout::frame_drag_rects(&layout, window_full, page_full),
             ))
