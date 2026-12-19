@@ -74,16 +74,16 @@ test("the fixtures' stage clock leaves out a fake tool's start and work, counts 
     const before = clock();
     const wall = performance.now();
     const child = spawn(join(dir, "grim"), [], { stdio: "ignore" });
-    let closed = false;
+    let closed = null;
     child.once("close", () => {
-      closed = true;
+      closed = { counted: clock() - before, wall: performance.now() - wall };
     });
     for (const deadline = Date.now() + 30_000; !closed && Date.now() < deadline; ) {
       clock();
       await sleep(50);
     }
     assert.ok(closed, "the fake tool exited");
-    return { counted: clock() - before, wall: performance.now() - wall };
+    return closed;
   };
   const slowStart = await run("await new Promise((resolve) => setTimeout(resolve, 800));\n", 60_000);
   assert.ok(slowStart.wall >= 800 && slowStart.counted < 300, JSON.stringify(slowStart));
