@@ -36,7 +36,13 @@ holds the rest.
   Every job runs if the diff is unavailable, the second parent differs from the PR head, a push is forced, a PR
   has at least 3,000 files, or `which checks run` fails. `scripts/ci/workflow-paths.test.mjs` keeps the
   trigger paths and the filters in step, follows the meadow check's site imports, and fails when a Linux fixture or a
-  root test names a file its job doesn't start on. A newer push cancels superseded jobs on `main` too.
+  root test names a file its job doesn't start on. On a scoped PR, `select-root-tests.mjs --plan` and `--run` also add
+  every root test whose source names a changed file or one of its folders (`namedPaths`), and every file
+  `gpui-invariants.test.mjs` scans (its pub item corpus and AppKit sources) selects that test.
+  `scripts/ci/select-root-tests.test.mjs` fails when a root test names or scans a file that doesn't run it or start
+  Checks. List a root file a test only writes into a temporary repo in its `FIXTURE_NAMES`, and build a folder you
+  only use as a fixture with a template (`${top}/${folder}/`) so it does not route.
+  A newer push cancels superseded jobs on `main` too.
 - Checks runs the full root suite on four Ubuntu shards. Scoped PRs use one or two. When changing the full count,
   update both coverage checks in `release.yml`. Refresh `HEAVY_SECONDS` in `scripts/ci/select-root-tests.mjs` from
   the median per-file timings in several full runs. Each shard computes the whole partition independently, so the
@@ -310,6 +316,14 @@ whenever `gpui_windows` is tested, and the last shard runs the attached harnesse
 fails when the build or any shard failed, and checks the shard reports: one report from every shard, one shared
 test inventory, and every listed test passed on exactly one shard. A chunk that takes a minute or more prints its
 test names.
+Every test process `gpui-tests.py` starts prints `==> start <label>` (the chunk's test names, or the harness)
+before it runs, and a heartbeat names each one still running every `GPUI_TESTS_HEARTBEAT` seconds (60). The
+Windows and Linux shard test steps and the macOS test step set `GPUI_TESTS_DEADLINE` well below their job's
+`timeout-minutes`. The budget counts from the job's first step (`GPUI_TESTS_JOB_STARTED`, set by the shared
+`job-clock` step), so setup time is included, and every child wait is capped by what remains of it. A hang therefore fails the step with
+`TIMEOUT ... hung in <test>`, the hung process tree, and the captured output, instead of a cancelled job whose
+log GitHub drops. nextest runs report slow tests by name and stop a test after five 60-second periods.
+`gpui-tests.test.py` checks that each GPUI test step keeps its deadline at least 5 minutes under the job limit.
 The planner compares the Windows and Linux crate sets for each run. In `focused` mode, Linux covers
 all portable crates and Windows runs native tests, including `gpui_windows`. In `mixed` mode, Windows
 also runs the full suite for the portable crates outside that run's Linux scope (`--portable-crates`).

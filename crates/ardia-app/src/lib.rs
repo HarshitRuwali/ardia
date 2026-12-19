@@ -60,6 +60,7 @@ pub mod download_hooks;
 pub mod download_mover;
 pub mod download_watch;
 pub mod engine_cli_counts;
+mod engine_mute;
 pub mod events_pump;
 pub mod extension_package;
 pub mod extensions;
@@ -164,6 +165,8 @@ pub mod peek_links;
 pub mod pin_handoff;
 pub mod pip_activation;
 pub mod pip_telemetry;
+#[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
+mod platform;
 pub mod plugins;
 pub mod pointer_hold;
 pub mod policy;
