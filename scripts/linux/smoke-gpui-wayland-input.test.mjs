@@ -78,10 +78,11 @@ test("the fixtures' stage clock leaves out a fake tool's start and work, counts 
     child.once("close", () => {
       closed = true;
     });
-    while (!closed) {
+    for (const deadline = Date.now() + 30_000; !closed && Date.now() < deadline; ) {
       clock();
       await sleep(50);
     }
+    assert.ok(closed, "the fake tool exited");
     return { counted: clock() - before, wall: performance.now() - wall };
   };
   const slowStart = await run("await new Promise((resolve) => setTimeout(resolve, 800));\n", 60_000);
@@ -92,7 +93,7 @@ test("the fixtures' stage clock leaves out a fake tool's start and work, counts 
   assert.ok(hung.counted >= 300, JSON.stringify(hung));
   const clock = toolClock(dir, { stepMs: 250 });
   const before = clock();
-  await sleep(600);
+  for (const deadline = Date.now() + 600; Date.now() < deadline; ) await sleep(50);
   assert.ok(clock() - before <= 250, "one read after a long starved gap counts one step at most");
 });
 
