@@ -147,7 +147,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "saved_history.rs restore_saved_history thread",
         "no-telemetry",
     ),
-    ("screen_lock.rs observe block", "per-event"),
+    ("platform/macos.rs observe_screen_lock block", "per-event"),
     ("scripting.rs ticks thread", "no-telemetry"),
     ("scripting/mac.rs install executor", "token-captured"),
     ("scroll_phase/macos/mod.rs install block", "per-event"),
@@ -320,7 +320,10 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     ("window_frames/macos/mod.rs watch block", "per-event"),
     ("window_frames/macos/mod.rs watch block", "per-event"),
-    ("window_roles.rs answer_for_class block", "no-telemetry"),
+    (
+        "window_roles/macos.rs answer_for_class block",
+        "no-telemetry",
+    ),
     ("meadow/macos.rs cover_later dispatch", "no-telemetry"),
 ];
 
@@ -336,6 +339,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("app_link_tabs.rs notes", "no-telemetry"),
     ("app_link_tabs.rs openings", "no-telemetry"),
     ("capture/save.rs items", "data"),
+    ("content_blocker/hold.rs held", "data"),
     ("control_doorbell/queue.rs queued", "token-captured"),
     ("control_events.rs queues", "data"),
     ("control_ops/devtools.rs CLOSED_UNSEEN", "data"),

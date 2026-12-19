@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "macos", test))]
-pub(super) mod warm;
+pub(crate) mod warm;
 
 const STAMP_VERSION: u32 = 1;
 
@@ -42,7 +42,7 @@ pub(super) struct SourceFingerprint {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct TargetFingerprint {
+pub(crate) struct TargetFingerprint {
     hosts_dir: FileStamp,
     managed_list: Option<FileStamp>,
     managed_digests: Option<FileStamp>,

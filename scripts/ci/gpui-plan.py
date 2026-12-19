@@ -52,7 +52,7 @@ MAC_BUNDLE = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "*/Cargo.toml",
     "*/build.rs", "build.rs",
     "scripts/build-gpui-macos*", "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
-    "scripts/ci/metal-toolchain.sh", "scripts/ci/xcode-cache-build.sh", "scripts/lib/releases.sh",
+    "scripts/ci/metal-toolchain.sh", "scripts/ci/xcode-cache-build.sh", "scripts/lib/releases.sh", "scripts/lib/cargo-path.sh",
     "scripts/release/gpui-*",
     "crates/*/resources/*", "third_party/*/resources/*", "crates/*/icons/*",
     "crates/*.icns", "engine/chromium/*.icns",
@@ -819,6 +819,15 @@ def lint_crates_csv(names):
     return ",".join(sorted(name for name in names if not name.startswith("gpui"))) or "none"
 
 
+def warm_lint_crates_csv(names, main):
+    scoped = lint_crates_csv(names)
+    if scoped == "none" or scoped == main:
+        return scoped
+    if "ardia-app" not in names:
+        return main
+    return scoped + ",ardia-test-features"
+
+
 def plan(packages, paths, full=False, changes=None, land=False):
     packages = {path: pkg for path, pkg in packages.items() if pkg["name"] not in MOBILE_ONLY | {"ardia-test-features"}}
     workspace_names = {pkg["name"] for pkg in packages.values()}
@@ -831,11 +840,6 @@ def plan(packages, paths, full=False, changes=None, land=False):
     workspace = full or any(matches(path, WORKSPACE) for path in shared)
     native = set(only.values()) | set().union(*changes.values())
     gpui = any(path.startswith(("third_party/gpui/gpui/", "third_party/gpui/gpui_platform/")) for path in shared)
-    gpui_macos = (full or land) and any(
-        path.startswith(("third_party/gpui/gpui/", "third_party/gpui/gpui_platform/"))
-        and impacts_platform(path, only, changes, "macos")
-        for path in shared
-    )
     gpui_platform_windows = any(
         path.startswith("third_party/gpui/gpui_platform/") and impacts_platform(path, only, changes, "windows")
         for path in shared
@@ -843,11 +847,17 @@ def plan(packages, paths, full=False, changes=None, land=False):
     linux = full or bool(shared) or "linux" in native
     desktop_harness = any(path in ("crates/ardia-app/tests/refusal_dialog_attached.rs", "crates/ardia-app-host/tests/fake_engine.rs") for path in shared)
     linux_os = workspace or gpui or desktop_harness or "linux" in native
-    engine_macos = (full or land) and any(path.startswith("crates/ardia-engine/") and impacts_platform(path, only, changes, "macos") for path in shared)
-    webkit_macos = (full or land) and any(path.startswith("crates/ardia-webkit/") and impacts_platform(path, only, changes, "macos") for path in shared)
-    ui_macos = (full or land) and any(path.startswith("crates/ardia-ui/") and impacts_platform(path, only, changes, "macos") for path in shared)
     host_stub = "crates/ardia-app-host/src/unsupported.rs" in paths
-    macos = workspace or gpui_macos or "macos" in native or engine_macos or webkit_macos or ui_macos or host_stub
+    macos_inputs = [
+        path for path in paths
+        if only[path] == "macos" or "macos" in changes.get(path, ())
+        or path == "crates/ardia-app-host/src/unsupported.rs"
+        or ((full or land) and impacts_platform(path, only, changes, "macos") and path.startswith((
+            "third_party/gpui/gpui/", "third_party/gpui/gpui_platform/",
+            "crates/ardia-engine/", "crates/ardia-webkit/", "crates/ardia-ui/",
+        )))
+    ]
+    macos = workspace or bool(macos_inputs)
     bundle = full or (
         land and any(
             only[path] in (None, "macos") and not matches(path, ("*/tests/*",)) and matches(path, MAC_BUNDLE)
@@ -885,13 +895,13 @@ def plan(packages, paths, full=False, changes=None, land=False):
 
     selected = affected(paths) if (full or paths) else set()
     linux_scope = affected(path for path in paths if only[path] != "windows") if linux else set()
-    macos_scope = affected(path for path in paths if only[path] in (None, "macos")) if macos else set()
+    macos_test_scope = affected(path for path in paths if only[path] in (None, "macos")) if macos else set()
+    macos_scope = affected(macos_inputs) if macos and linux else macos_test_scope
     windows_scope = affected(
         path for path in paths if only[path] == "windows" or "windows" in changes.get(path, ()) or gpui or desktop_harness
     ) if windows_any else set()
     linux_names = names_for("linux", linux_scope)
-    macos_names = names_for("macos", macos_scope)
-    macos_lint = macos_clippy_crates(macos_names)
+    macos_lint = macos_clippy_crates(names_for("macos", macos_scope))
     windows_names = names_for("windows", windows_scope)
     if windows_any:
         windows_names.update(pkg["name"] for pkg in packages.values() if pkg["name"] == "gpui_windows")
@@ -915,14 +925,19 @@ def plan(packages, paths, full=False, changes=None, land=False):
             windows_shards = list(range(1, WINDOWS_SHARDS + 1)) if {"ardia-app", "ardia-ui"} & windows_portable else [1, 2]
         else:
             windows_shards = shard_list(windows_names, WINDOWS_SHARDS, full=full) if windows_tests == "all" else [1]
+    main_lint = lint_crates_csv(names_for("linux", packages))
+    main_macos_lint = lint_crates_csv(macos_clippy_crates(workspace_names))
     return {
         "linux_crates_csv": ",".join(sorted(linux_names)),
         "linux_unify_crates_csv": ",".join(sorted(linux_unify_names)),
         "linux_shards": linux_shards,
-        "main_lint_crates_csv": lint_crates_csv(names_for("linux", packages)),
-        "main_macos_lint_crates_csv": ",".join(macos_clippy_crates(workspace_names)) or "none",
+        "main_lint_crates_csv": main_lint,
+        "main_macos_lint_crates_csv": main_macos_lint,
+        "warm_linux_lint_crates_csv": warm_lint_crates_csv(linux_names, main_lint),
+        "warm_macos_lint_crates_csv": warm_lint_crates_csv(macos_lint, main_macos_lint),
+        "warm_windows_lint_crates_csv": warm_lint_crates_csv(windows_names, main_lint),
         "macos_lint_crates_csv": ",".join(macos_lint) or "none",
-        "macos_crates_csv": ",".join(sorted(macos_names)),
+        "macos_crates_csv": ",".join(sorted(names_for("macos", macos_test_scope))),
         "macos_unify_crates_csv": ",".join(sorted(macos_unify_names)),
         "windows_test_crates_csv": ",".join(sorted(windows_names)),
         "windows_portable_crates_csv": ",".join(sorted(windows_portable)) if windows_tests == "mixed" else "",
