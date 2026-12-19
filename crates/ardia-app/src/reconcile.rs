@@ -2299,7 +2299,7 @@ impl AppCoordinator {
             self.restore_through_engine(tab, &key, &listed.profile_id, engine);
             return None;
         }
-        if self.restore_saved_history(listed, engine) {
+        if self.restore_saved_history(listed, &listed.id, engine) {
             return None;
         }
         if self.engine_profile(&listed.profile_id) != Some(profile) {
@@ -2370,16 +2370,35 @@ impl AppCoordinator {
         let engine = engine.clone();
         let me = self.weak();
         let tab = tab.clone();
+        let key = TabId::new(key);
         self.spawn(async move {
             let saved = reply.await.ok();
             let entry = saved
                 .as_ref()
                 .and_then(|reply| reply.get("entry"))
                 .and_then(Value::as_i64);
-            if let Some(me) = me.upgrade()
-                && me.finish_restore(&tab, generation, saved)
-                && let Some(entry) = entry
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            let taken = saved
+                .as_ref()
+                .and_then(|reply| reply.get("state"))
+                .and_then(Value::as_str)
+                .is_some_and(|state| !state.is_empty());
+            let state = me.store().snapshot();
+            if !taken
+                && let Some(listed) = state.tab(tab.as_str())
+                && me.restore_saved_history(listed, &key, &engine)
             {
+                return;
+            }
+            if !me.finish_restore(&tab, generation, saved) {
+                return;
+            }
+            if taken {
+                me.retire_saved_history(std::path::Path::new(&folder), &key, &tab, false);
+            }
+            if let Some(entry) = entry {
                 let _ = engine
                     .call_service(
                         "ac_tab_restore_forget",
