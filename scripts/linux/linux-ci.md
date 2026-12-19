@@ -191,7 +191,8 @@ package job red after almost every merge.
      `xz -6`, `dpkg-deb -Zxz`, zstd 19 squashfs and `w9T.zstdio`. package.py prints how long each format took.
   3. For unversioned CI, separate X11 and Wayland jobs package the same compiled binaries and run
      `scripts/linux/smoke-gpui.mjs` under Xvfb and headless sway (`--wayland`) respectively. Only X11 builds
-     the AppImage, runs `scripts/linux/reauth-check.mjs` on the tarball and the AppImage (see [Reauth check](#reauth-check))
+     the AppImage, runs `scripts/linux/reauth-check.mjs` on the tarball and the AppImage once the engine loads `libardia_app.so` (see
+     [Reauth check](#reauth-check))
      and runs optional DRM verification. Each job checks the layout, then `hello`, `status`, a loaded tab,
      that tab's solid-colour page on the X screen (`scripts/linux/screen_color.py` reads the root window; a tab can
      finish loading while its page never draws) and `quit` over `ArdiaControl.sock` (layout only while the engine
@@ -317,15 +318,16 @@ sync recovery phrase, through the engine's login-password dialog ([linux-port.md
 and system authentication). It launches Ardia in the foreground (a background instance never asks) under Xvfb, in its
 own D-Bus session with an unlocked gnome-keyring (Sync's key store) and `DBUS_SYSTEM_BUS_ADDRESS` pointing at a
 missing socket, turns Sync on through Settings search and opens Connect Another Device. Then Show Code must open
-"Confirm It's You" (`xwininfo -name`) three times: Escape must log the engine's `Denied` and leave the code's box dark;
-a wrong password must keep the window open, then Escape must log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the
+"Confirm It's You" (`xwininfo -name`) three times: its Cancel button must log the engine's `Denied` and leave the
+code's box dark; a wrong password must make it ask again in a new window, then Escape must log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the
 password must log `Granted` and draw the code. CI gives its throwaway runner user a random password for that last case
 (`chpasswd`); never set it for a real account, since it is typed for real. Without it the case reports `SKIP`.
 
 A Show Code that opens no window fails, saying whether the owner check answered without asking (the app asking
 polkit alone, or an engine that can't show the dialog: #10233) or never ran (the click missed because the Settings
 layout moved). It writes a capture per step beside `reauth-check.md`, `results.json` and `ardia.log`. Not covered: a
-system bus with polkit running but no policy, and the polkit prompt of a `.deb` or `.rpm` install.
+system bus with polkit running but no policy, the polkit prompt of a `.deb` or `.rpm` install, closing the dialog
+through a window manager, and a mounted AppImage (the check runs the extracted `AppRun`).
 
 ## Widevine check
 

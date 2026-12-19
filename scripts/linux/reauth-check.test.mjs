@@ -14,19 +14,19 @@ test("parseArgs takes one of --app and --package and an --out", () => {
 });
 
 test("launchPlan runs a foreground Ardia in its own D-Bus session and keyring, with no system bus", () => {
-  const base = { PATH: "/bin", ARDIA_BACKGROUND: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1/bus", XDG_DATA_HOME: "/home/me/.local/share", [LOGIN_PASSWORD_ENV]: "secret12" };
+  const base = { PATH: "/bin", ARDIA_BACKGROUND: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1/bus", XDG_DATA_HOME: "/home/me/.local/share", GNOME_KEYRING_CONTROL: "/run/user/1/keyring", ARDIA_LOG: "warn", [LOGIN_PASSWORD_ENV]: "secret12" };
   const { command, args, env } = launchPlan({ launcher: "/pkg/AppRun", args: ["--no-onboarding"], scratch: "/s", dataDir: "/s/data", marker: "m1", keyring: "k1", base });
   assert.equal(command, "xvfb-run");
   assert.deepEqual(args.slice(0, XVFB_ARGS.length + 4), [...XVFB_ARGS, "dbus-run-session", "--", "bash", "-c"]);
   assert.match(args[XVFB_ARGS.length + 4], new RegExp(`gnome-keyring-daemon --unlock --components=secrets >/dev/null \\|\\| exit 70; unset ${KEYRING_ENV}; exec "\\$@"`));
   assert.deepEqual(args.slice(XVFB_ARGS.length + 5), ["bash", "/pkg/AppRun", "--no-onboarding"]);
   assert.deepEqual([env.DBUS_SYSTEM_BUS_ADDRESS, env.ARDIA_DATA_DIR, env.ARDIA_TEST_INPUT, env.HOME, env[RUN_MARKER], env[KEYRING_ENV]], ["unix:path=/s/no-system-bus", "/s/data", "1", "/s/home", "m1", "k1"]);
-  for (const name of ["ARDIA_BACKGROUND", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", LOGIN_PASSWORD_ENV]) assert.equal(name in env, false, name);
+  for (const name of ["ARDIA_BACKGROUND", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "GNOME_KEYRING_CONTROL", "ARDIA_LOG", LOGIN_PASSWORD_ENV]) assert.equal(name in env, false, name);
 });
 
 test("viewableWindow and settingsOrigin read xwininfo", () => {
-  const info = "  Absolute upper-left X:  600\n  Absolute upper-left Y:  393\n  Width: 400\n  Height: 214\n  Map State: IsViewable\n";
-  assert.deepEqual(viewableWindow(info), { x: 600, y: 393, width: 400, height: 214 });
+  const info = `xwininfo: Window id: 0x200009 "Confirm It's You"\n  Absolute upper-left X:  600\n  Absolute upper-left Y:  393\n  Width: 400\n  Height: 214\n  Map State: IsViewable\n`;
+  assert.deepEqual(viewableWindow(info), { id: "0x200009", x: 600, y: 393, width: 400, height: 214 });
   assert.equal(viewableWindow(info.replace("IsViewable", "IsUnMapped")), null);
   assert.equal(viewableWindow('xwininfo: error: No window with name "Confirm It\'s You" exists!'), null);
   const tree = '     0x200009 "Confirm It\'s You": ()  400x214+600+393  +600+393\n     0x1000004 "Settings": ("ardia-settings" "ardia-settings")  900x660+0+0  +190+182\n';

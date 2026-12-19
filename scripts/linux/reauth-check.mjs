@@ -6,12 +6,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { CONTROL_PROTOCOL, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, captureX11Frame, checkLayout, clickX11, encodePng, keysX11, markedEnvirons, resolveAppLayout, seedSession, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
+import { CONTROL_PROTOCOL, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, captureX11Frame, checkLayout, clickX11, encodePng, isTransientStartupTimeout, keysX11, markedEnvirons, resolveAppLayout, seedSession, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
 
 const USAGE = `usage: node scripts/linux/reauth-check.mjs (--app DIR | --package FILE) --out DIR [--no-sandbox]
 
 Proves a package without the polkit policy asks for the login password before it shows the sync recovery phrase:
-with no system bus, Show Code in Settings › Sync must open "Confirm It's You", and Escape (cancel) and a wrong password
+with no system bus, Show Code in Settings › Sync must open "Confirm It's You", and its Cancel button and a wrong password
 must reveal nothing. With ARDIA_LOGIN_PASSWORD set to a throwaway user's login password, which it types for real, that
 password must reveal the code. See scripts/linux/linux-ci.md › Reauth check.`
 
@@ -19,6 +19,8 @@ export const CONFIRM_TITLE = "Confirm It's You";
 export const LOGIN_PASSWORD_ENV = "ARDIA_LOGIN_PASSWORD";
 export const KEYRING_ENV = "ARDIA_REAUTH_CHECK_KEYRING";
 export const SETTINGS_SPOTS = { search: [100, 25], firstResult: [100, 75], turnOn: [829, 586], kitClose: [573, 446], connect: [673, 586], showCode: [334, 352] };
+export const CANCEL_AT = { x: 0.61, y: 0.82 };
+export const CHKPWD_PATHS = ["/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd", "/run/wrappers/bin/unix_chkpwd"];
 export const CODE_BOX = { x: 241, y: 259, width: 188, height: 188 };
 export const OWNER_CHECK = /\[sync\] device owner check[^\n]*/g;
 export const ENGINE_ANSWER = /the engine answered (\w+)/;
@@ -45,7 +47,7 @@ export function parseArgs(argv) {
 
 export function launchPlan({ launcher, args, scratch, dataDir, marker, keyring, base = process.env }) {
   const env = { ...base, HOME: join(scratch, "home"), XDG_RUNTIME_DIR: join(scratch, "runtime"), XDG_SESSION_TYPE: "x11", DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(scratch, "no-system-bus")}`, ARDIA_DATA_DIR: dataDir, ARDIA_TEST_INPUT: "1", RUST_LOG: "info", [RUN_MARKER]: marker, [KEYRING_ENV]: keyring };
-  for (const name of ["ARDIA_BACKGROUND", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", LOGIN_PASSWORD_ENV]) delete env[name];
+  for (const name of ["ARDIA_BACKGROUND", "ARDIA_LOG", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS", "GNOME_KEYRING_CONTROL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", LOGIN_PASSWORD_ENV]) delete env[name];
   const unlock = `printf %s "$${KEYRING_ENV}" | gnome-keyring-daemon --unlock --components=secrets >/dev/null || exit 70; unset ${KEYRING_ENV}; exec "$@"`;
   return { command: "xvfb-run", args: [...XVFB_ARGS, "dbus-run-session", "--", "bash", "-c", unlock, "bash", launcher, ...args], env };
 }
@@ -53,7 +55,7 @@ export function launchPlan({ launcher, args, scratch, dataDir, marker, keyring, 
 export function viewableWindow(xwininfo) {
   if (!/Map State: IsViewable/.test(xwininfo)) return null;
   const field = (label) => Number(new RegExp(`${label}:\\s+(-?\\d+)`).exec(xwininfo)?.[1]);
-  return { x: field("Absolute upper-left X"), y: field("Absolute upper-left Y"), width: field("Width"), height: field("Height") };
+  return { id: /Window id: (0x[0-9a-f]+)/.exec(xwininfo)?.[1], x: field("Absolute upper-left X"), y: field("Absolute upper-left Y"), width: field("Width"), height: field("Height") };
 }
 
 export function settingsOrigin(tree) {
@@ -80,7 +82,9 @@ export function noWindow(newChecks) {
 
 function xwininfo(display, args) {
   const env = { ...process.env, DISPLAY: display.DISPLAY, ...(display.XAUTHORITY ? { XAUTHORITY: display.XAUTHORITY } : {}) };
-  return spawnSync("xwininfo", args, { encoding: "utf8", env, timeout: 20_000 }).stdout ?? "";
+  const res = spawnSync("xwininfo", args, { encoding: "utf8", env, timeout: 20_000 });
+  if (res.error) throw new Error(`xwininfo didn't run: ${res.error.message}`);
+  return res.stdout;
 }
 
 async function until(deadline, probe, alive) {
@@ -98,12 +102,31 @@ export async function runCheck(options, env = process.env) {
   const dataDir = join(scratch, "data");
   const results = [];
   const login = env[LOGIN_PASSWORD_ENV] ?? "";
+  delete process.env[LOGIN_PASSWORD_ENV];
   let family = null;
   let client = null;
   let output = "";
   let shots = 0;
+  let finished = null;
+  const finish = () => (finished ??= (async () => {
+    client?.close();
+    await family?.stop();
+    writeFileSync(join(options.out, "ardia.log"), output, "utf8");
+    if (existsSync(join(dataDir, "logs"))) cpSync(join(dataDir, "logs"), join(options.out, "scratch-data-logs"), { recursive: true });
+    rmSync(scratch, { recursive: true, force: true });
+    const ok = !results.some((line) => line.startsWith("FAIL"));
+    writeFileSync(join(options.out, "reauth-check.md"), ["### Linux reauth check (no polkit)", "```", ...results, "```", ""].join("\n"), "utf8");
+    writeFileSync(join(options.out, "results.json"), JSON.stringify({ ok, results }, null, 2) + "\n", "utf8");
+    for (const line of results) console.log(line);
+  })());
+  const terminated = () => {
+    results.push("FAIL  stopped by SIGTERM");
+    finish().finally(() => process.exit(143));
+  };
+  process.once("SIGTERM", terminated);
   try {
     if (login && !/^[a-z0-9]{8,64}$/.test(login)) throw new Error(`${LOGIN_PASSWORD_ENV} must be 8 to 64 lowercase letters and digits, typed key by key`);
+    if (!CHKPWD_PATHS.some((path) => existsSync(path))) throw new Error(`no unix_chkpwd at ${CHKPWD_PATHS.join(", ")}, so Ardia has no login-password dialog to test`);
     const layout = options.pkg ? unpackPackage(options.pkg, scratch) : resolveAppLayout(options.app);
     checkLayout(layout);
     mkdirSync(dataDir, { mode: 0o700 });
@@ -116,16 +139,18 @@ export async function runCheck(options, env = process.env) {
     family = watchProcessFamily(proc.pid, { marker });
     let exited = null;
     proc.on("exit", (code, signal) => (exited = `code=${code}, signal=${signal}`));
+    proc.on("error", (error) => (exited = `${plan.command} didn't start: ${error.message}`));
     for (const stream of [proc.stdout, proc.stderr]) stream.on("data", (chunk) => (output += chunk));
     const alive = () => {
       if (exited) throw new Error(`Ardia exited (${exited})`);
     };
     let id = 0;
     const call = (method, params = {}) => client.request(++id, method, params);
+    const starting = (method, params) => call(method, params).catch((error) => (isTransientStartupTimeout(error) ? null : Promise.reject(error)));
     client = await until(Date.now() + 90_000, () => tryConnectUnix(join(dataDir, SOCKET_NAME)).catch(() => null), alive);
     if (!client) throw new Error(`Ardia opened no ${SOCKET_NAME} within 90 s`);
-    const hello = await call("hello", { protocol: CONTROL_PROTOCOL });
-    if (!(await until(Date.now() + WAIT_MS, async () => statusReady(await call("status")), alive))) throw new Error("Ardia started no window");
+    const hello = await until(Date.now() + WAIT_MS, () => starting("hello", { protocol: CONTROL_PROTOCOL }), alive);
+    if (!hello || !(await until(Date.now() + WAIT_MS, async () => statusReady(await starting("status")), alive))) throw new Error("Ardia answered no hello or started no window");
     const display = xDisplayOf(markedEnvirons(marker), { DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY });
     if (!display) throw new Error("found no X display for Ardia");
     results.push(`PASS  Ardia ${hello.version} (${layout.format}) started with the system bus unreachable`);
@@ -147,7 +172,8 @@ export async function runCheck(options, env = process.env) {
     };
 
     await call("open_url", { url: "ardia://settings/general" });
-    await sleep(1500);
+    if (!(await until(Date.now() + WAIT_MS, () => settingsOrigin(xwininfo(display, ["-root", "-tree"])), alive))) throw new Error("Settings didn't open");
+    await sleep(1000);
     await click(SETTINGS_SPOTS.search);
     await call("input", { window: "settings", actions: [{ type: "text", text: "sync" }] });
     await sleep(600);
@@ -171,33 +197,33 @@ export async function runCheck(options, env = process.env) {
       capture(`${label}-asked`);
       if (!window || window === "answered") throw new Error(noWindow(checks().slice(before)));
       clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
-      return answered;
+      return { answered, window };
     };
     const settle = async (answered, label, want) => {
       if (!(await until(Date.now() + WAIT_MS, () => !dialog() && answers().length > answered, alive))) throw new Error(`${label}: "${CONFIRM_TITLE}" stayed open or the app logged no answer`);
-      await sleep(600);
       const answer = answers()[answered];
-      const code = drawn(`${label}-after`);
+      const code = await until(Date.now() + (want === "Granted" ? WAIT_MS : 600), () => drawn(`${label}-after`), alive);
       if (answer !== want || code !== (want === "Granted")) throw new Error(`${label}: the engine answered ${answer} and the code was ${code ? "" : "not "}drawn`);
     };
 
-    let answered = await ask("cancel");
-    keysX11(display, "Escape");
+    let { answered, window } = await ask("cancel");
+    clickX11(display, { x: window.x + Math.round(window.width * CANCEL_AT.x), y: window.y + Math.round(window.height * CANCEL_AT.y) }, 1);
     await settle(answered, "cancel", "Denied");
-    results.push(`PASS  cancel: "${CONFIRM_TITLE}" opened; Escape closed it, the engine answered Denied, no code drawn`);
+    results.push(`PASS  cancel: "${CONFIRM_TITLE}" opened; its Cancel button closed it, the engine answered Denied, no code drawn`);
 
-    answered = await ask("wrong-password");
+    ({ answered, window } = await ask("wrong-password"));
     type(`wrong${randomBytes(6).toString("hex")}`);
     keysX11(display, "Return");
-    await sleep(4000);
+    const again = await until(Date.now() + WAIT_MS, () => (answers().length > answered ? "answered" : dialog()?.id && dialog().id !== window.id && dialog()), alive);
     capture("wrong-password-checked");
-    if (!dialog() || answers().length > answered) throw new Error(`wrong-password: "${CONFIRM_TITLE}" closed or was answered (${answers()[answered]})`);
+    if (!again || again === "answered") throw new Error(`wrong-password: "${CONFIRM_TITLE}" didn't ask again (the engine answered ${answers()[answered] ?? "nothing"})`);
+    clickX11(display, { x: again.x + Math.round(again.width / 2), y: again.y + Math.round(again.height * 0.55) }, 1);
     keysX11(display, "Escape");
     await settle(answered, "wrong-password", "Denied");
-    results.push("PASS  wrong-password: the window stayed open; Escape then answered Denied, no code drawn");
+    results.push("PASS  wrong-password: the window asked again; Escape then answered Denied, no code drawn");
 
     if (login) {
-      answered = await ask("login-password");
+      ({ answered } = await ask("login-password"));
       type(login);
       keysX11(display, "Return");
       await settle(answered, "login-password", "Granted");
@@ -211,15 +237,8 @@ export async function runCheck(options, env = process.env) {
     results.push(`FAIL  ${error.message}`);
     throw error;
   } finally {
-    client?.close();
-    await family?.stop();
-    writeFileSync(join(options.out, "ardia.log"), output, "utf8");
-    if (existsSync(join(dataDir, "logs"))) cpSync(join(dataDir, "logs"), join(options.out, "scratch-data-logs"), { recursive: true });
-    rmSync(scratch, { recursive: true, force: true });
-    const ok = !results.some((line) => line.startsWith("FAIL"));
-    writeFileSync(join(options.out, "reauth-check.md"), ["### Linux reauth check (no polkit)", "```", ...results, "```", ""].join("\n"), "utf8");
-    writeFileSync(join(options.out, "results.json"), JSON.stringify({ ok, results }, null, 2) + "\n", "utf8");
-    for (const line of results) console.log(line);
+    process.off("SIGTERM", terminated);
+    await finish();
   }
 }
 
