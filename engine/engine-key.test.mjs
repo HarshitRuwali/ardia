@@ -628,7 +628,7 @@ async function keyInputsNoBuildNames(root) {
       }
     }),
   )
-  const named = (name) => new RegExp(`(?<![\\w.@+-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w@+-])`)
+  const named = (name) => new RegExp(`(?<![\\w.@+-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w@+-]|\\.\\w)`)
   const unnamed = new Map([...hashedBy.keys()].map((path) => [path, named(path.split('/').at(-1))]))
   for (const reader of tracked) {
     if (unnamed.size === 0) break
@@ -1022,6 +1022,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       write('engine/patches/build/01-sync.sh', 'python3 "$(dirname "$0")/chromium-pin.py"\n')
       write('engine/patches/build/chromium-pin.py', 'pin\n')
       write('engine/patches/build/pin.py', 'a dev-only pin check\n')
+      write('engine/patches/build/02-gn-args.sh', 'cp "$(dirname "$0")/pin.py.bak" .\nrun chromium-pin.py.\n')
       write('engine/patches/build/tools/check-symbols.py', 'a dev-only symbol check\n')
       const dropped = await flaggedNow()
       assert.ok(dropped.includes(`${allowlist} (linux, macos)`), dropped.join('\n'))
