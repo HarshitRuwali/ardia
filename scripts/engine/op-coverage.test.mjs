@@ -2527,12 +2527,13 @@ function rendererGoneMismatches({ rust, telemetry, observer, mac, linux }) {
   if (!gone.includes('data.Set("status", static_cast<int>(status));') || !gone.includes('Send("crashed", std::move(data));')) {
     problems.push("the Linux and Windows observer no longer sends crashed with the Chromium status code");
   }
-  for (const [engine, source, signature] of [
-    ["macOS", mac, "const char* TerminationName(base::TerminationStatus status) {"],
-    ["Linux page status", linux, "std::string LinuxCrashReason(base::TerminationStatus status) {"],
+  for (const [engine, source, signature, expected] of [
+    ["macOS", mac, "const char* TerminationName(base::TerminationStatus status) {", [0, 1, 2, 3, 7, 8, 10]],
+    ["Linux page status", linux, "std::string LinuxCrashReason(base::TerminationStatus status) {", [1, 2, 3, 7, 8]],
   ]) {
     const cases = namedTerminationCases(functionBody(source, signature));
-    if (cases.length < 5) problems.push(`${engine} names only ${cases.length} statuses`);
+    const codes = cases.map(([code]) => code).sort((a, b) => a - b).join(",");
+    if (codes !== expected.join(",")) problems.push(`${engine} names statuses ${codes}, expected ${expected.join(",")}`);
     for (const [code, name] of cases) {
       if (code !== 0 && names.get(code) !== name) {
         problems.push(`${engine} names status ${code} ${name}, the desktop engines ${names.get(code) ?? "nothing"}`);
@@ -2567,4 +2568,8 @@ test("every engine's page process exit reaches the app under the names the app a
   assert.match(mutated("linux", 'return "oom";', 'return "outOfMemory";').join("\n"), /Linux page status names status 8 outOfMemory/);
   assert.match(mutated("rust", '(10, "evicted")', '(10, "reclaimed")').join("\n"), /telemetry records reclaimed as unknown/);
   assert.match(mutated("telemetry", '    "evicted",\n', "").join("\n"), /telemetry records evicted as unknown/);
+  assert.match(
+    mutated("mac", "    case base::TERMINATION_STATUS_EVICTED_FOR_MEMORY:\n      return \"evicted\";\n", "").join("\n"),
+    /macOS names statuses 0,1,2,3,7,8, expected 0,1,2,3,7,8,10/,
+  );
 });
