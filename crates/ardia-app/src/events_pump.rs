@@ -4,9 +4,9 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ardia_engine::{
-    BrowserEngine, DownloadEvent, DownloadItem, EngineEvent, EngineProfileId, EngineTabId,
-    EngineWindowId, EventSubscription, NewBrowserKind, PasswordPrompt, PasswordPromptAction,
-    PromptKey, SecurityLevel, TabInfo,
+    BrowserEngine, DownloadEvent, DownloadItem, EXTENSION_ACTIVATION, EngineEvent, EngineProfileId,
+    EngineTabId, EngineWindowId, EventSubscription, NewBrowserKind, PasswordPrompt,
+    PasswordPromptAction, PromptKey, SecurityLevel, TabInfo,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::downloads::{Download, DownloadState};
@@ -1056,7 +1056,9 @@ impl AppCoordinator {
             EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested {
-                tab: engine_tab, ..
+                tab: engine_tab,
+                reason,
+                ..
             } => {
                 {
                     let mut bridge = self.bridge.lock();
@@ -1070,7 +1072,9 @@ impl AppCoordinator {
                 }
                 if let Some(tab) = self.state_tab(engine_tab) {
                     self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
-                    if let Some(window) = self.window_of(&tab) {
+                    if reason == EXTENSION_ACTIVATION {
+                        ardia_telemetry::counts::count("extension_tab_activations");
+                    } else if let Some(window) = self.window_of(&tab) {
                         if !self.store.read(|state| focused_already(state, &window)) {
                             self.dispatch_quietly(Action::FocusWindow {
                                 window: window.clone(),

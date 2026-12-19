@@ -696,6 +696,7 @@ Each event goes on exactly one topic, and each has one source. These names are d
 | `media` | `audible, muted?` | `AudioChanged` |
 | `unresponsive` / `responsive` | | `Unresponsive` / `Responsive` |
 | `focus` | | `FocusGained` |
+| `activation` | `reason, fromOtherApp?` | `ActivationRequested`. The Linux host sends `reason: "extension"` when an extension asks for a tab that isn't on screen (`tabs.update` with `active` or `highlighted`, `tabs.highlight`); the app switches its window to that tab without raising the window, and the engine answers `tabs.update` once `tab.show` puts the tab on screen, or after 1 s |
 | `windowClose` | | `TabWillClose`, `TabRemoved` |
 | anything else (`autoplayBlocked`, `command`, `externalApp`, `openWindow`, `pagePress`, …) | | `ServiceEvent { topic: "tab.<name>" }` |
 

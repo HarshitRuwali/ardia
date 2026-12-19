@@ -190,6 +190,8 @@ extern bool (*g_ardia_linux_defer_quit)();
 extern const char* (*g_ardia_linux_window_class)(const BrowserWindowInterface*);
 extern bool (*g_ardia_linux_automation_window)(const BrowserWindowInterface*);
 extern int (*g_ardia_linux_tab_shown)(content::WebContents*);
+extern bool (*g_ardia_show_tab_for_extension)(content::WebContents*,
+                                              base::OnceClosure);
 
 namespace ardiacore {
 
@@ -568,6 +570,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return TheHost().IsAutomationBrowser(browser);
     };
     g_ardia_linux_tab_shown = &AppTabShownForAutoPictureInPicture;
+    g_ardia_show_tab_for_extension = [](content::WebContents* contents,
+                                        base::OnceClosure shown) {
+      return TheHost().ShowTabForExtension(contents, std::move(shown));
+    };
     g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
       return TheHost().KeepsBrowser(browser);
     };
@@ -702,6 +708,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
+    g_ardia_show_tab_for_extension = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   }
 
@@ -723,6 +730,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopWatchingBrowsers() {
+    for (auto& [key, waiting] : std::exchange(extension_tab_shows_, {})) {
+      for (base::OnceClosure& shown : waiting) {
+        if (shown) {
+          std::move(shown).Run();
+        }
+      }
+    }
     TabStripModelObserver::StopObservingAll(this);
     hosted_.clear();
     core_.ClearBrowsers();
@@ -1447,6 +1461,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
+    g_ardia_show_tab_for_extension = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
     if (!ui_task_runner_) {
       return;
@@ -1605,6 +1620,42 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   Browser* BrowserOf(content::WebContents* contents) const {
     return ardia::desktop::DesktopHostCore::BrowserOf(contents);
+  }
+
+  bool ShowTabForExtension(content::WebContents* contents,
+                           base::OnceClosure shown) {
+    AppTabObserver* observer =
+        contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+    Browser* browser = contents ? BrowserOf(contents) : nullptr;
+    auto found = browser ? hosted_.find(browser) : hosted_.end();
+    if (!observer || observer->key().empty() || found == hosted_.end() ||
+        found->second.shown == observer->key() || !ui_task_runner_) {
+      return false;
+    }
+    const std::string key = observer->key();
+    extension_tab_shows_[key].push_back(std::move(shown));
+    observer->Send("activation",
+                   base::DictValue().Set("reason", "extension"));
+    ui_task_runner_->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&LinuxAppHost::FinishExtensionTabShows,
+                       weak_factory_.GetWeakPtr(), key),
+        base::Seconds(1));
+    return true;
+  }
+
+  void FinishExtensionTabShows(const std::string& key) {
+    auto found = extension_tab_shows_.find(key);
+    if (found == extension_tab_shows_.end()) {
+      return;
+    }
+    std::vector<base::OnceClosure> waiting = std::move(found->second);
+    extension_tab_shows_.erase(found);
+    for (base::OnceClosure& shown : waiting) {
+      if (shown) {
+        std::move(shown).Run();
+      }
+    }
   }
 
   Browser* OwnerOf(const TabStripModel* model) const {
@@ -2144,6 +2195,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     NoteAppTabReturnedForAutoPictureInPicture(contents, was_left);
+    FinishExtensionTabShows(key);
     return OkDict();
   }
 
@@ -3386,6 +3438,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   };
   std::map<uint64_t, AppAttachment> app_attached_pages_;
   linux_app::WantedKeyboardPages wanted_keyboard_pages_;
+  std::map<std::string, std::vector<base::OnceClosure>> extension_tab_shows_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_observation_{this};
   base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};

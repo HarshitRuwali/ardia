@@ -1565,6 +1565,11 @@ impl DesktopShared {
                 "unresponsive" => events.push(EngineEvent::Unresponsive { tab }),
                 "responsive" => events.push(EngineEvent::Responsive { tab }),
                 "focus" => events.push(EngineEvent::FocusGained { tab }),
+                "activation" => events.push(EngineEvent::ActivationRequested {
+                    tab,
+                    reason: text("reason"),
+                    from_other_app: flag("fromOtherApp"),
+                }),
                 other => events.push(EngineEvent::Service(ServiceEvent {
                     topic: format!("tab.{other}"),
                     profile: None,
@@ -3958,6 +3963,24 @@ mod tests {
             Err(EngineError::Unsupported(_))
         ));
         assert_eq!(engine.unsupported_ops(), 2);
+    }
+
+    #[test]
+    fn an_extension_activation_from_the_host_asks_the_app_to_show_the_tab() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let events = engine.subscribe();
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "activation", "data": { "reason": "extension" } }),
+        );
+        assert!(events.drain().contains(&EngineEvent::ActivationRequested {
+            tab,
+            reason: crate::EXTENSION_ACTIVATION.into(),
+            from_other_app: false,
+        }));
     }
 
     #[test]
