@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use ardia_app::CoordinatorConfig;
 use ardia_engine::mock::MockCall;
-use ardia_engine::{EngineEvent, EngineTabId, EventBus, MockBrowserEngine};
+use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId, EventBus, MockBrowserEngine};
 use ardia_state::BrowserStore;
 use ardia_state::DataDir;
 use ardia_state::actions::Action;
