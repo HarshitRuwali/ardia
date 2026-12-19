@@ -696,7 +696,6 @@ Each event goes on exactly one topic, and each has one source. These names are d
 | `media` | `audible, muted?` | `AudioChanged` |
 | `unresponsive` / `responsive` | | `Unresponsive` / `Responsive` |
 | `focus` | | `FocusGained` |
-| `activation` | `reason, fromOtherApp?` | `ActivationRequested`. The Linux host sends `reason: "extension"` when an extension asks for a tab that isn't on screen (`tabs.update` with `active` or `highlighted`, `tabs.highlight`); the app switches its window to that tab without raising the window, and the engine answers `tabs.update` once `tab.show` puts the tab on screen, or after 1 s |
 | `windowClose` | | `TabWillClose`, `TabRemoved` |
 | anything else (`autoplayBlocked`, `command`, `externalApp`, `openWindow`, `pagePress`, …) | | `ServiceEvent { topic: "tab.<name>" }` |
 
@@ -717,6 +716,10 @@ Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and `MAC_ONLY
 | Page | `pageMessage`, `appUrl`, `preferredSize`, `activation`, `blockedRequests` | `PageMessage`, `AppUrlRequested`, `PreferredSizeChanged`, `ActivationRequested`, `RequestsBlocked` |
 | Context menu | `contextMenuCommand`, `contextMenuShown`, `shareFromContextMenu` | the same names |
 | App | `openUrls`, `openWindow`, `continueActivity`, `reopen`, `menuCommand` | `OpenUrls`, `WindowRequested`, `ContinuedActivity`, `DockReopen`, `MenuCommand` |
+
+The Linux host sends `activation` with `reason: "extension"` when an extension asks for a tab that isn't on screen
+(`tabs.update` with `active` or `highlighted`, `tabs.highlight`): the app switches that tab's window to it without
+raising the window, and the engine answers `tabs.update` once `tab.show` puts the tab on screen, or after 1 s.
 
 ## Questions
 

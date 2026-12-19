@@ -1634,8 +1634,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     const std::string key = observer->key();
     extension_tab_shows_[key].push_back(std::move(shown));
-    observer->Send("activation",
-                   base::DictValue().Set("reason", "extension"));
+    Emit("bridge", base::DictValue()
+                       .Set("event", "activation")
+                       .Set("key", key)
+                       .Set("reason", "extension"));
     ui_task_runner_->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&LinuxAppHost::FinishExtensionTabShows,

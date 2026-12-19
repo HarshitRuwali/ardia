@@ -21,7 +21,7 @@ class ExtensionTabActivationTests(unittest.TestCase):
     def test_a_tab_off_screen_asks_the_app_and_answers_once_shown(self):
         request = body(self.host, '  bool ShowTabForExtension(', '  void FinishExtensionTabShows(')
         self.assertIn('found->second.shown == observer->key() || !ui_task_runner_) {\n      return false;', request)
-        self.assertIn('observer->Send("activation",\n                   base::DictValue().Set("reason", "extension"));', request)
+        self.assertIn('.Set("event", "activation")\n                       .Set("key", key)\n                       .Set("reason", "extension"));', request)
         self.assertIn('&LinuxAppHost::FinishExtensionTabShows,', request)
         show = body(self.host, '  base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {', '  base::DictValue CloseTab(')
         self.assertTrue(show.rstrip().endswith('FinishExtensionTabShows(key);\n    return OkDict();\n  }'))
