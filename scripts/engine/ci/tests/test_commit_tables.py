@@ -309,6 +309,7 @@ class CommitTablesSupersedeTest(unittest.TestCase):
             self.branch(f"engine-tables/{name}", rows)
         self.branch("engine-tables/47-1", [("mac-x64", OLD_MAC)], extra="engine/fix.txt")
         self.branch("engine-tables/47-2", extra=TABLES["mac-arm64"])
+        self.branch("engine-tables/47-3", extra="scripts/windows/engine/prebuilt.json")
         self.branch("engine-tables/49-1", [("mac-x64", OLD_MAC)], pin=WIN)
         self.branch("engine-tables/49-2", pin="aa" * 20)
         self.branch("engine-tables/49-3", [("mac-x64", OLD_MAC)], author={**BOT_GIT, "GIT_AUTHOR_EMAIL": "someone@example.com"})
@@ -321,9 +322,9 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         self.assertEqual((self.closed(), [call[2] for call in self.calls("pr", "close")]), (["40"], ["7"]))
         for name in ("40-1", "41-1", "43-1", "44-1", "49-2", "49-5", "49-6"):
             self.assertIn(f"commit-tables: deleted engine-tables/{name} (", result.stdout)
-        self.assertIn("commit-tables: deleted 7 of 16 engine-tables branches", result.stdout)
+        self.assertIn("commit-tables: deleted 7 of 17 engine-tables branches", result.stdout)
         self.assertEqual(self.remote_branches(), [f"engine-tables/{name}" for name in
-                                                  ("42-1", "45-1", "47-1", "47-2", "48-1", "49-1", "49-3", "49-4", "49-7", "50-1")])
+                                                  ("42-1", "45-1", "47-1", "47-2", "47-3", "48-1", "49-1", "49-3", "49-4", "49-7", "50-1")])
 
     def test_a_rerun_with_the_same_rows_reuses_the_open_branch_instead_of_pushing_another(self):
         self.branch("engine-tables/45-1", [("linux-x64", LINUX), ("mac-arm64", MAC)])

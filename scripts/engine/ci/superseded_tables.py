@@ -80,6 +80,12 @@ class Checkout:
         return subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True, check=True).stdout
 
     def branch_rows(self, tip):
+        try:
+            return self.appended_rows(tip)
+        except (subprocess.CalledProcessError, ValueError, AttributeError):
+            return None
+
+    def appended_rows(self, tip):
         if self.git("log", "-1", "--format=%ae %ce", tip).split() != [BOT_EMAIL, BOT_EMAIL]:
             return None
         changed = set(self.git("diff", "--name-only", f"{tip}^", tip).split())
