@@ -398,7 +398,7 @@ impl AppCoordinator {
                 private,
                 targets,
                 &[WINDOWS_OPENED],
-                ardia_engine::LinkActivation::Foreground,
+                ardia_engine::LinkActivation::Normal,
                 done,
             ),
         }
@@ -460,7 +460,7 @@ impl AppCoordinator {
             private,
             urls,
             counters,
-            ardia_engine::LinkActivation::Foreground,
+            ardia_engine::LinkActivation::Normal,
         );
     }
 
@@ -530,7 +530,7 @@ impl AppCoordinator {
             self.open_home_window_now(None);
         }
         if let ardia_engine::LinkActivation::Token(token) = activation
-            && let Some(window) = self.store().snapshot().focused_window.clone()
+            && let Some(window) = self.store().snapshot().focus_order.first().cloned()
         {
             self.effect(ShellEffect::FocusWindowWithToken { window, token });
         }
