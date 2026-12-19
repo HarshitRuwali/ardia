@@ -191,6 +191,7 @@ fn the_command_panel_anchor_plans_the_private_toolbars_new_tab_menus_beside_an_u
             let layout = view.layout.as_ref().expect("layout");
             let sections = std::rc::Rc::new(crate::sidebar::model::Sections::default());
             let c = crate::window::chrome::Chrome {
+                memo: Default::default(),
                 drag_source: Default::default(),
                 state: &state,
                 window,
