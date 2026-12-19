@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CODE_BOX, ENGINE_ANSWER, KEYRING_ENV, LOGIN_PASSWORD_ENV, OWNER_CHECK, codeDrawn, launchPlan, noWindow, parseArgs, runCheck, settingsOrigin, viewableWindow } from "./reauth-check.mjs";
+import { CODE_BOX, ENGINE_ANSWER, KEYRING_ENV, LOGIN_PASSWORD_ENV, OWNER_CHECK, codeDrawn, fieldChanges, launchPlan, noWindow, parseArgs, runCheck, settingsOrigin, viewableWindow } from "./reauth-check.mjs";
 import { RUN_MARKER, XVFB_ARGS } from "./smoke-gpui.mjs";
 
 test("parseArgs takes one of --app and --package and an --out", () => {
@@ -53,6 +53,21 @@ test("codeDrawn tells a drawn code from the Show Code placeholder in dark and li
   assert.equal(codeDrawn(frame(40, 235, label), origin), false);
   assert.equal(codeDrawn(frame(230, 20, label), origin), false);
   assert.equal(codeDrawn(frame(230, 230, () => true), origin), false);
+});
+
+test("fieldChanges counts what typing drew in the dialog's field, not elsewhere", () => {
+  const window = { x: 10, y: 20, width: 400, height: 214 };
+  const blank = () => ({ width: 500, pixels: Buffer.alloc(500 * 300 * 3, 30) });
+  const before = blank();
+  const bullets = blank();
+  for (let n = 0; n < 17; n += 1) {
+    for (let y = 120; y < 128; y += 1) for (let x = 60 + n * 12; x < 68 + n * 12; x += 1) bullets.pixels.fill(230, (y * 500 + x) * 3, (y * 500 + x) * 3 + 3);
+  }
+  const elsewhere = blank();
+  for (let y = 200; y < 230; y += 1) for (let x = 60; x < 300; x += 1) elsewhere.pixels.fill(230, (y * 500 + x) * 3, (y * 500 + x) * 3 + 3);
+  assert.equal(fieldChanges(before, bullets, window), 17 * 64);
+  assert.equal(fieldChanges(before, elsewhere, window), 0);
+  assert.equal(fieldChanges(before, blank(), window), 0);
 });
 
 test("the owner check lines the check reads are the ones linux_reauth.rs writes", () => {

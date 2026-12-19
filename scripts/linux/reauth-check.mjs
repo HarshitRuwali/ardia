@@ -21,6 +21,7 @@ export const KEYRING_ENV = "ARDIA_REAUTH_CHECK_KEYRING";
 export const SETTINGS_SPOTS = { search: [100, 25], firstResult: [100, 75], turnOn: [829, 586], kitClose: [573, 446], connect: [673, 586], showCode: [334, 352] };
 export const CANCEL_AT = { x: 0.61, y: 0.82 };
 export const CHKPWD_PATHS = ["/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd", "/run/wrappers/bin/unix_chkpwd"];
+export const FIELD_BOX = { x: 0.08, y: 0.44, width: 0.84, height: 0.15 };
 export const CODE_BOX = { x: 241, y: 259, width: 188, height: 188 };
 export const OWNER_CHECK = /\[sync\] device owner check[^\n]*/g;
 export const ENGINE_ANSWER = /the engine answered (\w+)/;
@@ -77,6 +78,19 @@ export function codeDrawn({ width, pixels }, origin) {
   return bright / area > 0.15 && dark / area > 0.15;
 }
 
+export function fieldChanges(before, after, window) {
+  let changed = 0;
+  const left = window.x + Math.round(window.width * FIELD_BOX.x);
+  const top = window.y + Math.round(window.height * FIELD_BOX.y);
+  for (let y = top; y < top + Math.round(window.height * FIELD_BOX.height); y += 1) {
+    for (let x = left; x < left + Math.round(window.width * FIELD_BOX.width); x += 1) {
+      const at = (y * before.width + x) * 3;
+      if ([0, 1, 2].some((channel) => Math.abs(before.pixels[at + channel] - after.pixels[at + channel]) > 40)) changed += 1;
+    }
+  }
+  return changed;
+}
+
 export function noWindow(newChecks) {
   return newChecks.length
     ? `Show Code opened no "${CONFIRM_TITLE}" window: the owner check answered without asking (${newChecks.join(" | ")})`
@@ -122,11 +136,12 @@ export async function runCheck(options, env = process.env) {
     writeFileSync(join(options.out, "results.json"), JSON.stringify({ ok, results }, null, 2) + "\n", "utf8");
     for (const line of results) console.log(line);
   })());
-  const terminated = () => {
-    results.push("FAIL  stopped by SIGTERM");
-    finish().finally(() => process.exit(143));
+  const terminated = (signal) => {
+    results.push(`FAIL  stopped by ${signal}`);
+    finish().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
   };
   process.once("SIGTERM", terminated);
+  process.once("SIGINT", terminated);
   try {
     if (login && !/^[a-z0-9]{8,64}$/.test(login)) throw new Error(`${LOGIN_PASSWORD_ENV} must be 8 to 64 lowercase letters and digits, typed key by key`);
     if (!CHKPWD_PATHS.some((path) => existsSync(path))) throw new Error(`no unix_chkpwd at ${CHKPWD_PATHS.join(", ")}, so Ardia has no login-password dialog to test`);
@@ -215,7 +230,11 @@ export async function runCheck(options, env = process.env) {
     results.push(`PASS  cancel: "${CONFIRM_TITLE}" opened; its Cancel button closed it, the engine answered Denied, no code drawn`);
 
     ({ answered, window } = await ask("wrong-password"));
+    const empty = captureX11Frame(display, join(scratch, "frame.ppm"));
     type(`wrong${randomBytes(6).toString("hex")}`);
+    await sleep(500);
+    const typed = fieldChanges(empty, capture("wrong-password-typed"), window);
+    if (typed < 200) throw new Error(`wrong-password: the typed password never reached the field (${typed} pixels changed)`);
     keysX11(display, "Return");
     const again = await until(Date.now() + WAIT_MS, () => (answers().length > answered ? "answered" : dialog()?.id && dialog().id !== window.id && dialog()), alive);
     capture("wrong-password-checked");
@@ -223,7 +242,7 @@ export async function runCheck(options, env = process.env) {
     clickX11(display, { x: again.x + Math.round(again.width / 2), y: again.y + Math.round(again.height * 0.55) }, 1);
     keysX11(display, "Escape");
     await settle(answered, "wrong-password", "Denied");
-    results.push("PASS  wrong-password: the window asked again; Escape then answered Denied, no code drawn");
+    results.push(`PASS  wrong-password: typing drew ${typed} pixels in the field, Enter made the window ask again, Escape then answered Denied, no code drawn`);
 
     if (login) {
       ({ answered } = await ask("login-password"));
@@ -241,6 +260,7 @@ export async function runCheck(options, env = process.env) {
     throw error;
   } finally {
     process.off("SIGTERM", terminated);
+    process.off("SIGINT", terminated);
     await finish();
   }
 }
