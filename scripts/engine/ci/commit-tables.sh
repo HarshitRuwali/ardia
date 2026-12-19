@@ -40,7 +40,7 @@ prune_branches() {
   work=$(mktemp -d)
   git -C "$repo" for-each-ref --format='%(refname:lstrip=3)%09%(objectname)' refs/remotes/origin/engine-tables/ >"$work/branches"
   gh pr list -R "$gh_repo" --state open --limit 10000 --json headRefName --jq '.[].headRefName' >"$work/keep" &&
-    gh issue list -R "$gh_repo" --state open --search 'in:title "Prebuilt engine rows for"' --limit 1000 --json number,body >"$work/issues" &&
+    gh issue list -R "$gh_repo" --state open --limit 10000 --json number,body >"$work/issues" &&
     python3 -I "$repo/scripts/engine/ci/superseded_tables.py" --issues "$work/issues" --branches "$work/branches" \
       --keep "$work/keep" --repo "$repo" ${judge_ref:+--ref "$judge_ref"} >"$work/stale" || { rm -rf "$work"; return 1; }
   while IFS=$'\t' read -r name tip; do

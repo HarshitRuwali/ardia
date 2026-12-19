@@ -48,8 +48,8 @@ elif verb == "issue list":
     if (state / "issue-list-fails").exists():
         sys.stderr.write("HTTP 502\n")
         sys.exit(1)
-    issues = json.loads((state / "issues.json").read_text())
-    print(json.dumps([item for item in issues if str(item["number"]) not in closed("issues")]))
+    issues = [item for item in json.loads((state / "issues.json").read_text()) if str(item["number"]) not in closed("issues")]
+    print(json.dumps([item for item in issues if "in:title" not in (flag("--search") or "") or item["title"].startswith("Prebuilt engine rows for")]))
 elif verb == "issue close":
     if args[2] in (state / "close-fails").read_text().split():
         sys.stderr.write("HTTP 500\n")
@@ -299,7 +299,7 @@ class CommitTablesSupersedeTest(unittest.TestCase):
     def test_superseded_branches_go_with_or_without_a_pull_request_and_needed_ones_stay(self):
         self.issues([issue(40, f"Prebuilt engine rows for mac-arm64 {OLD_MAC[:12]}", "40-1"),
                      issue(42, f"Prebuilt engine rows for linux-arm64 {LINUX[:12]}", "42-1"),
-                     issue(43, f"Prebuilt engine rows for linux-arm64 {LINUX[:12]}", "48-1")])
+                     issue(43, "Investigate an engine regression", "48-1")])
         write(self.state / "pulls.json", json.dumps({"engine-tables/40-1": [7], "engine-tables/44-1": [8], "engine-tables/45-1": [9]}))
         write(self.state / "closed-pulls", "8\n")
         for name, rows in (("40-1", [("mac-arm64", OLD_MAC)]), ("41-1", [("mac-arm64", OLD_MAC), ("linux-x64", OLD_LINUX)]),
