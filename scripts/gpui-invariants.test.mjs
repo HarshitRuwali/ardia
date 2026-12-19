@@ -151,6 +151,39 @@ test("Linux and Windows tab PiP can reach a player without a media session", () 
   assert.match(player, /ArdiaLinuxPictureInPictureCandidates\(contents\)[\s\S]*?ArdiaLinuxRequestPictureInPicture\(contents,/);
 });
 
+test("every engine mute names Ardia as its reason, so Chromium keeps it across reloads and wakes", () => {
+  const roots = ["engine/ardiacore/src", "engine/ardiacore-desktop/src", "engine/ardiacore-linux/src", "engine/chromium/src/chrome/browser/ardia", "scripts/windows/engine/src"];
+  const sources = roots.flatMap((dir) => files(dir, (path) => /\.(?:cc|mm|h)$/.test(path)));
+  assert.ok(sources.length > 100, "cannot read the engine sources");
+  const muting = [];
+  for (const path of sources) {
+    const code = withoutComments(read(path));
+    assert.doesNotMatch(code, /(?:->|\.)SetAudioMuted\(/, `${path}: an untagged mute is undone by the next reload; call SetTabAudioMuted with TabMutedReason::kAudioIndicator`);
+    for (const call of code.matchAll(/\bSetTabAudioMuted\(([^;]*)\);/g)) {
+      assert.match(call[1], /TabMutedReason::kAudioIndicator/, path);
+      muting.push(path);
+    }
+  }
+  assert.deepEqual([...new Set(muting)].sort(), [
+    "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_host.cc",
+    "engine/ardiacore/src/ardia/core/ardiacore_tab.mm",
+    "scripts/windows/engine/src/ardia/win/webui/webui_host_tabs.cc",
+  ]);
+});
+
+test("every engine mute report reaches the tab's mute mirror, asleep or not, and an explicit mute is always resent", () => {
+  const pump = production(read(`${app}/events_pump.rs`));
+  const onAudio = block(pump, /fn on_audio\([^{]+\{([\s\S]*?)\n    \}/, "on_audio");
+  const noted = onAudio.indexOf("self.note_engine_mute(tab, muted);");
+  assert.ok(noted >= 0 && noted < onAudio.indexOf("engine_media_tab("), "a media gate must not drop the engine's mute report");
+  const resync = block(pump, /pub\(crate\) fn resync\(&self\) \{([\s\S]*?)\n    \}/, "resync");
+  assert.match(resync, /let Ok\(info\) = engine\.tab_info\(engine_tab\)[\s\S]*?self\.note_engine_mute\(engine_tab, info\.muted\);/);
+  assert.match(production(read(`${app}/coordinator/dispatch.rs`)), /Action::SetMuted \{ tab, \.\. \} => self\.send_mute_again\(tab\),/);
+  const mute = block(production(read(`${app}/control_apply.rs`)), /fn mute\(&self, op: &Op, muted: bool\)[^{]+\{([\s\S]*?)\n    \}/, "tab.mute");
+  assert.doesNotMatch(mute, /t\.muted != muted\)\s*\{\s*self\.act\(Action::SetMuted/, "repeating a mute must reach the engine");
+});
+
 test("the pinned tab PiP badge raises its own window without activating the tab", () => {
   const grid = production(read(`${ui}/sidebar/pinned_grid.rs`));
   const badge = block(grid, /"tile-pip"([\s\S]*?)Icon::PictureInPicture/, "pinned PiP action");
@@ -1049,6 +1082,47 @@ test("the gesture clock rule rejects the wall-clock wrappers it targets", () => 
   const wrapper = "pub fn filter(&mut self, delta: &mut Point<Pixels>) {\n    self.filter_at(delta, Instant::now())\n}\n#[cfg(test)]\nmod tests {\n    fn t() { let now = Instant::now(); }\n}\n";
   assert.match(production(wrapper), wallClock);
   assert.doesNotMatch(production(wrapper.replace("Instant::now()", "now")), wallClock);
+});
+
+const wallInstant = String.raw`(?:std\s*::\s*time\s*::\s*)?Instant\s*::\s*now\s*\(\s*\)`;
+
+function wallClockFutures(text) {
+  const code = withoutComments(text);
+  const offenders = [];
+  for (const sum of code.matchAll(new RegExp(String.raw`${wallInstant}\s*\+`, "g"))) {
+    const line = code.slice(0, sum.index).split("\n").length;
+    const bound = /\blet\s+(\w+)\s*=\s*$/.exec(code.slice(code.lastIndexOf("\n", sum.index) + 1, sum.index));
+    if (!bound) {
+      offenders.push(line);
+      continue;
+    }
+    const name = bound[1];
+    const rest = code.slice(code.indexOf(";", sum.index) + 1).split(/\bfn\s/)[0];
+    const uses = [...rest.matchAll(new RegExp(String.raw`\b${name}\b`, "g"))].length;
+    const waits = [...rest.matchAll(new RegExp(String.raw`${wallInstant}\s*[<>]=?\s*${name}\b|\b${name}\s*[<>]=?\s*${wallInstant}`, "g"))].length;
+    if (uses !== waits) offenders.push(line);
+  }
+  return offenders;
+}
+
+test("race lab tests read the wall clock only as a wait deadline, never as a time handed to the app", () => {
+  const lab = `${app}/race_lab`;
+  const offenders = readdirSync(join(root, lab)).filter((name) => name.endsWith(".rs"))
+    .flatMap((name) => wallClockFutures(read(`${lab}/${name}`)).map((line) => `${lab}/${name}:${line}`));
+  assert.deepEqual(offenders, [], "move the app's injected clock with lab.hold_time() and HeldTime::advance instead of handing it Instant::now() + a delay, so a loaded runner cannot land work after the made-up time was taken");
+});
+
+test("the race lab wall-clock rule rejects made-up future times and allows wait deadlines", () => {
+  const faked = "fn t(lab: &Lab) {\n    let later = Instant::now() + FILE_ICON_RETRY;\n    lab.app.file_icon_drawn_by(path, 16.0, draw, later);\n}\n";
+  assert.deepEqual(wallClockFutures(faked), [2]);
+  assert.deepEqual(wallClockFutures("fn t(lab: &Lab) {\n    lab.app.ask(std::time::Instant::now() + RETRY);\n}\n"), [2]);
+  const deadline = "fn t() {\n    let deadline = std::time::Instant::now() + Duration::from_secs(5);\n    while !done() && Instant::now() < deadline {}\n    assert!(deadline > Instant::now());\n}\nfn u(later: Instant) { use_it(later); }\n";
+  assert.deepEqual(wallClockFutures(deadline), []);
+});
+
+test("the file icon cache reads time only from the app's injected clock", () => {
+  assert.doesNotMatch(production(read(`${app}/library_actions/file_icons.rs`)), wallClock,
+    "take `now` from self.clock_now() so a race lab's held clock, not when the drawing thread's post lands, decides when a failed icon is retried");
 });
 
 const ownedElementState = /(?:\.|\bWindow::)with_(?:optional_)?element_state\s*(?:::<[\s\S]*?>)?\s*\(/;

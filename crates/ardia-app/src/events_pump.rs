@@ -3055,16 +3055,10 @@ impl AppCoordinator {
     }
 
     fn on_audio(&self, tab: EngineTabId, audible: bool, muted: bool) {
+        self.note_engine_mute(tab, muted);
         let Some(state_tab) = self.engine_media_tab(tab) else {
             return;
         };
-        if !muted {
-            self.bridge
-                .lock()
-                .runtime_mut(&state_tab)
-                .applied_mut()
-                .muted = false;
-        }
         self.dispatch_quietly(Action::UpdatePage {
             tab: state_tab,
             update: PageUpdate {
@@ -3476,6 +3470,7 @@ impl AppCoordinator {
                 self.unbind_tab(&tab);
                 continue;
             };
+            self.note_engine_mute(engine_tab, info.muted);
             if info.discarded {
                 self.mark_slept(&tab);
             }
