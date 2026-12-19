@@ -159,9 +159,8 @@ fn incognito(c: &Chrome) -> bool {
 pub fn url_anchor(c: &Chrome) -> UrlAnchor {
     let card = c.layout.card;
     let row = toolbar::row(c.state.settings.compact_toolbar);
-    let sidebar_toggle = c.layout.layout != EffectiveLayout::TopStrip
-        && c.window.kind.shows_sidebar()
-        && c.state.settings.show_sidebar_button;
+    let sidebar_toggle =
+        c.layout.layout != EffectiveLayout::TopStrip && c.window.kind.shows_sidebar();
     let active = c.active.map(|t| &t.id);
     let feed =
         crate::content::toolbar_extensions::feed_from_host(c.host.as_ref(), &c.window.id, active);
@@ -171,28 +170,18 @@ pub fn url_anchor(c: &Chrome) -> UrlAnchor {
         crate::window::caption_buttons::platform(),
         card.w,
     );
-    let in_split = active.is_some_and(|id| c.state.split_of(id.as_str()).is_some());
-    let trail = crate::content::toolbar::new_tab_trail(
-        c,
-        c.active.map(|tab| tab.as_ref()),
-        in_split,
-        crate::content::toolbar::shows_incognito_badge_for_active(c),
+    let mut plan = crate::content::toolbar::plan(
+        row,
+        (card.w - corner_room).max(0.0),
+        c.layout.frame.radius,
+        sidebar_toggle,
+        casting,
+        feed.actions_of(&c.window.profile_id).len(),
+        crate::content::toolbar::NewTabTrail::default(),
     );
-    let plan = trail.fitted(crate::content::toolbar::update_room(c, true), |trail| {
-        let mut plan = crate::content::toolbar::plan(
-            row,
-            (card.w - corner_room).max(0.0),
-            c.layout.frame.radius,
-            sidebar_toggle,
-            casting,
-            feed.actions_of(&c.window.profile_id).len(),
-            trail,
-        );
-        if chrome_slots::any() && !in_split {
-            plan.reserve_plugins(c, c.active.map(|tab| tab.as_ref()));
-        }
-        plan
-    });
+    if chrome_slots::any() && active.is_none_or(|id| c.state.split_of(id.as_str()).is_none()) {
+        plan.reserve_plugins(c, c.active.map(|tab| tab.as_ref()));
+    }
     UrlAnchor {
         left: card.x + plan.field_left,
         top: card.y,
