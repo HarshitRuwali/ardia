@@ -69,7 +69,7 @@ test("the fixtures' stage clock leaves out a fake tool's start and work, counts 
   const dir = makeTempDir(t);
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const run = async (body, budgetMs) => {
-    const clock = toolClock(dir, { budgetMs });
+    const clock = toolClock(dir, { budgetMs, stepMs: Infinity });
     script(join(dir, "grim"), body);
     const before = clock();
     const wall = performance.now();
@@ -88,9 +88,9 @@ test("the fixtures' stage clock leaves out a fake tool's start and work, counts 
   const slowStart = await run("await new Promise((resolve) => setTimeout(resolve, 800));\n", 60_000);
   assert.ok(slowStart.wall >= 800 && slowStart.counted < 300, JSON.stringify(slowStart));
   const idleHold = await run(`import { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync(${JSON.stringify(join(dir, "tool-idle"))}, { recursive: true });\nwriteFileSync(${JSON.stringify(join(dir, "tool-idle"))} + "/" + process.pid, String(Date.now()));\nawait new Promise((resolve) => setTimeout(resolve, 800));\n`, 60_000);
-  assert.ok(idleHold.counted >= 300, JSON.stringify(idleHold));
+  assert.ok(idleHold.counted >= 700, JSON.stringify(idleHold));
   const hung = await run("await new Promise((resolve) => setTimeout(resolve, 800));\n", 100);
-  assert.ok(hung.counted >= 300, JSON.stringify(hung));
+  assert.ok(hung.counted >= 600, JSON.stringify(hung));
   const clock = toolClock(dir, { stepMs: 250 });
   const before = clock();
   for (const deadline = Date.now() + 600; Date.now() < deadline; ) await sleep(50);
