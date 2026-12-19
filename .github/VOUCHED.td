@@ -10,6 +10,7 @@ deevee47
 fedyalight
 h4rz
 harshitruwali
+igloczek
 itsomsarraf
 kaanarici
 kshitijk4poor
@@ -17,6 +18,7 @@ leoisadev1
 luangjokaj
 maciekzygmunt
 mantrakp04
+mateozariquiey
 mgamergo
 munadil-dev
 mvanhorn
@@ -24,6 +26,7 @@ narasaka
 neel2107
 neved4
 nogi2027
+parrtth
 prshv1
 pruthvirajcodes
 sai0x20charan

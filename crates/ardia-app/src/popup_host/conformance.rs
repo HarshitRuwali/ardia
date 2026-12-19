@@ -69,12 +69,10 @@ fn contract(host: &dyn super::PopupHostBridge, os: OsKind) {
 
 #[test]
 fn native_host_matches_the_current_desktop() {
-    let expected = if cfg!(target_os = "macos") {
-        OsKind::Mac
-    } else if cfg!(target_os = "windows") {
-        OsKind::Windows
-    } else {
-        OsKind::Linux
+    let expected = match std::env::consts::OS {
+        "macos" => OsKind::Mac,
+        "windows" => OsKind::Windows,
+        _ => OsKind::Linux,
     };
     contract(&NativePopupHostBridge, expected);
     assert_eq!(
@@ -112,6 +110,7 @@ fn menus_track_each_root_and_popovers_fall_back_without_a_native_presenter() {
         assert!(!app.native_menu_open());
         assert_eq!(app.native_menus(), profile.os().is_mac());
         assert_eq!(app.native_popovers(), profile.os().is_mac());
+        assert_eq!(app.prepare_native_popovers(), profile.os().is_mac());
         assert!(!super::native_popovers(true));
         if let Some(mut events) = app.show_popover("first".into()) {
             assert!(profile.os().is_mac());

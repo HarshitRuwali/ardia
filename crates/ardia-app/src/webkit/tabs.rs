@@ -285,7 +285,7 @@ impl AppCoordinator {
         if crate::race_lab::offers_webkit_here() {
             return true;
         }
-        cfg!(target_os = "macos") && self.backend() == ardia_engine::EngineBackend::Mac
+        Self::SUPPORTS_WEBKIT && self.backend() == ardia_engine::EngineBackend::Mac
     }
 
     pub fn page_engine_of(&self, state: &BrowserState, tab: &TabId) -> PageEngine {
@@ -407,6 +407,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
+        crate::scroll_zoom::forget_tab(tab);
         self.drop_page_requests(tab, true);
         page::forget_external_asks(tab);
         self.end_upload_arms_for_unbound_tab(tab);
@@ -452,6 +453,8 @@ impl AppCoordinator {
         }
         let first = !std::mem::replace(&mut self.bridge.lock().webkit.policies_loaded, true);
         if first {
+            super::content_rules::start(self.config().data_dir.as_deref(), None);
+            self.install_webkit_services();
             self.load_webkit_policies();
             super::telemetry::set_allowed(ardia_ui::UiHost::sharing(self));
         }

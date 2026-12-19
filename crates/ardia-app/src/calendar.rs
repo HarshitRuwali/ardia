@@ -15,11 +15,7 @@ mod alerts;
 mod meeting_groups;
 mod source;
 
-#[cfg(not(target_os = "macos"))]
-#[path = "calendar/fallback.rs"]
-mod platform;
-#[cfg(target_os = "macos")]
-#[path = "calendar/macos.rs"]
+#[cfg_attr(target_os = "macos", path = "calendar/macos.rs")]
 mod platform;
 
 #[cfg(unix)]
@@ -508,7 +504,7 @@ mod tests {
             assert_eq!(fixture_requested(value), fixture, "{value:?}");
             assert_eq!(
                 source_for(fixture_requested(value)),
-                cfg!(target_os = "macos") || fixture,
+                ardia_platform::OsKind::current().is_mac() || fixture,
                 "{value:?}"
             );
         }

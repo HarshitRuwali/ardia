@@ -2,9 +2,16 @@ use std::path::{Path, PathBuf};
 
 use super::Trashed;
 
+#[cfg(test)]
+#[path = "freedesktop.rs"]
+pub(crate) mod freedesktop;
+#[cfg(test)]
+#[path = "links.rs"]
+mod links;
+
 pub fn move_to_trash(path: &Path) -> Trashed {
     match path.to_str() {
-        Some(text) => crate::native_ui::mac::move_to_trash(text),
+        Some(text) => crate::native_ui::platform::move_to_trash(text),
         None => Trashed::NotMoved,
     }
 }

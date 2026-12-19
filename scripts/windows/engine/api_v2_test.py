@@ -27,6 +27,14 @@ class WindowsApiV2Tests(unittest.TestCase):
         self.desktop_tab_calls = (DESKTOP / 'ac_desktop_tab_calls.cc').read_text()
         self.extension_view = (DESKTOP / 'ac_desktop_extension_view.cc').read_text()
 
+    def test_devtools_uses_shared_tab_observation_and_close(self):
+        state = (WIN / 'tab_state.cc').read_text()
+        self.assertIn('using TabState = ardia::desktop::DesktopTabObserver;', (WIN / 'tab_state.h').read_text())
+        self.assertIn('TabState::Attach(contents,', state)
+        self.assertIn('delegate.send = base::BindRepeating(&Emit);', state)
+        self.assertIn('ardia::desktop::DispatchDesktopTabOp(', self.tab_calls)
+        self.assertNotIn('"closeDevTools"', self.tab_calls)
+
     def test_windows_engine_api_header_matches_canonical_v2_abi(self):
         self.assertEqual(self.api_header, self.canonical_header)
         self.assertIn('kApiV1', self.api)
@@ -43,6 +51,18 @@ class WindowsApiV2Tests(unittest.TestCase):
         self.assertIn('ARDIA_APP_ABI_VERSION_SYMBOL', start_app)
         self.assertIn('EngineApiV1()', start_app)
         self.assertIn('EngineApi()', start_app)
+
+    def test_unhandled_page_shortcuts_ask_the_app_for_the_shown_tab(self):
+        start = method_body(self.host, 'void Host::Start(')
+        self.assertIn('g_ardia_linux_unhandled_key =', start)
+        self.assertIn('g_ardia_linux_unhandled_key = nullptr', method_body(self.host, 'void Host::Stop('))
+        self.assertIn('kRawKeyDown', start)
+        self.assertIn('kAltGrKey', start)
+        self.assertIn('hosted.shown != state->key()', start)
+        self.assertIn('question.Set("window", base::NumberToString(ParentId(hosted.parent)))', start)
+        self.assertIn('question.Set("question", "handleKey")', start)
+        self.assertIn('question.Set("event", ardia::desktop::KeyEventDict(event, "down"))', start)
+        self.assertIn('AskQuestion(question)', start)
 
     def test_windows_host_wires_v2_ops_and_extension_views(self):
         call = method_body(self.host, 'void Host::Call(')
@@ -90,6 +110,8 @@ class WindowsApiV2Tests(unittest.TestCase):
                         create_in_profile.index('BrowserFor(parent, profile)'))
 
         finish = method_body(self.host, 'void Host::FinishOpenExtensionView(')
+        self.assertIn('BrowserOf(Find(source))', finish)
+        self.assertIn('kind == ardia::desktop::DesktopExtensionViewKind::kPopup', finish)
         self.assertIn('DesktopExtensionView::Open(', finish)
         self.assertLess(finish.index('MakeBareExtensionView('), finish.index('view->ShowInactive()'))
 

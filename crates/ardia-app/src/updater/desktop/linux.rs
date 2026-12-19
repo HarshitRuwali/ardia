@@ -4,12 +4,12 @@ use std::sync::{Arc, Weak};
 use ardia_ui::host::UpdateChannel;
 
 use super::{AUTOMATIC_DOWNLOADS_KEY, DesktopUpdateDriver, SessionOutcome, data_dir};
-use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+use crate::coordinator::AppCoordinator;
 use crate::linux_update_kind as kind;
 use crate::linux_updates::{self as updates, Backend, Install, Offer, Ready, Session};
 use crate::net::Transport;
 use crate::updater::{display_version, pending_update};
-use crate::updater_progress::DesktopLabels;
+use crate::updater_progress::desktop::DesktopLabels;
 
 const LABELS: DesktopLabels = DesktopLabels {
     platform: "Linux",
@@ -30,6 +30,8 @@ impl From<Session> for SessionOutcome<Offer, Ready> {
     }
 }
 
+pub(super) use LinuxDriver as ActiveDriver;
+
 pub(crate) struct LinuxDriver;
 
 impl DesktopUpdateDriver for LinuxDriver {
@@ -40,10 +42,6 @@ impl DesktopUpdateDriver for LinuxDriver {
 
     const AUTOMATIC_DOWNLOADS_PREF: &'static str = AUTOMATIC_DOWNLOADS_KEY;
     const LABELS: DesktopLabels = LABELS;
-
-    fn names_data_dir(config: &CoordinatorConfig) -> bool {
-        kind::names_data_dir(config)
-    }
 
     fn available() -> bool {
         data_dir().is_some()
@@ -178,9 +176,10 @@ mod tests {
     use super::*;
     use crate::linux_update_kind::{
         FOUND, Found, InstallKind, PackageManager, RELAUNCH, RpmRepositories, UpdateNotice,
-        finish_install, installed_awaiting_relaunch, names_data_dir, present_with,
-        relaunch_command, shows_steps, take_relaunch,
+        finish_install, installed_awaiting_relaunch, present_with, shows_steps, take_relaunch,
     };
+
+    use crate::relaunch::names_data_dir;
 
     static RELAUNCH_TESTS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
@@ -240,6 +239,7 @@ mod tests {
                 (PackageManager::Rpm, 1),
                 (PackageManager::Pacman, 0),
                 (PackageManager::Pacman, 1),
+                (PackageManager::Nix, 0),
             ] {
                 let opened = opened.clone();
                 assert!(present_with(
@@ -268,7 +268,8 @@ mod tests {
             *opened.borrow(),
             [
                 kind::release_page("0.2.99"),
-                kind::ARCH_INSTRUCTIONS.to_owned()
+                kind::ARCH_INSTRUCTIONS.to_owned(),
+                kind::NIX_INSTRUCTIONS.to_owned()
             ]
         );
         let counts = ardia_telemetry::counts::take(consent.as_ref());
@@ -283,6 +284,12 @@ mod tests {
         assert_eq!(field("linux_update_offers_pacman"), 2, "{counts:?}");
         assert_eq!(
             field("linux_update_arch_instructions_opens"),
+            1,
+            "{counts:?}"
+        );
+        assert_eq!(field("linux_update_offers_nix"), 1, "{counts:?}");
+        assert_eq!(
+            field("linux_update_nix_instructions_opens"),
             1,
             "{counts:?}"
         );
@@ -412,6 +419,7 @@ mod tests {
                 data_dir: Some(data.path().to_path_buf()),
                 scratch: false,
                 named_data_dir: true,
+                relaunch_flags: Default::default(),
                 background: true,
             })
         });
@@ -509,7 +517,7 @@ mod tests {
         assert_eq!(relaunch.program, launcher);
         assert!(take_relaunch(true).is_none());
         let (lifeline, _keep) = std::io::pipe().unwrap();
-        let command = relaunch_command(&relaunch, lifeline);
+        let command = relaunch.waiter(lifeline);
         let envs: Vec<(String, Option<String>)> = command
             .get_envs()
             .map(|(name, value)| {

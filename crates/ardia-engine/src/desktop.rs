@@ -36,6 +36,10 @@ use crate::engine_api::{
     ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface, resolve_wayland_shell,
 };
 
+#[cfg(windows)]
+use crate::windows as hidden_windows;
+#[cfg(not(windows))]
+mod hidden_windows;
 mod host_info;
 #[path = "desktop_ops.rs"]
 mod ops;
@@ -163,27 +167,6 @@ fn hidden_parent_of(answer: &Value) -> EngineResult<u64> {
         .ok_or_else(|| {
             EngineError::BadReply(format!("window.hidden answered no hidden parent: {answer}"))
         })
-}
-
-#[cfg(target_os = "windows")]
-use crate::windows::{
-    close_hidden_window_later as unmake_hidden_later, create_hidden_window as make_hidden,
-    destroy_hidden_window as unmake_hidden,
-};
-
-#[cfg(not(target_os = "windows"))]
-fn make_hidden(_frame: Rect) -> EngineResult<u64> {
-    Err(EngineError::Unsupported(NO_HIDDEN_WINDOWS))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn unmake_hidden(_window_handle: u64) -> EngineResult<()> {
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-fn unmake_hidden_later(_window_handle: u64) -> EngineResult<()> {
-    Ok(())
 }
 
 pub fn surface_status(status: i32) -> EngineResult<()> {
@@ -649,7 +632,7 @@ impl DesktopTransport for ApiTransport {
     fn create_hidden_window(&self, frame: Rect) -> EngineResult<u64> {
         self.usable()?;
         match self.backend {
-            EngineBackend::Windows => make_hidden(frame),
+            EngineBackend::Windows => hidden_windows::create_hidden_window(frame),
             EngineBackend::Linux => self.make_hidden_parent(),
             _ => Err(EngineError::Unsupported(NO_HIDDEN_WINDOWS)),
         }
@@ -657,7 +640,7 @@ impl DesktopTransport for ApiTransport {
 
     fn destroy_hidden_window(&self, window_handle: u64) -> EngineResult<()> {
         match self.backend {
-            EngineBackend::Windows => unmake_hidden(window_handle),
+            EngineBackend::Windows => hidden_windows::destroy_hidden_window(window_handle),
             EngineBackend::Linux => self.release_hidden_parent(window_handle),
             _ => Ok(()),
         }
@@ -665,7 +648,7 @@ impl DesktopTransport for ApiTransport {
 
     fn close_hidden_window_later(&self, window_handle: u64) -> EngineResult<()> {
         match self.backend {
-            EngineBackend::Windows => unmake_hidden_later(window_handle),
+            EngineBackend::Windows => hidden_windows::close_hidden_window_later(window_handle),
             _ => Ok(()),
         }
     }
@@ -1233,6 +1216,10 @@ impl DesktopShared {
                 };
                 event.insert("window".into(), json!(window.get()));
                 named_window = Some(window);
+            } else if event.get("event").and_then(Value::as_str) == Some("devToolsChanged")
+                && let Some(window) = named_tab.and_then(|tab| tab.window)
+            {
+                event.insert("window".into(), json!(window.get()));
             }
             let mut named_profile = None;
             if let Some(profile) = event.remove("profile") {
@@ -2507,11 +2494,12 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
     fn open_extension_view(
         &self,
         window: EngineWindowId,
+        source: EngineTabId,
         url: &str,
         profile: EngineProfileId,
         kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>> {
-        self.open_extension_view_op(window, url, profile, kind)
+        self.open_extension_view_op(window, source, url, profile, kind)
     }
 
     fn restore_tab(
@@ -4747,6 +4735,7 @@ mod tests {
         assert_eq!(
             events.drain(),
             [EngineEvent::OpenUrls {
+                activation: Default::default(),
                 urls: vec![
                     "https://ardia.dev/".to_owned(),
                     "file:///C:/Users/a/page.html".to_owned()
@@ -4770,6 +4759,7 @@ mod tests {
                     urls: Vec::new()
                 },
                 EngineEvent::OpenUrls {
+                    activation: Default::default(),
                     urls: vec!["https://ardia.dev/".to_owned()],
                     sender: None,
                 },
@@ -4813,6 +4803,7 @@ mod tests {
                     urls: vec!["https://a.test/".to_owned(), "https://b.test/".to_owned()]
                 },
                 EngineEvent::OpenUrls {
+                    activation: Default::default(),
                     urls: vec!["https://c.test/".to_owned()],
                     sender: None,
                 },

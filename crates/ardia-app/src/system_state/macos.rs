@@ -8,7 +8,23 @@ use super::{MemoryPressure, SystemState};
 
 pub(super) const CAN_FORCE_LOW_POWER: bool = true;
 
-pub fn trim_process_memory() {}
+unsafe extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+}
+
+pub fn trim_process_memory(engine_trimmed: bool) {
+    if engine_trimmed {
+        return;
+    }
+    let carried = crate::counted::carried();
+    let _ = std::thread::Builder::new()
+        .name("ardia-memory-trim".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let released = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+            log::debug!("the malloc zones returned {released} bytes to the system");
+        });
+}
 
 pub fn read() -> SystemState {
     let (on_battery, battery_level) = battery();
@@ -292,4 +308,16 @@ pub(super) fn start_notifications() -> bool {
     std::mem::forget(observer);
     std::mem::forget(low_power_block);
     true
+}
+
+#[cfg(test)]
+#[test]
+fn this_mac_reports_its_memory() {
+    let state = read();
+    assert!(state.physical_memory > 1 << 30);
+    assert!(
+        state
+            .battery_level
+            .is_none_or(|level| (0.0..=1.5).contains(&level))
+    );
 }

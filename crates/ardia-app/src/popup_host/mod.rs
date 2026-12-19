@@ -12,12 +12,9 @@ use futures::channel::mpsc::UnboundedReceiver;
 
 use crate::AppCoordinator;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "windows")]
-mod windows;
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod platform;
 
 #[cfg(test)]
 mod conformance;
@@ -32,6 +29,10 @@ pub trait PopupHostBridge: PopupPolicy {
 
     fn popup_menu(&self, _items: &[NativeMenuItem], _bounds: MenuBounds, answer: MenuAnswer) {
         answer(None);
+    }
+
+    fn prepare_popovers(&self) -> bool {
+        self.native_popovers()
     }
 
     fn show_popover(&self, _json: &str) -> Option<UnboundedReceiver<PopoverEvent>> {

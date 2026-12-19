@@ -748,6 +748,10 @@ pub enum MenuSleepConsent {
 }
 
 impl LifecycleBook {
+    pub(crate) fn profile_visited_since_wake(&self, folder: &str) -> bool {
+        self.wake_signal.seen.lock().profiles.contains(folder)
+    }
+
     pub fn boot(&mut self, now: Instant) {
         self.booted_at.get_or_insert(now);
     }
@@ -1053,17 +1057,25 @@ impl LifecycleTicker {
         let state = coordinator.store().snapshot();
         coordinator.note_seen_since_wake(wake, &state, now);
         let mut ran_busy = false;
+        let mut shared_footprint = None;
         let busy = coordinator
             .begin_busy_tick(&state, now)
             .and_then(|generation| {
                 ran_busy = true;
-                let readings = crate::child_cpu::sample();
+                let readings = if coordinator.footprint_sample_due(&state, Instant::now()) {
+                    let (readings, shared) = crate::child_cpu::sample_and_share_footprint();
+                    shared_footprint = Some(shared);
+                    readings
+                } else {
+                    crate::child_cpu::sample()
+                };
                 coordinator
                     .settle_busy_tick(readings, now, generation)
                     .map(|pids| (pids, now, generation))
             });
         let (effective_system, ran_footprint) =
             coordinator.sample_footprint_if_due(&state, system, Instant::now());
+        drop(shared_footprint);
         let queued = coordinator.queue_lifecycle_tick(&state, effective_system, busy, now);
         if queued {
             self.last_queued = Some(Instant::now());
@@ -1104,6 +1116,14 @@ impl LifecycleTicker {
 }
 
 impl AppCoordinator {
+    fn footprint_sample_due(&self, state: &BrowserState, instant_now: Instant) -> bool {
+        let bridge = self.bridge.lock();
+        Self::footprint_watch_active(&bridge, state)
+            && bridge.lifecycle.footprint.last_sample_at.is_none_or(|at| {
+                instant_now.saturating_duration_since(at) >= FOOTPRINT_SAMPLE_EVERY
+            })
+    }
+
     pub(crate) fn wake_lifecycle(&self) {
         let wake = Arc::clone(&self.bridge.lock().lifecycle.wake_signal);
         wake.notify();
@@ -4150,6 +4170,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_over_budget_sweep_skips_the_task_manager_until_a_tab_can_sleep() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = World::new(7);
+        let now = ardia_state::store::now_ms() + 60 * MINUTE_MS;
+        for tab in &world.hidden {
+            world.seen(tab, now);
+        }
+        let victim = &world.hidden[0];
+        let session = world
+            .engine
+            .tab_info(world.engine_tab(victim))
+            .unwrap()
+            .tab_id;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        world
+            .engine
+            .set_service_handler("ac_tasks_list", move |_, _| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"tasks": [{"pid": 32, "memory": 1_u64 << 30, "tabIds": [session]}]}))
+            });
+        world.app.bridge.lock().lifecycle.footprint.bytes = Some(4 << 30);
+        let sweep = |at| {
+            world
+                .app
+                .sweep_if_due(&world.app.store().snapshot(), at, false);
+            world.pump();
+        };
+        sweep(now);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert_eq!(world.app.bridge.lock().lifecycle.last_sweep_at, Some(now));
+        world.seen(victim, now - 40 * MINUTE_MS);
+        sweep(now + SWEEP_EVERY_MS - 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        sweep(now + SWEEP_EVERY_MS);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert!(world.asleep(victim));
+        assert!(!world.asleep(&world.front));
+    }
+
+    #[test]
     fn the_memory_budget_counts_the_whole_footprint_and_rechecks_it_before_sleeping_the_heavy_tab()
     {
         let world = World::new(7);
@@ -4657,6 +4720,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_profile_shown_and_hidden_before_the_worker_wakes_still_resets_its_idle_timer() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(0);
         let work = world
             .app
@@ -4671,20 +4735,19 @@ pub(crate) mod tests {
             .expect("profile id");
         let work_folder =
             crate::reconcile::canonical_profile_folder(&world.app.store().snapshot(), &work);
-        let delay = Some(15 * MINUTE_MS);
-        let now = ardia_state::store::now_ms();
+        let delay =
+            crate::idle_profiles::profile_unload_delay(&world.app.store().snapshot().settings);
+        let now = 30 * MINUTE_MS;
         {
             let mut bridge = world.app.bridge.lock();
-            let mut loaded = HashSet::new();
-            loaded.insert(work_folder.clone());
             bridge.lifecycle.profiles.idle.ready(
-                &loaded,
+                &HashSet::from([work_folder.clone()]),
                 &HashSet::new(),
-                now - 30 * MINUTE_MS,
+                0,
                 delay,
             );
         }
-        let wake = std::sync::Arc::new(LifecycleWake::default());
+        let wake = private_wake(&world);
         let _store_watch = world
             .app
             .subscribe_lifecycle_store(std::sync::Arc::clone(&wake));
@@ -4710,17 +4773,26 @@ pub(crate) mod tests {
             !crate::idle_profiles::shown_engine_profiles(&state).contains(&work_folder),
             "the visit is over before the worker reads state"
         );
-        world.app.note_seen_since_wake(&wake, &state, now);
-        world.app.note_profiles_in_use(&state, now);
-        assert!(
-            !world
+        let due = || {
+            world
                 .app
                 .bridge
                 .lock()
                 .lifecycle
                 .profiles
                 .idle
-                .due(&work_folder, now, delay),
+                .due(&work_folder, now, delay)
+        };
+        assert!(due());
+        assert_eq!(
+            world.app.unload_idle_profile(&work_folder, now, true),
+            crate::idle_profiles::UnloadOutcome::Busy("notDue".into()),
+            "the settle retry can run before the worker consumes the visit"
+        );
+        world.app.note_seen_since_wake(&wake, &state, now);
+        world.app.note_profiles_in_use(&state, now);
+        assert!(
+            !due(),
             "a profile shown and hidden between worker wakes must count as recently used"
         );
     }
@@ -5070,9 +5142,21 @@ pub(crate) mod tests {
     #[test]
     fn idle_busy_tab_ticks_settle_in_background_without_queuing_main_thread_work() {
         let world = World::new(1);
+        let tick = crate::busy_tabs::BUSY_TICK_MS;
+        let t0 = ardia_state::store::now_ms();
+        let hidden_at = t0 - tick;
+        {
+            let store = world.app.store();
+            let mut aged = (*store.snapshot()).clone();
+            for id in &world.hidden {
+                if let Some(listed) = Arc::make_mut(&mut aged.tabs).get_mut(id) {
+                    Arc::make_mut(listed).last_active_at = hidden_at - 1;
+                }
+            }
+            store.replace(aged);
+        }
         let state = world.app.store().snapshot();
         let system = crate::system_state::current_for(world.app.config.force_low_power);
-        let t0 = ardia_state::store::now_ms();
         {
             let mut bridge = world.app.bridge.lock();
             bridge.lifecycle.system = Some(system);
@@ -5080,6 +5164,10 @@ pub(crate) mod tests {
             bridge.lifecycle.unused_slot = Some(t0.div_euclid(UNUSED_SWEEP_MS));
             bridge.lifecycle.busy.last_tick_at = None;
         }
+        assert!(
+            world.app.begin_busy_tick(&state, hidden_at).is_none(),
+            "a freshly hidden cool tab waits a tick before its first sample"
+        );
         let generation = world
             .app
             .begin_busy_tick(&state, t0)
@@ -5097,21 +5185,30 @@ pub(crate) mod tests {
             "cool busy tick must not wake the main thread"
         );
 
-        let mut cpu = 0.0;
+        let mut cpu = 10.0;
+        let mut last = t0;
         let mut warning = None;
-        for step in 0..=12 {
-            let at = t0 + (step + 1) * crate::busy_tabs::BUSY_TICK_MS;
+        let steps = crate::busy_tabs::SUSTAINED_MS / tick;
+        for _ in 0..=steps * 2 {
+            let at = match world.app.bridge.lock().lifecycle.busy.next_tick_at() {
+                crate::busy_tabs::NextTick::At(at) => at,
+                other => panic!("a scheduled tick, not {other:?}"),
+            };
+            cpu += 0.8 * (at - last) as f64;
+            last = at;
             let tick_gen = world.app.begin_busy_tick(&state, at).expect("due tick");
             let hot = vec![crate::busy_tabs::CpuReading {
                 pid: 5150,
                 started: 3.0,
                 cpu_ms: cpu,
             }];
-            cpu += 0.8 * crate::busy_tabs::BUSY_TICK_MS as f64;
             warning = world
                 .app
                 .settle_busy_tick(Some(hot), at, tick_gen)
                 .map(|pids| (pids, at, tick_gen));
+            if warning.is_some() {
+                break;
+            }
         }
         let (pids, at, tick_gen) = warning.expect("sustained busy process produces warning");
         assert_eq!(pids, vec![5150]);
@@ -5120,7 +5217,7 @@ pub(crate) mod tests {
             &state,
             system,
             Some((pids, at, tick_gen)),
-            t0 + 13 * crate::busy_tabs::BUSY_TICK_MS,
+            at + tick,
         ));
         world.app.drain_lifecycle_tick();
         assert!(!world.app.bridge.lock().lifecycle.busy.ticking);

@@ -231,12 +231,15 @@ pub fn overlay_fill(kind: OverlayKind, include_pages: bool, picture_fresh: bool)
     }
 }
 
-#[cfg(target_os = "macos")]
-pub use mac::{can_record, close_player, open_player, start};
-
-#[cfg(not(target_os = "macos"))]
-pub fn can_record() -> bool {
-    false
+cfg_select! {
+    target_os = "macos" => {
+        pub use mac::{can_record, close_player, open_player, start};
+    }
+    _ => {
+        pub fn can_record() -> bool {
+            false
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -464,7 +467,7 @@ mod mac {
         }
     }
 
-    use crate::mouse_shortcuts::ns_window_of;
+    use crate::host_window::backend::ns_window_of;
 
     fn content_view(window: &AnyObject) -> Option<Retained<AnyObject>> {
         unsafe {

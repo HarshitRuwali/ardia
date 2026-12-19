@@ -12,6 +12,9 @@ use crate::coordinator::AppCoordinator;
 
 mod actions;
 mod changes;
+mod icons;
+
+pub(crate) use icons::TabActions;
 mod staging;
 
 pub(crate) use actions::PendingExtension;
@@ -218,20 +221,24 @@ fn image_of(url: &str) -> Option<Arc<gpui::Image>> {
 }
 
 pub fn parse_list(reply: &Value, private: bool) -> Vec<ExtensionItem> {
-    let rows = reply
-        .get("extensions")
-        .or(Some(reply))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    rows.iter()
+    parse_rows(reply, private, |row| {
+        image_of(&text(row, "actionIcon")).or_else(|| image_of(&text(row, "icon")))
+    })
+}
+
+fn parse_rows(
+    reply: &Value,
+    private: bool,
+    icon: impl Fn(&Value) -> Option<Arc<gpui::Image>>,
+) -> Vec<ExtensionItem> {
+    icons::rows(reply)
+        .iter()
         .filter_map(|row| {
             let id = text(row, "id");
             if id.is_empty() || (private && !flag(row, "incognito")) {
                 return None;
             }
-            let action_icon = text(row, "actionIcon");
-            let icon = image_of(&action_icon).or_else(|| image_of(&text(row, "icon")));
+            let icon = icon(row);
             Some(ExtensionItem {
                 name: Some(text(row, "name"))
                     .filter(|name| !name.is_empty())
@@ -267,6 +274,14 @@ pub fn with_action_states(
     items: &[ExtensionItem],
     states: &ExtensionActionStates,
 ) -> Vec<ExtensionItem> {
+    merge_actions(items, states, |_, uri| image_of(uri))
+}
+
+fn merge_actions(
+    items: &[ExtensionItem],
+    states: &ExtensionActionStates,
+    icon: impl Fn(&str, &str) -> Option<Arc<gpui::Image>>,
+) -> Vec<ExtensionItem> {
     items
         .iter()
         .map(|item| {
@@ -279,7 +294,7 @@ pub fn with_action_states(
                 item.badge_color = state.badge_color.clone();
                 item.badge_text_color = state.badge_text_color.clone();
                 item.action_enabled = state.enabled;
-                if let Some(icon) = state.icon.as_deref().and_then(image_of) {
+                if let Some(icon) = state.icon.as_deref().and_then(|uri| icon(&item.id, uri)) {
                     item.icon = Some(icon);
                 }
             }
@@ -410,7 +425,7 @@ impl crate::coordinator::Bridge {
 }
 
 impl AppCoordinator {
-    fn extension_profile(&self, window: &WindowId) -> Option<(ProfileId, bool)> {
+    pub(crate) fn extension_profile(&self, window: &WindowId) -> Option<(ProfileId, bool)> {
         let state = self.store.snapshot();
         let profile = state.window(window.as_str())?.profile_id.clone();
         if profile.is_incognito() {
@@ -446,32 +461,6 @@ impl AppCoordinator {
                 }
             }
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn menu_extensions(
-        &self,
-        state: &ardia_state::BrowserState,
-    ) -> Vec<ardia_engine::macos::menu::MenuEntry> {
-        let Some(window) = crate::menu_bridge::focused_window(state) else {
-            return Vec::new();
-        };
-        let Some((profile, private)) = self.extension_profile(&window) else {
-            return Vec::new();
-        };
-        let bridge = self.bridge.lock();
-        bridge
-            .extension_lists
-            .get(&profile)
-            .into_iter()
-            .flat_map(|items| items.iter())
-            .filter(|(item, incognito)| item.enabled && item.has_action && (!private || *incognito))
-            .map(|(item, _)| ardia_engine::macos::menu::MenuEntry {
-                id: item.id.clone(),
-                title: item.name.clone(),
-                current: false,
-            })
-            .collect()
     }
 
     fn schedule_snapshot(&self, window: &WindowId) {
@@ -545,35 +534,8 @@ impl AppCoordinator {
         ExtensionList {
             profile: Some(profile),
             loaded: true,
-            items: Arc::new(with_action_states(&visible, &states)),
+            items: Arc::new(states.merge(&visible)),
         }
-    }
-
-    fn tab_action_states(&self, tab: &TabId, items: &[ExtensionItem]) -> ExtensionActionStates {
-        if let Some(known) = self.bridge.lock().runtime(tab).action_states.as_ref() {
-            return known.clone();
-        }
-        let ids: Vec<String> = items
-            .iter()
-            .filter(|item| item.enabled && item.has_action)
-            .map(|item| item.id.clone())
-            .collect();
-        let (Some(engine_tab), Some(engine)) = (self.engine_tab(tab), self.engine()) else {
-            return ExtensionActionStates::new();
-        };
-        if ids.is_empty() {
-            return ExtensionActionStates::new();
-        }
-        ardia_telemetry::counts::count("extension_action_state_requests");
-        let states = engine
-            .extension_action_states(engine_tab, &ids)
-            .unwrap_or_else(|problem| {
-                ardia_telemetry::counts::count("extension_action_state_failures");
-                log::debug!("{tab} has no extension action states: {problem}");
-                ExtensionActionStates::new()
-            });
-        self.bridge.lock().runtime_mut(tab).action_states = Some(states.clone());
-        states
     }
 
     pub(crate) fn fetch_extensions(&self, profile: &ProfileId) {
@@ -604,29 +566,24 @@ impl AppCoordinator {
                 }
             });
         }
-        let first_load = !profile.is_incognito()
-            && EXTENSIONS_LOAD_REPORTED
-                .lock()
-                .insert(profile.as_str().to_owned());
-        let health = first_load.then(|| services.extensions().load_health());
-        let default_profile =
-            self.store().snapshot().settings.default_profile_id == profile.as_str();
-        let consent = crate::counted::token();
         let expected_folder =
             crate::reconcile::canonical_profile_folder(&self.store().snapshot(), profile);
         let expected_gen = self.bridge.lock().profile_generation(profile);
         let reply = services.extensions().list_summary();
-        let me = self.weak();
-        let profile = profile.clone();
-        let data_dir = self.config.data_dir.clone();
-        let profile_dir = dir.clone();
-        self.spawn(async move {
-            if let Some(health) = health
-                && let Ok(health) = health.await
-            {
-                let valid = ardia_telemetry::consent::still_valid(consent.as_ref());
+        if !profile.is_incognito()
+            && EXTENSIONS_LOAD_REPORTED
+                .lock()
+                .insert(profile.as_str().to_owned())
+        {
+            let default_profile =
+                self.store().snapshot().settings.default_profile_id == profile.as_str();
+            let data_dir = self.config.data_dir.clone();
+            let profile = profile.clone();
+            self.report_in_background(services.extensions().load_health(), move |health| {
+                let consent = crate::counted::token();
                 let change = data_dir.as_deref().map(|dir| {
                     with_load_health(dir, |book| {
+                        let valid = ardia_telemetry::consent::still_valid(consent.as_ref());
                         book.exchange(profile.as_str(), &health, consent.as_ref(), valid)
                     })
                 });
@@ -636,8 +593,18 @@ impl AppCoordinator {
                     change.unwrap_or_default(),
                     consent.as_ref(),
                 );
-            }
+            });
+        }
+        let me = self.weak();
+        let profile = profile.clone();
+        let profile_dir = dir;
+        let executor = self.background_executor.get().cloned();
+        self.spawn(async move {
             let listed = reply.await;
+            let parsed = match &listed {
+                Ok(value) => icons::parse(executor.as_ref(), value).await,
+                Err(_) => Vec::new(),
+            };
             let Some(me) = me.upgrade() else {
                 return;
             };
@@ -655,13 +622,10 @@ impl AppCoordinator {
             }
             let items = match &listed {
                 Ok(value) => {
-                    let all = parse_list(value, false);
-                    note_extensions_installed(&profile, &all);
-                    let private: Vec<String> = parse_list(value, true)
+                    note_extensions_installed(&profile, &parsed);
+                    let private = icons::ids_with_flag(value, "incognito");
+                    parsed
                         .into_iter()
-                        .map(|item| item.id)
-                        .collect();
-                    all.into_iter()
                         .map(|item| {
                             let incognito = private.contains(&item.id);
                             (item, incognito)
@@ -690,8 +654,9 @@ impl AppCoordinator {
             me.read_new_tab_list(&profile, listed.ok(), profile_dir, request);
             me.password_app_lists_changed();
             me.refresh_snapshots();
-            #[cfg(target_os = "macos")]
-            me.wake();
+            if Self::PRELOAD_MENU_EXTENSIONS {
+                me.wake();
+            }
         });
     }
 
@@ -828,11 +793,7 @@ impl AppCoordinator {
                     return;
                 };
                 if let Ok(value) = result {
-                    let enabled = parse_list(&value, false)
-                        .into_iter()
-                        .filter(|item| item.enabled)
-                        .map(|item| item.id)
-                        .collect();
+                    let enabled = icons::ids_with_flag(&value, "enabled");
                     me.post(move |me| {
                         me.finish_extension_install_notices(&folder, &lookup, Some(enabled));
                     });
@@ -1045,8 +1006,12 @@ impl AppCoordinator {
             log::debug!("{extension_id} has no popup on {tab}");
             return;
         };
+        if self.shown_tab(window).as_ref() != Some(tab) {
+            return;
+        }
         let opened = match engine.open_extension_view(
             engine_window,
+            engine_tab,
             &url,
             profile,
             ExtensionViewKind::Popup,
@@ -1069,6 +1034,25 @@ impl AppCoordinator {
                     .map(|(item, _)| item.name.clone())
             })
             .unwrap_or_else(|| extension_id.to_owned());
+        if let Some(chrome) = self
+            .store
+            .snapshot()
+            .window(window.as_str())
+            .map(|w| w.chrome.clone())
+        {
+            if chrome.command_bar.open {
+                self.dispatch_quietly(ardia_state::Action::SetCommandBar {
+                    window: window.clone(),
+                    state: ardia_state::windows::CommandBarState::default(),
+                });
+            }
+            if chrome.popover.is_some() {
+                self.dispatch_quietly(ardia_state::Action::SetPopover {
+                    window: window.clone(),
+                    popover: None,
+                });
+            }
+        }
         {
             let mut bridge = self.bridge.lock();
             bridge.popup_tabs.insert(opened, window.clone());
@@ -1457,6 +1441,7 @@ impl AppCoordinator {
             Some(opened) => opened,
             None => match engine.open_extension_view(
                 engine_window,
+                engine_tab,
                 &url,
                 profile,
                 ExtensionViewKind::SidePanel,
@@ -1630,27 +1615,32 @@ impl AppCoordinator {
         &self,
         window: &WindowId,
     ) -> Option<ardia_ui::host_data::ExtensionInstallView> {
-        let focused = self.store.snapshot().focus_order.first().cloned();
-        self.held_prompts()
-            .into_iter()
-            .find_map(|event| match event {
-                ardia_engine::EngineEvent::ExtensionInstallPrompt { tab, prompt, .. } => {
-                    let owner = match tab {
-                        Some(tab) => self.state_tab(tab).and_then(|tab| self.window_of(&tab)),
-                        None => focused.clone(),
-                    };
-                    (owner.as_ref() == Some(window)).then(|| {
-                        ardia_ui::host_data::ExtensionInstallView {
-                            request_id: prompt.request_id.clone(),
-                            name: prompt.name.clone(),
-                            kind: prompt.kind.clone(),
-                            icon: image_of(&prompt.icon),
-                            permissions: prompt.permissions.clone(),
-                        }
-                    })
-                }
-                _ => None,
-            })
+        let state = self.store.snapshot();
+        let prompt = {
+            let bridge = self.bridge.lock();
+            bridge.prompts.held().find_map(|event| {
+                let ardia_engine::EngineEvent::ExtensionInstallPrompt { tab, prompt, .. } = event
+                else {
+                    return None;
+                };
+                let owner = match tab {
+                    Some(tab) => bridge
+                        .tabs
+                        .by_right(tab)
+                        .and_then(|id| state.tab(id.as_str()))
+                        .map(|tab| &tab.window_id),
+                    None => state.focus_order.first(),
+                };
+                (owner == Some(window)).then(|| prompt.clone())
+            })?
+        };
+        Some(ardia_ui::host_data::ExtensionInstallView {
+            request_id: prompt.request_id,
+            name: prompt.name,
+            kind: prompt.kind,
+            icon: image_of(&prompt.icon),
+            permissions: prompt.permissions,
+        })
     }
 
     pub(crate) fn drop_tab_held_prompts(&self, tab: EngineTabId) {
@@ -2069,7 +2059,6 @@ impl LoadHealthBook {
         let Some(consent) = consent.filter(|_| valid) else {
             return;
         };
-        let path = self.path.clone();
         let saved = self.saved();
         if saved.consent.as_deref() != Some(consent.epoch()) {
             saved.consent = Some(consent.epoch().to_owned());
@@ -2087,9 +2076,35 @@ impl LoadHealthBook {
             })
             .collect();
         let doc = json!({"consent": consent.epoch(), "profiles": profiles, "version": LOAD_HEALTH_VERSION});
-        if let Err(problem) = std::fs::write(&path, doc.to_string()) {
+        let result = self.save(&doc, consent);
+        if !matches!(result, Ok(true)) {
+            self.saved = None;
+        }
+        if let Err(problem) = result {
             log::debug!("the extensions load health baseline wasn't saved: {problem}");
         }
+    }
+
+    fn save(&self, doc: &Value, consent: &ardia_telemetry::Consent) -> std::io::Result<bool> {
+        use std::io::Write as _;
+
+        let staged = self
+            .path
+            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = std::fs::File::create_new(&staged)?;
+        let written = file.write_all(doc.to_string().as_bytes());
+        drop(file);
+        let result = written.and_then(|()| {
+            let mut committed = Ok(false);
+            ardia_telemetry::consent::counted(Some(consent), || {
+                committed = std::fs::rename(&staged, &self.path).map(|()| true);
+            });
+            committed
+        });
+        if !matches!(result, Ok(true)) {
+            let _ = std::fs::remove_file(staged);
+        }
+        result
     }
 
     pub fn exchange(
@@ -2171,6 +2186,45 @@ fn note_extensions_installed(profile: &ProfileId, listed: &[ExtensionItem]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_listing_finishes_while_profile_health_is_pending() {
+        let _scope = ardia_telemetry::scope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let profile = ProfileId::new("held-extension-health");
+        world
+            .app
+            .store()
+            .dispatch(ardia_state::Action::CreateProfileAs {
+                id: profile.clone(),
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap();
+        world
+            .engine
+            .set_service_handler("ac_extensions_load_health", |_, _| {
+                Ok(json!({"enabled": 1, "dropped": 0}))
+            });
+        world
+            .engine
+            .set_service_handler("ac_extensions_list", |_, _| {
+                Ok(json!({"extensions": [{"id": "a".repeat(32), "name": "Sample"}]}))
+            });
+        let gate = world.engine.gate();
+        gate.hold_services(&["ac_extensions_load_health"]);
+        assert!(world.app.resolve_profile(&profile).is_some());
+        world.app.fetch_extensions(&profile);
+        world.app.poll_parked();
+        assert_eq!(gate.held().len(), 1);
+        assert_eq!(
+            world.app.bridge.lock().extension_lists[&profile][0].0.name,
+            "Sample"
+        );
+        assert_eq!(gate.release_all(), 1);
+        world.app.poll_parked();
+    }
 
     fn queued_extension_confirmation(enabled: Option<bool>, retry_succeeds: Option<bool>) {
         use ardia_state::actions::Action;
@@ -2535,38 +2589,6 @@ mod tests {
         assert!(toast.expires_at.is_some());
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_menu_does_not_queue_work_for_an_unloaded_extension_list() {
-        use ardia_state::ids::IdGen;
-        use ardia_state::persistence::session::{LoadOptions, SessionData};
-
-        let state = ardia_state::BrowserState::from_session(
-            SessionData::fresh(LoadOptions::default()),
-            1_795_000_000_000,
-        );
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            state,
-            IdGen::with_launch("menu-extension-list"),
-        ));
-        let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let coordinator = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        coordinator.set_waker(|| {});
-        coordinator.start();
-        for _ in 0..12 {
-            coordinator.poll_parked();
-            if coordinator.pump().rounds == 0 && coordinator.poll_parked() == 0 {
-                break;
-            }
-        }
-        let state = coordinator.store.snapshot();
-        assert!(crate::menu_bridge::focused_window(&state).is_some());
-        coordinator.bridge.lock().extension_lists.clear();
-
-        assert!(coordinator.menu_extensions(&state).is_empty());
-        assert!(coordinator.bridge.lock().snapshots_pending.is_empty());
-    }
-
     #[test]
     fn a_late_extension_reply_leaves_the_reopened_profiles_request_pending() {
         let mut bridge = crate::coordinator::Bridge::default();
@@ -2620,7 +2642,8 @@ mod tests {
     #[test]
     fn a_launch_reports_drops_since_the_last_one_in_its_consent_period_and_what_was_on_then() {
         let dir = tempfile::tempdir().expect("dir");
-        let period = ardia_telemetry::Consent::from_epoch("load-health-a");
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let period = ardia_telemetry::consent_now();
         let first = json!({"dropped": 3, "enabled": 0});
         let mut book = LoadHealthBook::at(dir.path());
         assert_eq!(
@@ -2670,20 +2693,39 @@ mod tests {
         )
         .expect("json");
         assert_eq!(saved["version"], 2);
-        assert_eq!(saved["consent"], "load-health-a");
+        assert_eq!(saved["consent"], period.as_ref().unwrap().epoch());
         assert_eq!(saved["profiles"][""], json!({"dropped": 7, "enabled": 0}));
     }
 
     #[test]
     fn the_baseline_never_crosses_a_consent_period() {
         let dir = tempfile::tempdir().expect("dir");
-        let shared = ardia_telemetry::Consent::from_epoch("load-health-b");
-        let later = ardia_telemetry::Consent::from_epoch("load-health-c");
-        LoadHealthBook::at(dir.path()).exchange(
+        let started = crate::telemetry::test_client::start_isolated(true);
+        let shared = ardia_telemetry::consent_now();
+        let mut book = LoadHealthBook::at(dir.path());
+        book.exchange(
             "",
             &json!({"dropped": 2, "enabled": 5}),
             shared.as_ref(),
             true,
+        );
+        let saved = std::fs::read(&book.path).unwrap();
+        let valid = ardia_telemetry::consent::still_valid(shared.as_ref());
+        assert!(valid);
+        started
+            .client
+            .set_sharing(false, ardia_telemetry::SharingSource::Settings, None);
+        book.exchange(
+            "",
+            &json!({"dropped": 9, "enabled": 0}),
+            shared.as_ref(),
+            valid,
+        );
+        assert_eq!(std::fs::read(&book.path).unwrap(), saved);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(
+            book.last_load("", shared.as_ref(), true).unwrap().enabled,
+            5
         );
         assert_eq!(
             LoadHealthBook::at(dir.path()).exchange(
@@ -2707,6 +2749,11 @@ mod tests {
             None,
             "a load whose period ended before it answered reads no baseline"
         );
+        started
+            .client
+            .set_sharing(true, ardia_telemetry::SharingSource::Settings, None);
+        let later = ardia_telemetry::consent_now();
+        assert_ne!(later, shared);
         assert_eq!(
             LoadHealthBook::at(dir.path()).exchange(
                 "",

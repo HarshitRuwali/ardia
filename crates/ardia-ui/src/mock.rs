@@ -130,6 +130,7 @@ pub enum HostCall {
         window: WindowId,
         command: String,
     },
+    EnterPip(TabId),
     Pip(TabId),
     Cast(TabId),
     Share(TabId),
@@ -291,6 +292,7 @@ pub enum HostCall {
         tab: TabId,
         id: String,
     },
+    TakeKeyboardFromPage(gpui::WindowId),
     FocusPage {
         tab: TabId,
     },
@@ -340,6 +342,7 @@ struct Recorded {
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
     mounted_viewports: HashMap<WindowId, Vec<TabId>>,
     page_presses: std::collections::HashSet<WindowId>,
+    swipe_lists: Vec<(WindowId, crate::window::swipe_overlay::SwipeList)>,
     agent_tabs: std::collections::HashSet<TabId>,
     inert_pages: std::collections::HashSet<WindowId>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
@@ -509,16 +512,6 @@ impl MockUiHost {
         self.recorded.lock().page_slots.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn measured_page_holes(&self) -> Vec<ardia_engine::PageHole> {
-        self.recorded
-            .lock()
-            .page_holes
-            .iter()
-            .map(|(_, hole)| *hole)
-            .collect()
-    }
-
     pub fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
         self.recorded
             .lock()
@@ -527,17 +520,6 @@ impl MockUiHost {
             .filter(|(cut, _)| cut == tab)
             .map(|(_, hole)| *hole)
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn page_is_inert(&self, window: &WindowId) -> bool {
-        self.recorded.lock().inert_pages.contains(window)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn press_page(&self, window: &WindowId) {
-        self.recorded.lock().page_presses.insert(window.clone());
-        self.signal.emit(HostTopics::PAGE_PRESSED);
     }
 
     pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
@@ -781,13 +763,11 @@ impl MockUiHost {
     }
 
     pub fn set_media_pip_open(&self, tab: &TabId, open: bool) {
-        let mut recorded = self.recorded.lock();
         if open {
-            recorded.media_pips.insert(tab.clone());
+            self.recorded.lock().media_pips.insert(tab.clone());
         } else {
-            recorded.media_pips.remove(tab);
+            self.recorded.lock().media_pips.remove(tab);
         }
-        drop(recorded);
         self.signal.emit(crate::host_data::HostTopics::PAGE);
     }
 
@@ -985,11 +965,6 @@ impl MockUiHost {
             Some(latency) => recorded.resize_acks.insert(tab, latency),
             None => recorded.resize_acks.remove(&tab),
         };
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_devtools_sizes(&self) -> Vec<[f32; 2]> {
-        std::mem::take(&mut self.recorded.lock().devtools_sizes)
     }
 
     pub fn set_devtools_layout(&self, tab: TabId, layout: Option<ardia_engine::DevToolsLayout>) {
@@ -1695,6 +1670,10 @@ impl UiHost for MockUiHost {
         &self.store
     }
 
+    fn media_pip_tabs(&self) -> crate::host::PipTabs {
+        self.recorded.lock().media_pips.iter().cloned().collect()
+    }
+
     fn media_pip_open(&self, tab_id: &TabId) -> bool {
         self.recorded.lock().media_pips.contains(tab_id)
     }
@@ -1910,9 +1889,8 @@ impl UiHost for MockUiHost {
             HostCommand::ShowDevToolsPanel(tab, panel) => {
                 self.record(HostCall::DevToolsPanel(tab, panel))
             }
-            HostCommand::EnterPip(tab) | HostCommand::ToggleMediaPip(tab) => {
-                self.record(HostCall::Pip(tab))
-            }
+            HostCommand::EnterPip(tab) => self.record(HostCall::EnterPip(tab)),
+            HostCommand::ToggleMediaPip(tab) => self.record(HostCall::Pip(tab)),
             HostCommand::Media(tab, action) => {
                 self.media
                     .lock()
@@ -2042,6 +2020,13 @@ impl UiHost for MockUiHost {
         self.recorded.lock().page_presses.remove(window)
     }
 
+    fn note_swipe_list(&self, window: &WindowId, list: crate::window::swipe_overlay::SwipeList) {
+        self.recorded
+            .lock()
+            .swipe_lists
+            .push((window.clone(), list));
+    }
+
     fn take_pages_to_refocus(&self, window_id: &WindowId) -> Vec<TabId> {
         let mut recorded = self.recorded.lock();
         let (taken, kept) = std::mem::take(&mut recorded.pages_to_refocus)
@@ -2079,6 +2064,10 @@ impl UiHost for MockUiHost {
         #[cfg(test)]
         self.recorded.lock().devtools_sizes.push(_size);
         self.recorded.lock().devtools_layouts.get(&tab_id).copied()
+    }
+
+    fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
+        self.record(HostCall::TakeKeyboardFromPage(window.window_id()));
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
@@ -2931,6 +2920,42 @@ impl UiHost for MockUiHost {
         _placement: Option<ardia_telemetry::AskPlacement>,
     ) {
         self.record(HostCall::Sharing(on));
+    }
+}
+
+#[cfg(test)]
+mod test_hooks {
+    use super::*;
+    use crate::window::swipe_overlay::SwipeList;
+
+    impl MockUiHost {
+        pub(crate) fn measured_page_holes(&self) -> Vec<ardia_engine::PageHole> {
+            self.recorded
+                .lock()
+                .page_holes
+                .iter()
+                .map(|(_, hole)| *hole)
+                .collect()
+        }
+
+        pub(crate) fn page_is_inert(&self, window: &WindowId) -> bool {
+            self.recorded.lock().inert_pages.contains(window)
+        }
+
+        pub(crate) fn press_page(&self, window: &WindowId) {
+            self.recorded.lock().page_presses.insert(window.clone());
+            self.signal.emit(HostTopics::PAGE_PRESSED);
+        }
+
+        pub(crate) fn take_devtools_sizes(&self) -> Vec<[f32; 2]> {
+            std::mem::take(&mut self.recorded.lock().devtools_sizes)
+        }
+
+        pub(crate) fn swipe_list_notes(&self, window: &WindowId) -> Vec<SwipeList> {
+            let recorded = self.recorded.lock();
+            let notes = recorded.swipe_lists.iter().filter(|(w, _)| w == window);
+            notes.map(|(_, list)| *list).collect()
+        }
     }
 }
 
