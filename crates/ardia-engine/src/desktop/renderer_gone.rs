@@ -40,45 +40,6 @@ mod tests {
         ("TERMINATION_STATUS_INTEGRITY_FAILURE", 9),
         ("TERMINATION_STATUS_EVICTED_FOR_MEMORY", 10),
     ];
-    const DESKTOP_TAB_OBSERVER: &str = include_str!(
-        "../../../../engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_observer.cc"
-    );
-    const MAC_TAB_BRIDGE: &str =
-        include_str!("../../../../engine/ardiacore/src/ardia/core/ac_tab_bridge.mm");
-    const LINUX_PAGE_STATUS: &str =
-        include_str!("../../../../engine/ardiacore-linux/src/ardia/linux/ac_linux_page_status.cc");
-
-    fn code_of(constant: &str) -> i64 {
-        CHROMIUM_TERMINATION_STATUS
-            .iter()
-            .find(|(name, _)| *name == constant)
-            .unwrap_or_else(|| panic!("{constant} is not a Chromium TerminationStatus"))
-            .1
-    }
-
-    fn body_of<'a>(source: &'a str, signature: &str) -> &'a str {
-        let start = source
-            .find(signature)
-            .unwrap_or_else(|| panic!("{signature} is gone from the engine source"));
-        let rest = &source[start..];
-        &rest[..rest.find("\n}\n").expect("the function closes")]
-    }
-
-    fn named_cases(switch: &str) -> Vec<(i64, String)> {
-        switch
-            .split("case base::")
-            .skip(1)
-            .map(|case| {
-                let constant = case.split(':').next().unwrap().trim();
-                let name = case
-                    .split("return \"")
-                    .nth(1)
-                    .and_then(|named| named.split('"').next())
-                    .unwrap_or_else(|| panic!("{constant} names no reason"));
-                (code_of(constant), name.to_owned())
-            })
-            .collect()
-    }
 
     #[test]
     fn every_chromium_status_a_desktop_engine_sends_has_a_name_and_the_rest_are_other() {
@@ -106,49 +67,6 @@ mod tests {
             json!({}),
         ] {
             assert_eq!(termination_name(&odd), UNNAMED_TERMINATION, "{odd}");
-        }
-    }
-
-    #[test]
-    fn the_desktop_tab_observer_still_sends_the_chromium_status_code() {
-        let gone = body_of(
-            DESKTOP_TAB_OBSERVER,
-            "void DesktopTabObserver::PrimaryMainFrameRenderProcessGone(",
-        );
-        assert!(
-            gone.contains("data.Set(\"status\", static_cast<int>(status));")
-                && gone.contains("Send(\"crashed\", std::move(data));"),
-            "the Linux and Windows engines changed how they report a page process exit; \
-             update termination_name and desktop.rs's \"crashed\" arm to read it:\n{gone}"
-        );
-    }
-
-    #[test]
-    fn engines_that_send_reason_names_use_the_names_the_app_reads() {
-        for (engine, source, signature) in [
-            (
-                "macOS",
-                MAC_TAB_BRIDGE,
-                "const char* TerminationName(base::TerminationStatus status) {",
-            ),
-            (
-                "Linux page status",
-                LINUX_PAGE_STATUS,
-                "std::string LinuxCrashReason(base::TerminationStatus status) {",
-            ),
-        ] {
-            let cases = named_cases(body_of(source, signature));
-            assert!(cases.len() >= 5, "{engine} names too few statuses");
-            for (code, name) in cases {
-                if code == 0 {
-                    continue;
-                }
-                assert_eq!(
-                    termination_name(&json!(code)),
-                    name,
-                    "{engine} names status {code} differently from the desktop engines"
-                );
-            }
         }
     }
 }

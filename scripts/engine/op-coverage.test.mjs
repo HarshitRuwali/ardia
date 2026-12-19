@@ -2486,3 +2486,85 @@ test("desktop-tab-ops schema checker catches C++, Linux, Windows, and macOS brid
     /Windows Host::DispatchExtensionViewOp\("nativeView"\) reads payload keys not declared in spec\/engine\/desktop-tab-ops\.json: slot/,
   );
 });
+
+const CHROMIUM_TERMINATION_STATUS = {
+  TERMINATION_STATUS_NORMAL_TERMINATION: 0,
+  TERMINATION_STATUS_ABNORMAL_TERMINATION: 1,
+  TERMINATION_STATUS_PROCESS_WAS_KILLED: 2,
+  TERMINATION_STATUS_PROCESS_CRASHED: 3,
+  TERMINATION_STATUS_STILL_RUNNING: 4,
+  TERMINATION_STATUS_LAUNCH_FAILED: 7,
+  TERMINATION_STATUS_OOM: 8,
+  TERMINATION_STATUS_INTEGRITY_FAILURE: 9,
+  TERMINATION_STATUS_EVICTED_FOR_MEMORY: 10,
+};
+
+function functionBody(source, signature) {
+  const start = source.indexOf(signature);
+  assert.notEqual(start, -1, `${signature} is gone from the engine source`);
+  const end = source.indexOf("\n}\n", start);
+  assert.notEqual(end, -1, `${signature} never closes`);
+  return source.slice(start, end);
+}
+
+function rendererGoneNames(rust) {
+  const table = rust.match(/TERMINATION_STATUS_NAMES: \[\(i64, &str\); \d+\] = \[([^\]]*)\]/);
+  assert.ok(table, "renderer_gone.rs lost TERMINATION_STATUS_NAMES");
+  return new Map([...table[1].matchAll(/\((\d+), "(\w+)"\)/g)].map(([, code, name]) => [Number(code), name]));
+}
+
+function namedTerminationCases(body) {
+  return [...body.matchAll(/case base::(TERMINATION_STATUS_\w+):\s*return "(\w+)";/g)].map(([, constant, name]) => {
+    assert.ok(constant in CHROMIUM_TERMINATION_STATUS, `${constant} is not a Chromium TerminationStatus`);
+    return [CHROMIUM_TERMINATION_STATUS[constant], name];
+  });
+}
+
+function rendererGoneMismatches({ rust, telemetry, observer, mac, linux }) {
+  const names = rendererGoneNames(rust);
+  const problems = [];
+  const gone = functionBody(observer, "void DesktopTabObserver::PrimaryMainFrameRenderProcessGone(");
+  if (!gone.includes('data.Set("status", static_cast<int>(status));') || !gone.includes('Send("crashed", std::move(data));')) {
+    problems.push("the Linux and Windows observer no longer sends crashed with the Chromium status code");
+  }
+  for (const [engine, source, signature] of [
+    ["macOS", mac, "const char* TerminationName(base::TerminationStatus status) {"],
+    ["Linux page status", linux, "std::string LinuxCrashReason(base::TerminationStatus status) {"],
+  ]) {
+    const cases = namedTerminationCases(functionBody(source, signature));
+    if (cases.length < 5) problems.push(`${engine} names only ${cases.length} statuses`);
+    for (const [code, name] of cases) {
+      if (code !== 0 && names.get(code) !== name) {
+        problems.push(`${engine} names status ${code} ${name}, the desktop engines ${names.get(code) ?? "nothing"}`);
+      }
+    }
+  }
+  const reasons = telemetry.match(/GONE_REASONS: \[&str; \d+\] = \[([^\]]*)\]/);
+  const recorded = new Set([...(reasons?.[1] ?? "").matchAll(/"(\w+)"/g)].map(([, name]) => name));
+  for (const name of names.values()) {
+    if (!recorded.has(name)) problems.push(`telemetry records ${name} as unknown`);
+  }
+  return problems;
+}
+
+const RENDERER_GONE_SOURCES = {
+  rust: "crates/ardia-engine/src/desktop/renderer_gone.rs",
+  telemetry: "crates/ardia-app/src/telemetry_events/engine.rs",
+  observer: "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_observer.cc",
+  mac: "engine/ardiacore/src/ardia/core/ac_tab_bridge.mm",
+  linux: "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_status.cc",
+};
+
+test("every engine's page process exit reaches the app under the names the app and telemetry read", () => {
+  const sources = Object.fromEntries(Object.entries(RENDERER_GONE_SOURCES).map(([key, path]) => [key, read(path)]));
+  assert.deepEqual(rendererGoneMismatches(sources), []);
+  const mutated = (key, from, to) => {
+    assert.ok(sources[key].includes(from), `${from} is gone from ${RENDERER_GONE_SOURCES[key]}`);
+    return rendererGoneMismatches({ ...sources, [key]: sources[key].replace(from, to) });
+  };
+  assert.equal(mutated("observer", "static_cast<int>(status)", "TerminationName(status)").length, 1);
+  assert.match(mutated("mac", 'return "launchFailed";', 'return "launch_failed";').join("\n"), /macOS names status 7 launch_failed/);
+  assert.match(mutated("linux", 'return "oom";', 'return "outOfMemory";').join("\n"), /Linux page status names status 8 outOfMemory/);
+  assert.match(mutated("rust", '(10, "evicted")', '(10, "reclaimed")').join("\n"), /telemetry records reclaimed as unknown/);
+  assert.match(mutated("telemetry", '    "evicted",\n', "").join("\n"), /telemetry records evicted as unknown/);
+});
