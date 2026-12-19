@@ -657,6 +657,14 @@ fn field_load(c: &Chrome, tab: &ardia_state::tabs::Tab) -> AnyElement {
         .into_any_element()
 }
 
+pub fn field_control_radius() -> f32 {
+    ardia_theme::tokens::icon_button::nested_radius(
+        row_look::chrome_radius(),
+        FIELD_CONTROL_INSET,
+        FIELD_CONTROL_BOX,
+    )
+}
+
 fn field_control_button(
     c: &Chrome,
     id: &'static str,
@@ -667,10 +675,7 @@ fn field_control_button(
     let p = c.p;
     crate::primitives::controls::IconButton::new(id, glyph, p)
         .selector(id)
-        .square(
-            FIELD_CONTROL_BOX,
-            row_look::concentric(row_look::chrome_radius(), FIELD_CONTROL_INSET),
-        )
+        .square(FIELD_CONTROL_BOX, field_control_radius())
         .toggled(active.then_some(p.toolbar_pressed))
         .tooltip(tip, p)
 }
@@ -1998,6 +2003,7 @@ pub(crate) fn swipe_handler(
                 }
                 if (moving && shifted) || matches!(phase, Phase::Ended | Phase::Cancelled) {
                     redraw.run(window, cx);
+                    crate::window::root_wake::wake(window_id.as_str(), cx);
                 }
                 outcome.target
             }
@@ -2069,6 +2075,7 @@ pub(crate) fn stray_gestures(window_key: String, swipe: SwipeHandler) -> AnyElem
                         let now = crate::sidebar::motion_clock::now();
                         if phase.capture() && with_pager(&press_key, |pager| pager.release(now)) {
                             redraw.run(window, cx);
+                            crate::window::root_wake::wake(&press_key, cx);
                         }
                     });
                     let window_key = window_key.clone();
@@ -2119,6 +2126,7 @@ pub fn docked_sidebar(c: &Chrome, window: &Window, rect: Rect) -> AnyElement {
         .debug_selector(|| "sidebar".into())
         .place_at(rect)
         .on_drop(drag::sidebar_link_drop(c))
+        .on_drop(drag::sidebar_file_drop(c))
         .child(sidebar_body(c, window))
         .into_any_element()
 }
@@ -2161,6 +2169,7 @@ pub fn floating_sidebar(
     .on_hover(move |hovered, window, cx| emit.send(Msg::PeekHover(*hovered), window, cx))
     .on_drop::<crate::bookmarks_bar::BarDrag>(crate::bookmarks_bar::drop_on_floating_sidebar(c))
     .on_drop(drag::sidebar_link_drop(c))
+    .on_drop(drag::sidebar_file_drop(c))
     .children(window_controls)
     .into_any_element()
 }

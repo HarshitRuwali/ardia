@@ -2,11 +2,7 @@ use std::path::Path;
 
 use super::Trashed;
 
-#[cfg_attr(target_os = "macos", path = "shell/macos.rs")]
-mod platform;
-
-#[cfg(not(target_os = "macos"))]
-pub use platform::open_link;
+use crate::platform::native_shell as platform;
 
 pub fn move_to_trash(path: &str) -> Trashed {
     let path = Path::new(path);
@@ -32,4 +28,5 @@ pub fn reveal_path(path: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "shell/tests.rs"]
 mod tests;
