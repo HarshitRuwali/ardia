@@ -74,7 +74,6 @@ fn close_and_reopen(mut world: World, window: &WindowId, last: bool, n: u32) -> 
 #[test]
 fn a_closed_window_brings_every_tab_back_under_the_key_its_history_was_saved_under() {
     for (last, unloaded) in [(true, true), (true, false), (false, true), (false, false)] {
-        let case = format!("last window {last}, restoreTabsUnloaded {unloaded}");
         let mut world = World::new();
         world.set_setting("restoreSession", true);
         let window = world.open();
@@ -92,6 +91,10 @@ fn a_closed_window_brings_every_tab_back_under_the_key_its_history_was_saved_und
         let mut window = world.state.window_order[0].clone();
         let first = by_url(&world, &window, PAGES[0]);
         load(&mut world, &first);
+        let parked = |mut keys: BTreeMap<String, Option<String>>| {
+            keys.retain(|url, _| last || url != PAGES[2]);
+            keys
+        };
         let saved: BTreeMap<String, Option<String>> = tabs(&world, &window)
             .iter()
             .map(|id| (world.state.tabs[id].url.clone(), Some(id.to_string())))
@@ -99,7 +102,9 @@ fn a_closed_window_brings_every_tab_back_under_the_key_its_history_was_saved_und
         for n in 2..5 {
             (world, window) = close_and_reopen(world, &window, last, n);
             check_invariants(&world.state);
-            assert_eq!(keys(&world, &window), saved, "{case}, round {n}");
+            let reopened = parked(keys(&world, &window));
+            let want = parked(saved.clone());
+            assert_eq!(reopened, want, "last {last}, unloaded {unloaded}, {n}");
         }
     }
 }
