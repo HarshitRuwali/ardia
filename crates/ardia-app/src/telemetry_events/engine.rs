@@ -10,13 +10,14 @@ use super::{HANGS, MINUTE_MS, PAGE_GONE, STARTED_AT, memory_pressure, now_ms, pr
 use crate::coordinator::AppCoordinator;
 
 const MAX_PAGE_PROCESS_EVENTS: u32 = 30;
-pub(crate) const GONE_REASONS: [&str; 7] = [
+pub(crate) const GONE_REASONS: [&str; 8] = [
     "abnormal",
     "killed",
     "crashed",
     "oom",
     "launchFailed",
     "integrity",
+    "evicted",
     "unknown",
 ];
 const HANG_BUCKETS: [(i64, &str); 4] = [

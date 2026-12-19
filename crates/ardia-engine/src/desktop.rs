@@ -41,6 +41,7 @@ use crate::windows as hidden_windows;
 #[cfg(not(windows))]
 mod hidden_windows;
 mod host_info;
+pub mod renderer_gone;
 #[path = "desktop_ops.rs"]
 mod ops;
 #[path = "desktop_window_flags.rs"]
@@ -1498,7 +1499,7 @@ impl DesktopShared {
                 }),
                 "crashed" => events.push(EngineEvent::RendererGone {
                     tab,
-                    status: text("status"),
+                    status: renderer_gone::termination_name(&data["status"]).to_owned(),
                     code: number("code") as i32,
                 }),
                 "loadError" => events.push(EngineEvent::LoadFailed {
@@ -3885,6 +3886,43 @@ mod tests {
                 container: Some("ctr-test".into()),
             },
         )
+    }
+
+    #[test]
+    fn a_page_process_exit_reaches_the_app_with_the_name_of_its_chromium_status() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let events = engine.subscribe();
+        let mut cases: Vec<(Value, &str)> = renderer_gone::TERMINATION_STATUS_NAMES
+            .iter()
+            .map(|(code, name)| (json!({ "status": code }), *name))
+            .collect();
+        cases.extend([
+            (json!({ "status": 42 }), "other"),
+            (json!({ "status": "launchFailed" }), "other"),
+            (json!({}), "other"),
+        ]);
+        for (data, expected) in cases {
+            send(
+                &host,
+                "tab",
+                json!({ "key": key, "name": "crashed", "data": data }),
+            );
+            let gone: Vec<_> = events
+                .drain()
+                .into_iter()
+                .filter_map(|event| match event {
+                    EngineEvent::RendererGone {
+                        tab: gone,
+                        status,
+                        code,
+                    } => Some((gone, status, code)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(gone, vec![(tab, expected.to_owned(), 0)], "{data}");
+        }
     }
 
     #[test]

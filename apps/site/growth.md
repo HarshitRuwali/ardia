@@ -238,7 +238,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     unclean session it adds that session's last context as `prev_*` (the `ctx_*` names) and `rebooted_since` (the Mac
     restarted since that session started).
   - `page_process_gone` (a page's renderer stopped: `reason` `crashed`, `killed`, `oom`, `launchFailed`, `integrity`,
-    `abnormal` or `unknown`, `exit_code`, `visible` (the tab was on screen), `tabs`, `windows`, `profiles`,
+    `evicted`, `abnormal` or `unknown`, the same on macOS, Linux and Windows, `exit_code`, `visible` (the tab was on screen), `tabs`, `windows`, `profiles`,
     `session_min`, `gone_this_session`, `memory_pressure`). At most 30 per session. GPU and utility process exits aren't
     visible to the app yet (their crash reports are, through `helper_crash`).
   - `password_import` (once per import that sent at least one login to the engine; none for an empty list): `source`
