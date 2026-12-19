@@ -53,6 +53,7 @@ use crate::msg::{Emit, Msg};
 use crate::primitives::icons::Icon;
 use crate::primitives::reveal_highlight;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::primitives::tokens::typography::TextRole;
 use crate::primitives::tokens::{line_height, radius, space, type_size};
 use crate::primitives::{controls::NavigationCapsule, list::ListRow};
 use crate::settings::rows::Pane;
@@ -64,7 +65,7 @@ pub const NAV_WIDTH: f32 = 208.;
 pub const PANE_ROW_HEIGHT: f32 = 32.;
 pub const PANE_TILE: f32 = 20.0;
 pub const PANE_SYMBOL: f32 = 11.0;
-pub const PREVIEW_DELAY_MS: u64 = 140;
+pub use ardia_theme::motion::SETTINGS_PREVIEW_DELAY_MS as PREVIEW_DELAY_MS;
 const PROFILE_COMMAND: &str = "settings:profile:";
 pub const SETTINGS_PEOPLE_WINDOW: &str = "settings";
 const KEYS_COMMAND: &str = "settings:revealKeys:";
@@ -389,6 +390,7 @@ impl SettingsWindowView {
         let host_link = HostLink::new(
             host.host_signal(),
             HostTopics::SYNC
+                | HostTopics::APP_ICONS
                 | HostTopics::PLUGINS
                 | HostTopics::PEOPLE
                 | HostTopics::UPDATES
@@ -926,6 +928,10 @@ impl SettingsWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics == HostTopics::APP_ICONS {
+            cx.notify();
+            return;
+        }
         let blocker = self.host.content_blocker();
         let blocker_changed = blocker != self.last_blocker;
         self.last_blocker = blocker;
@@ -2616,7 +2622,8 @@ impl SettingsWindowView {
                 }),
             })
             .child(
-                div()
+                TextRole::TitleEmphasis
+                    .apply(div())
                     .debug_selector(|| "settings-title".into())
                     .absolute()
                     .left(px(TITLEBAR * 2.))
@@ -2625,8 +2632,6 @@ impl SettingsWindowView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(type_size::title()))
-                    .font_weight(gpui::FontWeight::MEDIUM)
                     .truncate()
                     .child(self.title()),
             )

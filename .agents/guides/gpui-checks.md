@@ -46,7 +46,7 @@ scripts unless noted. Errors fail the check; warnings are printed.
 | `no-pointer-address-map-key` | error | a pointer cast to `usize` used as a map key, directly or through a `let` in the same block: a freed object's address comes back for a new one |
 | `unsafe-clamp-bound` | error | `.clamp(min, a + w - b)` with a computed `min` and no `.max(min)` floor: the bound can round an ulp below `min` and panic |
 | `lock-held-across-self-call` | error | `if let` / `while let` / `match` / `for` on `x.lock()` whose body locks it again, calls `x.method()` or runs a callback taken from it: the guard lives through the body |
-| `ambient-loop-frame-request` | error | a loop that never ends on its own asking for frames itself (a `::Frame` wake arm or a repeating phase calling `request_animation_frame()`, or `Animation::new(..).repeat()` without `with_max_fps`); route it through `primitives::ambient` |
+| `ambient-loop-frame-request` | error | a loop that never ends on its own asking for frames itself (a `::Frame` wake arm or a repeating phase calling `request_animation_frame()`, or `Animation::new(..)…repeat()` / `repeat_synced()` without `with_max_fps` anywhere in the chain); route it through `primitives::ambient::looping` in an `ambient::isolated` view |
 
 Rules from the GPUI agent skills (https://github.com/cnwzhu/gpui-skills), each tagged with its source in its message and `metadata`:
 
@@ -116,7 +116,7 @@ See [Strict mode](../../scripts/benchmarks/perf/README.md#gpui-strict-mode-debug
 
 ## 4. Scale gate (frames per interaction)
 
-`crates/ardia-ui/tests/scale.rs` opens a real browser window on the headless GPUI platform with a generated session
+`crates/ardia-ui/tests/scale/cases.rs` opens a real browser window on the headless GPUI platform with a generated session
 the size of a heavy profile (4 spaces, 50 tabs, 18 groups, tiles and pinned rows each, two spaces ending on a new tab
 page) and again at 4x, delivers display frames the way the display link does (one 8.3 ms step of the animation clock
 per frame) and counts, per interaction, the frames drawn before the window goes quiet, the time each took and the
