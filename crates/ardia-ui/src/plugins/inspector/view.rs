@@ -406,8 +406,8 @@ impl Render for PluginInspectorView {
         let header = div()
             .debug_selector(|| "inspector-titlebar".into())
             .flex_none()
-            .h(px(crate::settings::TITLEBAR))
-            .pl(px(title_inset()))
+            .h(crate::scale::px(crate::settings::TITLEBAR))
+            .pl(title_inset())
             .pr(px(space::XL))
             .flex()
             .flex_row()
@@ -569,16 +569,16 @@ impl Render for PluginInspectorView {
     }
 }
 
-pub fn title_inset() -> f32 {
+pub fn title_inset() -> gpui::Pixels {
     match crate::window::caption_buttons::platform() {
         ardia_state::shortcuts::Platform::Mac => {
-            crate::primitives::theme_bridge::mac_traffic_lights_end(
+            crate::scale::px(crate::primitives::theme_bridge::mac_traffic_lights_end(
                 ardia_theme::layout::lights::SETTINGS_CENTER[0],
                 space::L,
-            )
+            ))
         }
         ardia_state::shortcuts::Platform::Linux | ardia_state::shortcuts::Platform::Windows => {
-            space::XL
+            px(space::XL)
         }
     }
 }
