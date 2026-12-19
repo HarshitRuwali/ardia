@@ -1082,7 +1082,7 @@ impl AppCoordinator {
                     if reason == "page" && switches {
                         ardia_telemetry::counts::count("engine_page_activations");
                     }
-                    self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
+                    self.dispatch_quietly(Action::ActivateTab { tab });
                     if let Some(window) = window {
                         if !self.store.read(|state| focused_already(state, &window)) {
                             self.dispatch_quietly(Action::FocusWindow {

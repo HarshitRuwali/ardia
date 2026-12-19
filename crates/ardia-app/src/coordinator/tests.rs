@@ -1555,7 +1555,7 @@ fn pump_skips_reconcile_and_profile_info_on_scroll_and_progress_events() {
 
 #[test]
 fn a_page_activation_of_a_background_tab_switches_to_it_and_counts_once() {
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let _scope = crate::control_scope::ControlScope::isolated();
     let world = crate::tab_lifecycle::tests::World::new(2);
     let app = &world.app;
@@ -1583,7 +1583,7 @@ fn a_page_activation_of_a_background_tab_switches_to_it_and_counts_once() {
         from_other_app: false,
     });
     world.pump();
-    assert_eq!(app.active_tab(), Some(wanted.clone()));
+    assert_eq!(app.active_tab(), Some(wanted));
 
     world.engine.emit(EngineEvent::ActivationRequested {
         tab: world.engine_tab(&world.hidden[0]),

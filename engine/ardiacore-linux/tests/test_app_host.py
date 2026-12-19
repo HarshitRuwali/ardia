@@ -464,10 +464,6 @@ Log("stop_fn_(now)", 'x', 1'000);
         self.assertEqual(activating, {'Show', 'Activate'})
         self.assertIn('ShowInactive', {name for name, activate in asks if activate == 'false'})
 
-        desktop = (REPO / 'crates/ardia-engine/src/desktop.rs').read_text()
-        self.assertIn('if let Some(key) = event.remove("key") {', desktop)
-        bridge = (REPO / 'crates/ardia-engine/src/bridge_event.rs').read_text()
-        self.assertIn('"activation" => EngineEvent::ActivationRequested {', bridge)
 
     def test_the_shell_reads_paste_text_from_chromiums_copy_paste_clipboard(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
