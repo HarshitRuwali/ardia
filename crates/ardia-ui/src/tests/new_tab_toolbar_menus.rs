@@ -2,7 +2,7 @@ use ardia_state::Action;
 use gpui::TestAppContext;
 
 use super::support::Browser;
-use super::usage_sharing::sharing_on;
+use super::usage_sharing::{Sharing, sharing_on};
 use crate::host_data::ExtensionItem;
 use crate::sidebar::{EmptyFieldButtons, empty_field_buttons};
 
@@ -87,8 +87,15 @@ fn the_new_tab_toolbar_reaches_extensions_and_bookmarks_without_a_menu_bar(
     browser.redraw(cx);
     assert!(!shown(&browser, cx, "menu-manage"));
     browser.click(cx, "toolbar-bookmarks");
-    assert_eq!(sharing.take_one("empty_tab_toolbar_bookmarks_opens"), 1);
-    assert_eq!(sharing.take_one("empty_tab_sidebar_bookmarks_opens"), 0);
+    let counts = sharing.taken();
+    assert_eq!(
+        Sharing::count_of(&counts, "empty_tab_toolbar_bookmarks_opens"),
+        1
+    );
+    assert_eq!(
+        Sharing::count_of(&counts, "empty_tab_sidebar_bookmarks_opens"),
+        0
+    );
     let page = browser
         .state()
         .active_tab(browser.window.as_str())
