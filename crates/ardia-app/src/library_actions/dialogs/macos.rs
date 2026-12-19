@@ -74,7 +74,7 @@ impl AppCoordinator {
         reply
     }
 
-    pub(super) fn prompt_attached(
+    pub(crate) fn prompt_attached(
         &self,
         window: &mut gpui::Window,
         _: &mut gpui::App,
@@ -83,7 +83,7 @@ impl AppCoordinator {
         self.ask_with_parent(crate::host_window::backend::sheet_parent(window), question)
     }
 
-    pub(super) fn prompt_in_window(
+    pub(crate) fn prompt_in_window(
         &self,
         window: &WindowId,
         question: Confirmation,
@@ -97,7 +97,7 @@ impl AppCoordinator {
         });
     }
 
-    pub(super) fn prompt_in_window_seen(
+    pub(crate) fn prompt_in_window_seen(
         &self,
         window: &WindowId,
         question: Confirmation,
@@ -165,4 +165,25 @@ impl AppCoordinator {
             });
         alert.show(parent.as_ref())
     }
+}
+
+pub(crate) fn ask_extension_link() -> Option<impl Future<Output = Option<String>> + Send> {
+    use ardia_engine::macos::dialogs::Alert;
+    let asked = Alert::prompt(
+        "Add Extension from a Link",
+        "Paste a Chrome Web Store link or extension ID.",
+        "",
+        "chromewebstore.google.com/detail/…",
+        "Add",
+    )
+    .show(None);
+    Some(async move {
+        asked
+            .await
+            .ok()
+            .filter(|response| response.chose(0))
+            .and_then(|response| response.entered_text().map(str::to_owned))
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    })
 }
