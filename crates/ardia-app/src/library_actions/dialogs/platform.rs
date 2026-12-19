@@ -40,7 +40,7 @@ impl AppCoordinator {
         reply
     }
 
-    pub(super) fn prompt_attached(
+    pub(crate) fn prompt_attached(
         &self,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
@@ -49,7 +49,7 @@ impl AppCoordinator {
         ardia_ui::prompt_confirmation(window, cx, &question)
     }
 
-    pub(super) fn prompt_in_window(
+    pub(crate) fn prompt_in_window(
         &self,
         window: &WindowId,
         question: Confirmation,
@@ -66,7 +66,7 @@ impl AppCoordinator {
         });
     }
 
-    pub(super) fn prompt_in_window_seen(
+    pub(crate) fn prompt_in_window_seen(
         &self,
         window: &WindowId,
         question: Confirmation,
@@ -93,4 +93,8 @@ impl AppCoordinator {
         }
         Some(self.ask_confirmation(Some(window.clone()), question, cancel))
     }
+}
+
+pub(crate) fn ask_extension_link() -> Option<impl Future<Output = Option<String>> + Send> {
+    None::<std::future::Ready<Option<String>>>
 }

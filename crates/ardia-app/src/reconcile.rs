@@ -2713,7 +2713,7 @@ impl AppCoordinator {
             let applied = page.applied.get_or_insert_default();
             if fresh {
                 applied.zoom = state.settings.page_zoom();
-                applied.muted = false;
+                applied.muted = ardia_state::mute::EngineMute::FRESH_PAGE;
             }
             if woke {
                 applied.asleep = false;
@@ -2980,14 +2980,17 @@ impl AppCoordinator {
                     next.contents_background = Some(color);
                 }
             }
-            let silenced = ardia_state::mute::silenced(state, listed);
-            if silenced != applied.muted && engine.set_muted(engine_tab, silenced).is_ok() {
-                next.muted = silenced;
-            }
-            if (listed.zoom - applied.zoom).abs() > 1e-6
-                && engine.set_zoom(engine_tab, listed.zoom).is_ok()
+            if let Some(muted) = applied
+                .muted
+                .to_send(ardia_state::mute::silenced(state, listed))
+                && engine.set_muted(engine_tab, muted).is_ok()
             {
-                next.zoom = listed.zoom;
+                next.muted.sent(muted);
+            }
+            if let Some(zoom) = ardia_state::zoom::to_send(listed.zoom, applied.zoom)
+                && engine.set_zoom(engine_tab, zoom).is_ok()
+            {
+                next.zoom = zoom;
             }
             let pinned = listed.is_pinned();
             if pinned != applied.pinned
@@ -8483,3 +8486,7 @@ mod tests {
 #[cfg(test)]
 #[path = "reconcile_mute_tests.rs"]
 mod mute_tests;
+
+#[cfg(test)]
+#[path = "reconcile_zoom_tests.rs"]
+mod zoom_tests;

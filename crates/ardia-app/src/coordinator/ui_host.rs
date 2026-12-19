@@ -361,9 +361,7 @@ impl UiHost for AppCoordinator {
         if command == ardia_ui::popovers::toast::ENGINE_VIDEO_SETTINGS_ACTION {
             crate::webkit::telemetry::note_engine_mode_video_notice(true);
             self.effect(ShellEffect::open_settings(Some(
-                ardia_ui::settings::SettingsDestination::pane(
-                    ardia_ui::settings::rows::Pane::General,
-                ),
+                ardia_ui::settings::SettingsDestination::engine_mode(),
             )));
             return true;
         }
@@ -667,7 +665,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn app_icons(&self) -> Vec<ardia_ui::AppIconChoice> {
-        crate::app_icon_choice::choices()
+        self.app_icon_choices()
     }
 
     fn current_app_icon(&self) -> Option<String> {
@@ -1744,12 +1742,11 @@ impl UiHost for AppCoordinator {
     }
 
     fn browser_icon(&self, browser_id: &str, points: f32) -> Option<Arc<gpui::Image>> {
-        let path = crate::app_icons::browser_app_path(browser_id)?;
-        self.file_icon(&path, points)
+        self.cached_browser_icon(browser_id, points)
     }
 
     fn app_icon_for_pid(&self, pid: i32, points: f32) -> Option<Arc<gpui::Image>> {
-        crate::app_icons::running_app_icon(pid, points)
+        self.cached_running_app_icon(pid, points)
     }
 
     fn tab_preview(&self, tab_id: &TabId, priority: bool) -> Option<Arc<gpui::Image>> {
