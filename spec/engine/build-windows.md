@@ -46,7 +46,15 @@ from (the release source archive still follows `source`); `prebuilt_test.py` che
 engine release sets both: `source` to the commit built and `key` to `engine/engine-key.sh --platform win <source>`. A
 new test path moves `key` and keeps the release; a change to `key-inputs.json` moves HEAD's key but never the pin's,
 since that file is itself a Windows input. HEAD's key differing from the pinned one means the prebuilt is older than
-this tree's Windows inputs.
+this tree's Windows inputs. The key `prebuilt_test.py` expects is `source`'s tree with this checkout's test paths put
+in, keyed as a tree:
+
+```sh
+export GIT_INDEX_FILE=$(mktemp -u)
+git read-tree <source>
+git update-index --add --cacheinfo 100644,$(git hash-object -w engine/engine-key.test-paths),engine/engine-key.test-paths
+engine/engine-key.sh --platform win "$(git write-tree)"
+```
 
 **State on 2026-11-10/11 (MacBook Pro, M5 Pro, 24 GB).** Proven: the toolchain zip is accepted by the cross build,
 Helium and our series apply, `gn gen` passes, and `base_unittests.exe` and `chrome` link. `chrome.exe` (3.1 MB) and
