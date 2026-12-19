@@ -66,6 +66,11 @@ holds the rest.
   `intel-launch` stays on `blacksmith-6vcpu-macos-27` for Rosetta 2 (#10622).
   Linux x64 uses 8 vCPUs for all `ci-package` builds, including full CI, and 16 vCPUs for versioned releases.
   Each non-release Linux display smoke runs on its own free runner.
+  Versioned Linux builds fan out to three free native packaging jobs per CPU. The tar lane runs X11 and
+  Wayland and publishes Arch and CLI assets. On x64, Debian runs the Widevine and Debian smokes alongside
+  its install test, while RPM and AppImage share the third runner. Keep each runner within two browser slots.
+  To run `python3 -m unittest discover -s scripts/linux -p 'test_*.py'` on macOS, put Bash 5 and Python 3.12+
+  on PATH for the container fixture's associative arrays and the tar extraction filter.
 - `linux.yml` starts on what the Linux fixture suites read (the desktop packages' sources, the engine sources, its
   scripts, and the few Mac files the parity fixtures compare against, which `workflow-paths.test.mjs` finds in the
   suites and checks), not on the rest of the Mac, iPhone, Android or Windows native code; `windows-engine-inputs.yml`
@@ -133,7 +138,18 @@ ARDIA_RUNTIME_BENCH=1 scripts/agent/run --local -- cargo test --release -p ardia
 z3 crates/ardia-state/tests/previously_active.smt2
 z3 crates/ardia-ui/tests/store_link.smt2
 z3 crates/ardia-app/tests/renderer_sleep.smt2
+z3 crates/ardia-theme/tests/control_corners.smt2
+z3 crates/ardia-ui/tests/suggestion_layout.smt2
+z3 crates/ardia-ui/tests/chrome_layout.smt2
 ```
+
+The three desktop geometry models should print one, two and five `unsat` results respectively.
+They check bounded control corners, Split View row capacity for integral label heights from 0 to
+255 points, query and result columns after snapping, Downloads pointer clearance, the bookmark
+overflow gap, horizontal dock placement, sidebar and page corner alignment, and Page Unresponsive action placement in panes at least
+22 logical points tall before pixel rounding. Keep the model dimensions in sync with the Rust helpers.
+Run the corresponding GPUI tests when changing rendering, focus or input behavior. These models
+do not verify the renderer.
 
 The Rust suite checks five-step history traces against an ordered map and bounded tab-close sequences
 against the list-based selection rule. Z3 should return `unsat` for the separate model of candidate ranking.
@@ -292,6 +308,10 @@ Windows attached checks are skipped when every changed path is macOS-only. Pushe
 Release preflight requires a passing full run for the commit being built, or, when gpui.yml skipped that commit
 because it touches none of those paths, for the newest main commit before it with the same GPUI sources.
 
+For warm macOS and Windows test builds, `gpui-tests.py` uses the extra unification scope to select
+`ardia-test-features`. Inspect the actual Cargo package flags and dev-dependencies before trimming
+`UNIFY_CRATES`. For example, `ardia-sync` tests use `ardia-mobile-sync` for phone interoperability.
+
 macOS lists the compiled test binaries directly. Linux and Windows shards list the archived binaries.
 All three run exact-name libtest chunks. macOS groups up to 24 tests per process, Linux and Windows up to four.
 On macOS, keep tests that change process-wide state in `MACOS_ISOLATED_TESTS`. These and
@@ -346,7 +366,10 @@ The ten macOS app harnesses share one Cargo target. Run one with
 process on its own AppKit main thread. A harness that relaunches itself must pass its name to the child.
 As Cargo reports linked executables, finish `attached_macos` before starting any test lanes. During the
 build, up to two workers draw from the same weighted libtest queue used after Cargo exits. Up to three
-harness lanes run alongside them. Duplicate Cargo messages must never schedule a second run. Run `webkit_native`, `webkit_tab_stores` and
+harness lanes run alongside them. Both engine harnesses stream after the attached barrier. Each runs in
+its own process. `framework_load` never starts Chromium and `appkit_main_thread` orders its background
+window behind other windows with activation prohibited. Move any future foreground checks to the serial lane.
+Duplicate Cargo messages must never schedule a second run. Run `webkit_native`, `webkit_tab_stores` and
 each `scale` part (`ARDIA_SCALE_PART` selects owner with 4x, auto-hiding sidebar or tabs on top)
 in separate lanes alongside libtest and one sequential lane for the remaining foreground harnesses.
 Reserve one core per foreground lane including WebKit, with at least one libtest worker.

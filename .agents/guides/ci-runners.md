@@ -10,7 +10,7 @@ still need more cores, Xcode 27 or a sticky disk.
 | - | - | - |
 | `ubuntu-24.04-arm` | Native arm64 | reserved for lightweight native ARM64 checks |
 | `ubuntu-24.04` | 4 vCPU, 16 GB | the Land gate, vouch, CLA, stale, the PR shepherd, caches, every `gate`, `changes`, `plan`, `identity`, `coverage`, `tables` and verdict job, `checks.yml`, conventions, deploys, symbolication, the engine bots, `rust.yml`'s Linux jobs, `mobile-core.yml` `rust` and `android` (with `mobile-ci` fast profile and `prebuilt` cache), `gpui.yml`'s `GPUI Linux shards` check, the `linux.yml` and `windows.yml` GPUI jobs of a pull request that skips the package build, the Android app and lab APK, Linux engine fixtures, the Windows source pack, the release's `preflight`, `checks`, `checks-macos`, `linux-sign`, `linux-rpm-sign`, `windows-sign`, `publish` and `aur`, the iPhone release's App Store Connect jobs, `scripts/agent/run --runner ubuntu` |
-| `macos-26` | M1, 3 vCPU, 7 GB | `core-rs (macos-latest)`, `release.yml` `sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` (arm64 Sparkle deltas and feed generation) and `intel-sign-package` (signing, notarization, packaging, symbols and Intel Sparkle deltas), `macos-tests` (sync and four root shards when release preflight needs fresh coverage), `scripts/agent/run` on CI (its default `macos` runner) |
+| `macos-26` | M1, 3 vCPU, 7 GB | `core-rs (macos-latest)`, `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `macos-tests` (sync and four root shards when release preflight needs fresh coverage), `scripts/agent/run` on CI (its default `macos` runner) |
 | `windows-latest` | 4 vCPU, 16 GB | `gpui.yml` `windows` shards (unpacks and executes the `windows-build` archive via an NTFS junction at the build root), `core-rs (windows-latest)`, `scripts/agent/run --runner windows` |
 | `windows-11-arm` | 4 vCPU, 16 GB | the native Windows Arm64 installer verification (`windows.yml` `gpui-arm64`, downloading the cross-built installer from `gpui-arm64-build`), `scripts/agent/run --runner windows-arm` |
 
@@ -126,7 +126,9 @@ execution environment.
   discovery. Linux covers portable tests, but a portable dependency can also reach macOS-only tests
   in UI, WebKit, sync and import readers. Verification only sees the inventories the jobs actually list.
 - On a warm macOS or Windows test build, select `ardia-test-features` alongside the requested packages.
-  Its manifest contributes dev-dependency features without a library or binary target. Warm focused
+  Focused Windows pushes also need it on a lockfile miss so the next full PR can reuse the saved dependency
+  features. Keep fresh tests for packages used only for feature unification when pruning a scoped cache.
+  Its manifest contributes dev-dependency features without a library or binary target. Focused
   Windows app builds enable `focused-windows` to compile the existing `attached_windows` source through
   this package when `gpui_platform` is outside the scope. Cargo applies `--lib` to every selected package.
   Keep the harness dependencies aligned with `gpui_platform` when dependencies change.
@@ -140,8 +142,11 @@ execution environment.
   running libtest chunks, WebKit, headless or foreground tests so Core Animation can service its run loop on time.
   Keep tests that can take focus or show foreground windows in the serial group.
   On macOS and Windows test cache saves, compare Cargo fingerprint stems with workspace metadata to retire
-  deleted test and binary targets. Group profile variants by target and compile kind. Keep every selected unit,
-  the newest variant of each untouched target and all their transitive inputs. A full
+  deleted test and binary targets. Keep every selected unit and its transitive inputs. Before retaining
+  untouched targets, propagate deleted and superseded inputs to inactive consumers. A different profile,
+  feature set or source path can still be needed by another target. Cargo can also rebuild a library in
+  place without changing its fingerprint. An inactive test older than a directly linked workspace rlib
+  will relink anyway. Keep fresh integration tests warm and check Cargo JSON for extra rebuilds. A full
   macOS build can drop unselected tests in the packages it built. Cargo reports promoted binaries under
   `debug/` but needs the matching unhashed executable in `build/<crate>/<hash>/out/` to avoid relinking.
   On macOS, remove inactive promoted binaries only when the corresponding bin output matches byte for byte.

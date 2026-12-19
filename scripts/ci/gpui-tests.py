@@ -120,15 +120,22 @@ WINDOWS_HARNESSES = (
 )
 WINDOWS_FOCUSED_ATTACHED = ("ardia-test-features", "focused_attached_windows")
 WINDOWS_PLATFORM_HARNESSES = (WINDOWS_ATTACHED,)
-MACOS_HEADLESS_HARNESSES = frozenset({("ardia-ui", "scale"), ("ardia-ui", "shots"), ("gpui_macos", "window_zoom")})
+MACOS_HEADLESS_HARNESSES = frozenset({
+    ("ardia-engine", "appkit_main_thread"),
+    ("ardia-engine", "framework_load"),
+    ("ardia-ui", "scale"),
+    ("ardia-ui", "shots"),
+    ("gpui_macos", "window_zoom"),
+})
 MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
 MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
 WINDOWS_RACE_LAB_PREFIX = "race_lab::"
 WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ISOLATED_TESTS = (
-    "ardia-app/ardia_app/native_messaging::tests::macos::launch_sync_writes_manifests_synchronously_before_returning_and_hits_warm_stamp",
-    "ardia-app/ardia_app/power_up::platform::glow_timing::",
+    "ardia-app/ardia_app/platform::messaging::tests::macos::launch_sync_writes_manifests_synchronously_before_returning_and_hits_warm_stamp",
+    "ardia-app/ardia_app/platform::power_up::platform::glow_timing::",
     "ardia-app/integration/dev_hot_tokens::",
+    "ardia-app/integration/platform::dev_hot_tokens::",
     "ardia-app/integration/profile_move_decline::",
     "gpui_macos/gpui_macos/metal_prewarm::tests::first_",
     "gpui_macos/gpui_macos/window::layout_writes::",
@@ -137,28 +144,31 @@ LIBTEST_CHUNK_TESTS = 4
 LIBTEST_MACOS_CHUNK_TESTS = 24
 MACOS_INTEGRATION_CHUNK_TESTS = 8
 MACOS_APP_SINGLETON_WEIGHTS = {
-    "import_readers::adversarial_tests::macos::adversarial_sqlite_and_plist_importers_cover_all_five_browsers_without_leaks": 520,
-    "power_up::platform::glow_timing::the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall": 460,
+    "platform::adversarial_tests::macos::adversarial_sqlite_and_plist_importers_cover_all_five_browsers_without_leaks": 520,
+    "platform::power_up::platform::glow_timing::the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall": 460,
     "platform::update_prewarm::tests::an_incomplete_teardown_keeps_parked_installs_until_their_own_deadline": 310,
-    "app_icon_choice::platform::tests::concurrent_macos_bundle_icon_writes_serialize_without_crashing": 220,
+    "platform::app_icon_choice::platform::tests::concurrent_macos_bundle_icon_writes_serialize_without_crashing": 220,
     "platform::update_prewarm::tests::launch_services_unregistration_finishes_before_the_install_proceeds": 150,
-    "power_up::platform::glow_pixels::the_page_glow_is_as_smooth_as_the_old_apps_in_a_deep_color_window": 145,
-    "power_up::platform::rays::the_page_glow_carries_the_old_apps_rays": 140,
+    "platform::power_up::platform::glow_pixels::the_page_glow_is_as_smooth_as_the_old_apps_in_a_deep_color_window": 145,
+    "platform::power_up::platform::rays::the_page_glow_carries_the_old_apps_rays": 140,
     "platform::native_ui::file_icon_tests::a_file_icon_is_drawn_as_png_bytes": 108,
-    "power_up::platform::rays::the_rays_play_on_the_old_apps_sixtieths": 105,
+    "platform::power_up::platform::rays::the_rays_play_on_the_old_apps_sixtieths": 105,
     "platform::update_prewarm::tests::a_leader_that_exits_first_still_takes_its_descendants_down_before_proceed": 97,
     "platform::config_settings_tests::config_settings_apply_at_start_win_when_the_file_changes_and_report_problems": 89,
     "platform::update_prewarm::tests::install_hold_timeout_proceeds_only_after_the_whole_group_is_gone": 59,
     "platform::update_prewarm::tests::prewarm_timeout_kills_the_child": 43,
 }
 MACOS_LIBTEST_WEIGHTS = (
-    ("macos_integration::bundle_script::packaging_without_chromium_", 1130),
-    ("macos_integration::bundle_script::two_builds_", 500),
-    ("macos_integration::toast_icons::the_copied_check_reveal_", 330),
-    ("import_readers::adversarial_tests::macos::adversarial_sqlite_", 290),
+    ("platform::bundle_script::packaging_without_chromium_", 1130),
+    ("platform::bundle_script::two_builds_", 500),
+    ("platform::toast_icons::the_copied_check_reveal_", 330),
+    ("platform::adversarial_tests::macos::adversarial_sqlite_", 290),
     ("update_prewarm::tests::an_incomplete_teardown_", 280),
-    ("power_up::platform::glow_timing::", 70),
-    ("control_areas::files::", 60),
+    ("platform::folder_watch::tests::nested_missing_target_", 170),
+    ("platform::folder_watch::tests::writes_beside_a_missing_folder_", 150),
+    ("platform::folder_watch::tests::writing_into_a_watched_folder_", 80),
+    ("platform::power_up::platform::glow_timing::", 70),
+    ("platform::control_files::", 60),
 )
 LIBTEST_RACE_CHUNK_TESTS = 1
 CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest"
@@ -462,20 +472,90 @@ def cargo_units(directory, active, *, test_cache=False):
             if not re.fullmatch("[0-9a-f]{16}", encoded) or not all(isinstance(dep, int) for dep in dependencies):
                 raise ValueError(f"unknown Cargo fingerprint format {path}")
             fingerprint = int.from_bytes(bytes.fromhex(encoded), "little")
-            yield unit, key, fingerprint, dependencies, selected, path
+            variant = (key, data["profile"], data.get("features"), data.get("path"))
+            if path.stem.startswith("run-build-script-"):
+                variant += (tuple(dependencies),)
+            yield unit, key, fingerprint, dependencies, selected, path, variant
+
+
+def cargo_dependency_closure(units, providers, roots):
+    live = set(roots)
+    pending = list(live)
+    while pending:
+        for dependency in units[pending.pop()][2]:
+            for provider in providers.get(dependency, ()):
+                if provider not in live:
+                    live.add(provider)
+                    pending.append(provider)
+    return live
+
+
+def hashed_cargo_output(unit, name, suffix):
+    if unit.parent.name == ".fingerprint":
+        folder, digest = unit.parent.parent / "deps", unit.name.rsplit("-", 1)[1]
+    else:
+        folder, digest = unit / "out", unit.name
+    return folder / f"{name.replace('-', '_')}-{digest}{suffix}"
+
+
+def outdated_test_binaries(units, providers, current, active, declared):
+    linked = {}
+    for unit in current:
+        (_, package, target, _, _), fingerprint, _ = units[unit]
+        if package in declared and target.startswith("lib-") and len(providers[fingerprint]) == 1:
+            library = hashed_cargo_output(unit, "lib" + target[4:], ".rlib")
+            if library in active and library.is_file():
+                linked[fingerprint] = library.stat().st_mtime_ns
+    referenced = {dep for _, _, deps in units.values() for dep in deps}
+    for unit, (key, fingerprint, dependencies) in units.items():
+        _, package, target, _, _ = key
+        if unit in current or fingerprint in referenced or package not in declared or not target.startswith(TEST_TARGETS):
+            continue
+        name = next(target[len(prefix):] for prefix in TEST_TARGETS if target.startswith(prefix))
+        binary = hashed_cargo_output(unit, name, ".exe" if sys.platform == "win32" else "")
+        if binary.is_file() and not binary.is_symlink():
+            modified = binary.stat().st_mtime_ns
+            if any(linked.get(dep, 0) > modified for dep in dependencies):
+                yield unit
+
+
+def propagate_stale_dependencies(units, providers, current, reasons, variants):
+    live = cargo_dependency_closure(units, providers, current)
+    consumers = {}
+    for unit, (_, _, dependencies) in units.items():
+        for dependency in dependencies:
+            consumers.setdefault(dependency, []).append(unit)
+    retained = {variants[unit] for unit in units if unit not in reasons}
+    stale = {
+        unit for unit, reason in reasons.items()
+        if reason == "deleted targets" or (reason == "superseded" and variants[unit] in retained)
+    } - live
+    pending = list(stale)
+    while pending:
+        fingerprint = units[pending.pop()][1]
+        if not all(provider in stale for provider in providers[fingerprint]):
+            continue
+        for unit in consumers.pop(fingerprint, ()):
+            if unit not in stale and unit not in live:
+                reasons[unit] = "superseded"
+                stale.add(unit)
+                pending.append(unit)
 
 
 def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, full_windows=False, test_cache=False):
     declared = workspace_executable_targets() if test_cache else {}
     units = {}
+    variants = {}
     current = set()
     replaced = set()
     newest = {}
     for directory in directories:
-        for unit, key, fingerprint, dependencies, selected, path in cargo_units(directory, active, test_cache=test_cache):
+        records = cargo_units(directory, active, test_cache=test_cache)
+        for unit, key, fingerprint, dependencies, selected, path, variant in records:
             if unit in units:
                 raise ValueError(f"ambiguous Cargo fingerprint {unit}")
             units[unit] = (key, fingerprint, dependencies)
+            variants[unit] = variant
             if cutoff is not None or test_cache:
                 modified = path.stat().st_mtime
                 if key not in newest or modified > newest[key][0]:
@@ -491,10 +571,10 @@ def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, 
 
     if full_windows and not current:
         raise ValueError("no active Windows Cargo units found")
-    candidates = {}
+    providers = {}
     reasons = {}
-    needed = []
     for unit, (key, fingerprint, dependencies) in units.items():
+        providers.setdefault(fingerprint, []).append(unit)
         _, package, target, _, _ = key
         deleted = (package in declared and target.startswith((*TEST_TARGETS, "bin-"))
                    and target not in declared[package])
@@ -502,13 +582,15 @@ def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, 
         superseded = key in replaced or (test_cache and unit != newest[key][1])
         if (full_windows or superseded or unused or deleted) and unit not in current:
             reasons[unit] = "deleted targets" if deleted else "superseded" if superseded else "unselected"
-            candidates.setdefault(fingerprint, []).append(unit)
-        else:
-            needed.extend(dependencies)
-    while needed:
-        for unit in candidates.pop(needed.pop(), ()):
-            needed.extend(units[unit][2])
-    return {unit: reasons[unit] for group in candidates.values() for unit in group}
+    native_cache = test_cache and not full_windows and cutoff is None
+    if native_cache:
+        propagate_stale_dependencies(units, providers, current, reasons, variants)
+    live = cargo_dependency_closure(units, providers, units.keys() - reasons.keys())
+    stale = {unit: reason for unit, reason in reasons.items() if unit not in live}
+    if native_cache:
+        for unit in outdated_test_binaries(units, providers, current, active, declared):
+            stale.setdefault(unit, "superseded")
+    return stale
 
 
 def prune_stale_artifacts(active, directories=None, *, focused_packages=(), cutoff=None, full_windows=False, test_cache=False):
@@ -1345,12 +1427,16 @@ def resolve_mod_prefixes(root, files, platform=None):
         if not declarations:
             continue
         folder = owner.parent if owner.stem in {"mod", "lib", "main"} else owner.with_suffix("")
-        spans = inline_mod_spans(text)
+        scopes = [
+            (match.end() - 1, brace_end(text, match.end() - 1), match[1], planner.attributes_before(text, match.start()))
+            for match in planner.MODULE.finditer(text) if match[2] == "{"
+        ]
         for match in declarations:
             name = match[1]
             attrs = planner.attributes_before(text, match.start())
-            enclosing = enclosing_mod_parts(spans, match.start())
-            scope = folder.joinpath(*enclosing)
+            ancestors = [(name, attrs) for start, end, name, attrs in scopes if start < match.start() < end]
+            enclosing = [name for name, _ in ancestors]
+            scope = Path(planner.inline_module_scope(owner, folder, ancestors))
             for rel, platforms in planner.module_paths(attrs):
                 if not platforms or (platform and platform not in platforms):
                     continue
@@ -1464,6 +1550,12 @@ def windows_modules_may_have_tests(prefixes, mod_prefixes, inline):
     return False
 
 
+def uses_platform_test_inputs(text, platform):
+    if platform == "macos":
+        return "primary_keys::" in text
+    return platform == "windows" and re.search(r'include_str!\("[^"]*scripts/(windows/|release/windows-)', text) is not None
+
+
 def scan_source_tree(root, platform):
     planner = planner_cfg_helpers()
     cfg_attr = re.compile(r'#(!?)\[cfg(_attr)?\(([^\]]+)\)\]')
@@ -1477,7 +1569,7 @@ def scan_source_tree(root, platform):
     mod_prefixes = {root.resolve(): {""}} if root.is_file() else resolve_mod_prefixes(root, files, platform)
     for filepath in files:
         text = filepath.read_text(encoding="utf-8")
-        if "cfg" not in text and not (platform == "windows" and "include_str!" in text):
+        if "cfg" not in text and not uses_platform_test_inputs(text, platform):
             continue
         bases = mod_prefixes[filepath.resolve()]
         spans = inline_mod_spans(text)
@@ -1525,7 +1617,7 @@ def scan_source_tree(root, platform):
                 continue
             open_pos = text.find("{", match.end())
             body = brace_body(text, open_pos) if open_pos != -1 else ""
-            if text_has_platform_cfg(body, platform) or (platform == "windows" and re.search(r'include_str!\("[^"]*scripts/(windows/|release/windows-)', body)):
+            if text_has_platform_cfg(body, platform) or uses_platform_test_inputs(body, platform):
                 direct_tests.update((owner, fn_name) for owner in owners(match.start()))
     if platform == "windows" and root.name == "src" and prefixes and "" not in prefixes and not direct_tests:
         if not windows_modules_may_have_tests(prefixes, mod_prefixes, inline):
@@ -2751,7 +2843,7 @@ def build_windows_tests(
     doctests = pack_with_doctests(pack_windows_tests, files, archive, root, pkg_flags, doc_packages, root)
     if prune_stale:
         active.update(path for path in files if path.suffix == ".exe")
-        focused_packages = runtime_pkgs | extra_packages if focused else set()
+        focused_packages = set(runtime_pkgs) if focused else set()
         if run_harnesses in ("all", "mixed"):
             portable = allowed if run_harnesses == "all" else set(portable_packages)
             retired = portable_windows_tests(standard, portable, root)

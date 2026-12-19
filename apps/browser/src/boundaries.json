@@ -194,6 +194,16 @@
       "checks": []
     },
     {
+      "id": "chromium-page-message:pipCaptions",
+      "detected": false,
+      "source": "frame",
+      "guard": "macOS consumes captions locally for the active video PiP session from the main or a known live media frame. JSON is capped at 8192 UTF-16 units and plain text at 1024. A displayed cue stays bound to its sender until cleared.",
+      "checks": [
+        "crates/ardia-engine/src/macos/pip/ACPiPHost.mm",
+        "crates/ardia-engine/tests/pip_document_window.mm"
+      ]
+    },
+    {
       "id": "chromium-page-message:nowPlaying",
       "source": "frame",
       "guard": "Held with a byte cap; drives the media UI only",
@@ -514,7 +524,7 @@
         "crates/ardia-webkit/src/context_menu.rs#pub fn file_stem",
         "crates/ardia-webkit/src/context_menu.rs#pub fn frame_file_name",
         "crates/ardia-webkit/src/context_menu.rs#pub fn png_of_data_url",
-        "crates/ardia-app/src/context_menu_share.rs#fn shared_images_get_a_safe_name_and_only_the_newest_stay",
+        "crates/ardia-app/src/context_menu_share/tests.rs#fn shared_images_get_a_safe_name_and_only_the_newest_stay",
         "crates/ardia-app/src/webkit/context_menu.rs#fn the_shared_hostile_inputs_give_a_plain_png_name_and_decode_only_png_data_urls"
       ]
     },
@@ -1316,7 +1326,7 @@
       "checks": [
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_open_urls.cc#Activation LinkActivation(",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_launch_urls.cc#linux_open_urls::LinkActivation(",
-        "crates/ardia-engine/src/bridge_event.rs#external_links_accept_only_bounded_activation_tokens_and_honor_no_focus",
+        "crates/ardia-engine/src/platform/linux.rs#external_links_accept_only_bounded_activation_tokens_and_honor_no_focus",
         "crates/ardia-app/src/coordinator/tests.rs#external_activation_follows_the_routed_window_unless_focus_is_suppressed",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome ClaimEngine(",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome HandOffAfterSingleton(",
@@ -1454,7 +1464,7 @@
         "crates/ardia-app/src/control_peer/mod.rs#pub fn acts_for_others(&self)",
         "crates/ardia-app/src/control_peer/mod.rs#a_macos_relay_or_code_host_is_never_remembered_by_identifier_team_or_cdhash",
         "crates/ardia-app/tests/integration/control_doorbell.rs#a_relay_or_code_host_can_only_be_let_in_once_and_asks_again_next_time",
-        "crates/ardia-app/tests/integration/control_doorbell.rs#macos_nc_reaching_the_socket_is_named_by_its_signature_and_only_ever_let_in_once"
+        "crates/ardia-app/tests/integration/macos_integration/real_peers.rs#macos_nc_reaching_the_socket_is_named_by_its_signature_and_only_ever_let_in_once"
       ],
       "detected": false
     },
@@ -3781,12 +3791,13 @@
     {
       "id": "engine-bridge:resizeAck",
       "source": "page",
-      "guard": "A page decides how long its own resizes take to acknowledge, so the resizeAck timing is page-influenced. ArdiaCore measures it itself (ResizeAckWatch, from Chromium sending a width change to that same widget's next visual-properties ack, dropped on navigation, renderer exit, hiding or a new main frame, and the first ack after a hide that interrupted a resize is discarded rather than reported); the page never supplies the number. decode_bridge_value drops a resizeAck whose ms is missing, not a number, negative or not finite, and ResizeAcks caps a sample at 60 s and forgets it when the tab navigates to a new document, its renderer exits, it closes or is unbound, and an event overflow forgets every sample (resync) or those of unbound tabs. The only effect is choosing which of two layouts a dock slide uses for that page (held at one width or resized every frame); it never reaches the page, the network or telemetry beyond a bucketed timing",
+      "guard": "A page decides how long its own resizes take to acknowledge, so the resizeAck timing is page-influenced. ArdiaCore measures it itself (ResizeAckWatch, from Chromium sending a width change to that same widget's next visual-properties ack, dropped on navigation, renderer exit, hiding or a new main frame, and the first ack after a hide that interrupted a resize is discarded rather than reported); the page never supplies the number. decode_bridge_value drops a resizeAck whose ms is missing, not a number, negative or not finite, and ResizeAcks caps a sample at 60 s and forgets it when the tab navigates to a new document, its renderer exits, it closes or is unbound, and an event overflow forgets every sample (resync) or those of unbound tabs. Only a page shown alone can use its own timing to skip intermediate layouts during a dock slide. Split panes always resize together independently of page timings. Pages never receive the sample. Only a bucketed timing can reach consented telemetry.",
       "checks": [
         "engine/ardiacore/src/ardia/core/ac_resize_acks.cc#DropPending",
         "crates/ardia-engine/src/bridge_event.rs#\"resizeAck\" => EngineEvent::ResizeAcked",
         "crates/ardia-app/src/resize_acks.rs#LONGEST_ACK",
-        "crates/ardia-ui/src/window/browser_window.rs#fn slowest_resize_ack("
+        "crates/ardia-ui/src/window/dock_motion.rs#fn single_page_resize_ack(",
+        "crates/ardia-ui/src/tests/interactive_motion.rs#fn dock_slide_split_widths_are_independent_of_pane_latency("
       ],
       "detected": false
     },

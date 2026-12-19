@@ -22,7 +22,7 @@ MAC_ONLY = (
     "third_party/gpui/gpui_macos/*", "third_party/gpui/gpui_apple/*",
     "crates/ardia-app/swift/*", "crates/ardia-app/tests/macos_integration/*", "crates/ardia-app/tests/integration/macos_integration/*",
     "crates/ardia-app/tests/macos_harnesses/*",
-    "crates/ardia-engine/tests/appkit_main_thread.rs", "crates/ardia-engine/tests/framework_load.rs",
+    "crates/ardia-engine/tests/appkit_main_thread/*", "crates/ardia-engine/tests/framework_load/*",
     "*/macos/*", "*_macos.rs", "*_mac.rs",
     *MAC_SOURCES,
     "scripts/build-gpui-macos*", "scripts/ci/gpui-film-tools.sh",
@@ -407,7 +407,10 @@ def changed_platforms(text, ranges, brace_end):
 
 def attributes_before(text, offset):
     start = text.rfind("\n", 0, offset) + 1
-    lines = [text[start:offset]]
+    line = text[start:offset]
+    if "{" in line:
+        return line.rsplit("{", 1)[1]
+    lines = [line]
     unclosed = 0
     while start > 0:
         previous = text.rfind("\n", 0, start - 1) + 1
@@ -432,6 +435,16 @@ def attr_builds(attributes):
 
 def attr_allowed_os(attributes):
     return build_platforms(attr_builds(attributes))
+
+
+def inline_module_scope(path, folder, enclosing):
+    scope = folder
+    for index, (name, attributes) in enumerate(enclosing):
+        named = re.search(r'#\[path\s*=\s*"([^"]+)"\s*\]', attributes)
+        if named and not index:
+            scope = os.path.dirname(path)
+        scope = os.path.join(scope, named.group(1) if named else name)
+    return os.path.normpath(scope).replace("\\", "/") if scope else ""
 
 
 def module_path_builds(attributes):
@@ -608,7 +621,7 @@ def module_allowed_os(revision, crate_dir, tree_files, brace_end, *, prefer_prod
         reached[path] = combined
         modules = [(found, attributes_before(text, found.start())) for found in MODULE.finditer(text)]
         inline = [
-            (found.end() - 1, brace_end(text, found.end() - 1), found.group(1), attr_builds(attributes))
+            (found.end() - 1, brace_end(text, found.end() - 1), (found.group(1), attributes), attr_builds(attributes))
             for found, attributes in modules if found.group(2) == "{"
         ]
         for found, attributes in modules:
@@ -616,7 +629,7 @@ def module_allowed_os(revision, crate_dir, tree_files, brace_end, *, prefer_prod
                 continue
             name = found.group(1)
             enclosing = sorted((m for m in inline if m[0] < found.start() < m[1]), key=lambda m: m[0])
-            scope = "/".join(part for part in [folder, *(m[2] for m in enclosing)] if part)
+            scope = inline_module_scope(path, folder, [m[2] for m in enclosing])
             child_allowed = effective
             for m in enclosing:
                 child_allowed = child_allowed & m[3]
@@ -634,7 +647,7 @@ def module_allowed_os(revision, crate_dir, tree_files, brace_end, *, prefer_prod
             parent_dir = os.path.dirname(path)
             inc = os.path.normpath(f"{parent_dir}/{found.group(1)}" if parent_dir else found.group(1)).replace("\\", "/")
             if inc in contents:
-                walk(inc, effective & attr_builds(attributes_before(text, found.start())), folder)
+                walk(inc, effective & attr_builds(attributes_before(text, found.start())), os.path.dirname(inc))
 
     for start in sorted(roots):
         walk(start, ALL_BUILDS, os.path.dirname(start))
@@ -845,7 +858,12 @@ def plan(packages, paths, full=False, changes=None, land=False):
         for path in shared
     )
     linux = full or bool(shared) or "linux" in native
-    desktop_harness = any(path in ("crates/ardia-app/tests/refusal_dialog_attached.rs", "crates/ardia-app-host/tests/fake_engine.rs") for path in shared)
+    desktop_harness = any(
+        path in ("crates/ardia-app/tests/refusal_dialog_attached.rs", "crates/ardia-app-host/tests/fake_engine.rs")
+        or path.startswith("crates/ardia-app-host/tests/fake_engine/")
+        or path.startswith("crates/ardia-app/tests/refusal_dialog/")
+        for path in shared
+    )
     linux_os = workspace or gpui or desktop_harness or "linux" in native
     host_stub = "crates/ardia-app-host/src/unsupported.rs" in paths
     macos_inputs = [
