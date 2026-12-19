@@ -65,13 +65,16 @@ export function settingsOrigin(tree) {
 
 export function codeDrawn({ width, pixels }, origin) {
   let bright = 0;
+  let dark = 0;
   for (let y = origin.y + CODE_BOX.y; y < origin.y + CODE_BOX.y + CODE_BOX.height; y += 1) {
     for (let x = origin.x + CODE_BOX.x; x < origin.x + CODE_BOX.x + CODE_BOX.width; x += 1) {
-      const at = (y * width + x) * 3;
-      if (pixels[at] > 200 && pixels[at + 1] > 200 && pixels[at + 2] > 200) bright += 1;
+      const channels = pixels.subarray((y * width + x) * 3, (y * width + x) * 3 + 3);
+      if (channels.every((value) => value > 200)) bright += 1;
+      if (channels.every((value) => value < 60)) dark += 1;
     }
   }
-  return bright / (CODE_BOX.width * CODE_BOX.height) > 0.15;
+  const area = CODE_BOX.width * CODE_BOX.height;
+  return bright / area > 0.15 && dark / area > 0.15;
 }
 
 export function noWindow(newChecks) {

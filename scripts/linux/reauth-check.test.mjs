@@ -34,20 +34,25 @@ test("viewableWindow and settingsOrigin read xwininfo", () => {
   assert.equal(settingsOrigin('     0x1000001 "New Tab": ("ardia" "ardia")  1280x820+160+90  +160+90\n'), null);
 });
 
-test("codeDrawn tells a drawn code from the Show Code placeholder", () => {
+test("codeDrawn tells a drawn code from the Show Code placeholder in dark and light themes", () => {
   const origin = { x: 5, y: 7 };
   const width = origin.x + CODE_BOX.x + CODE_BOX.width + 5;
-  const frame = (paint) => {
-    const pixels = Buffer.alloc(width * (origin.y + CODE_BOX.y + CODE_BOX.height + 5) * 3, 40);
+  const frame = (background, ink, paint) => {
+    const pixels = Buffer.alloc(width * (origin.y + CODE_BOX.y + CODE_BOX.height + 5) * 3, background);
     for (let y = 0; y < CODE_BOX.height; y += 1) {
       for (let x = 0; x < CODE_BOX.width; x += 1) {
-        if (paint(x, y)) pixels.fill(255, ((origin.y + CODE_BOX.y + y) * width + origin.x + CODE_BOX.x + x) * 3, ((origin.y + CODE_BOX.y + y) * width + origin.x + CODE_BOX.x + x) * 3 + 3);
+        const at = ((origin.y + CODE_BOX.y + y) * width + origin.x + CODE_BOX.x + x) * 3;
+        if (paint(x, y)) pixels.fill(ink, at, at + 3);
       }
     }
     return { width, pixels };
   };
-  assert.equal(codeDrawn(frame((x, y) => (Math.floor(x / 6) + Math.floor(y / 6)) % 2 === 0), origin), true);
-  assert.equal(codeDrawn(frame((x, y) => y > 90 && y < 100 && x > 60 && x < 130), origin), false);
+  const modules = (x, y) => (Math.floor(x / 6) + Math.floor(y / 6)) % 2 === 0;
+  const label = (x, y) => y > 90 && y < 100 && x > 60 && x < 130;
+  assert.equal(codeDrawn(frame(0, 255, modules), origin), true);
+  assert.equal(codeDrawn(frame(40, 235, label), origin), false);
+  assert.equal(codeDrawn(frame(230, 20, label), origin), false);
+  assert.equal(codeDrawn(frame(230, 230, () => true), origin), false);
 });
 
 test("the owner check lines the check reads are the ones linux_reauth.rs writes", () => {
