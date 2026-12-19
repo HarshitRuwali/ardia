@@ -58,6 +58,7 @@ impl AppCoordinator {
         opener: Option<ardia_engine::EngineTabId>,
         disposition: &str,
     ) {
+        self.note_page_of_waiting_window(window, tab);
         self.finish_adopting_offer(tab, true);
         self.on_tab_inserted(window, tab, opener, disposition);
         self.place_adopted_extension_tab(tab);

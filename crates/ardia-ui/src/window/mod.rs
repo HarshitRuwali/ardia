@@ -1,8 +1,10 @@
+pub(crate) mod active_switch;
 mod agent_mark;
 pub mod backdrop;
 pub mod backdrop_fallback;
 pub mod browser_window;
 pub mod caption_buttons;
+pub mod caption_fit;
 pub mod capture;
 mod card_change;
 pub mod chrome;
@@ -25,6 +27,7 @@ pub mod motion;
 pub mod native_views;
 pub mod new_tab_linger;
 pub mod ntp_reveal;
+pub mod overlay_layers;
 pub mod overlay_stage;
 pub mod page_full_screen;
 pub mod page_overlays;

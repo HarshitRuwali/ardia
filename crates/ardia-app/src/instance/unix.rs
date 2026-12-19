@@ -17,6 +17,9 @@ use super::{
     QUEUED_LINK_LIFETIME, forward_lines_before, is_record_name, queueable,
 };
 
+mod forward;
+pub(super) use forward::window;
+
 const QUEUE_VERSION: u64 = 1;
 pub const SYSTEM_ALIASES: &[&str] = &["var", "tmp", "etc"];
 
@@ -407,7 +410,7 @@ pub(super) fn leave_for_later(
         let gone = std::fs::symlink_metadata(&file)
             .is_err_and(|problem| problem.kind() == io::ErrorKind::NotFound);
         return match reply {
-            Ok(Reply::Answered) if gone => delivered(),
+            Ok(Reply::Answered(_)) if gone => delivered(),
             Ok(Reply::Refused { code, message })
                 if code == "unknown_method" || message == crate::control_protocol::CONTROL_OFF =>
             {
@@ -416,7 +419,7 @@ pub(super) fn leave_for_later(
                     return delivered();
                 }
                 let urls: Vec<String> = queueable(&config.open_urls).into_iter().cloned().collect();
-                match forward_confirmed(&mut running, &urls) {
+                match forward::confirmed(&mut running, &urls) {
                     Ok(confirmed) if confirmed == urls.len() => {
                         claim_queued(&file);
                         delivered()
@@ -424,7 +427,7 @@ pub(super) fn leave_for_later(
                     _ => None,
                 }
             }
-            Ok(Reply::Answered) => {
+            Ok(Reply::Answered(_)) => {
                 log::warn!(
                     "the running Ardia reads another launch queue, so it can't take the links"
                 );
@@ -510,7 +513,7 @@ impl RunningArdia {
                 "the running Ardia hung up",
             ));
         }
-        let reply: Value = serde_json::from_str(&line)
+        let mut reply: Value = serde_json::from_str(&line)
             .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
         let answers_this = reply.get("id") == Some(&json!(id));
         let answers_the_connection = reply.get("id").is_none_or(Value::is_null);
@@ -521,8 +524,8 @@ impl RunningArdia {
             ));
         }
         let Some(error) = reply.get("error") else {
-            return if reply.get("result").is_some() {
-                Ok(Reply::Answered)
+            return if let Some(result) = reply.get_mut("result") {
+                Ok(Reply::Answered(result.take()))
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -551,20 +554,9 @@ impl RunningArdia {
 }
 
 enum Reply {
-    Answered,
+    Answered(Value),
     Later,
     Refused { code: String, message: String },
-}
-
-fn forward_confirmed(running: &mut RunningArdia, urls: &[String]) -> io::Result<usize> {
-    let mut confirmed = 0;
-    for (index, url) in urls.iter().enumerate() {
-        match running.ask(index + 1, "open_url", json!({ "url": url }))? {
-            Reply::Answered => confirmed += 1,
-            Reply::Later | Reply::Refused { .. } => break,
-        }
-    }
-    Ok(confirmed)
 }
 
 pub(super) fn is_pipe_disconnected_os(_problem: &io::Error) -> bool {
@@ -576,13 +568,21 @@ pub(super) fn forward_recording(
     urls: &[String],
     deliveries: &mut [LinkDelivery],
     wait: Duration,
+    activation: ardia_engine::LinkActivation,
 ) -> io::Result<()> {
     let stream = connect_patiently(socket, wait)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = io::BufReader::new(stream.try_clone()?);
     let mut writer = stream;
-    forward_lines_before(&mut reader, &mut writer, urls, deliveries, || true);
+    forward_lines_before(
+        &mut reader,
+        &mut writer,
+        urls,
+        deliveries,
+        activation,
+        || true,
+    );
     Ok(())
 }
 
@@ -861,6 +861,7 @@ mod tests {
             open_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
             switches: Vec::new(),
             framework: None,
+            named_engine_dir: None,
             kept_engine_dir: None,
         };
         assert_eq!(
@@ -969,41 +970,44 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn a_system_link_that_isnt_a_root_alias_is_never_followed() {
-        let link = Path::new("/usr/share/zoneinfo");
-        if !std::fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return;
-        }
-        let opened = QueueDir::open(&link.join("America"), false);
-        let Err(problem) = opened else {
-            panic!("a queue folder was opened through a link");
-        };
-        assert!(
-            problem.to_string().contains("zoneinfo") && problem.to_string().contains("link"),
-            "refused at the link itself: {problem}"
-        );
-    }
+    mod system_aliases {
+        use super::*;
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn only_the_root_system_aliases_are_resolved_and_nothing_after_them() {
-        assert_eq!(
-            without_system_alias(Path::new("/var/folders/x/T")),
-            Path::new("/private/var/folders/x/T")
-        );
-        assert_eq!(
-            without_system_alias(Path::new("/tmp/a")),
-            Path::new("/private/tmp/a")
-        );
-        assert_eq!(
-            without_system_alias(Path::new("/usr/share/zoneinfo")),
-            Path::new("/usr/share/zoneinfo"),
-            "only a root alias, never a link deeper down"
-        );
-        assert_eq!(
-            without_system_alias(Path::new("/Users/me/var/x")),
-            Path::new("/Users/me/var/x")
-        );
+        #[test]
+        fn a_system_link_that_isnt_a_root_alias_is_never_followed() {
+            let link = Path::new("/usr/share/zoneinfo");
+            if !std::fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return;
+            }
+            let opened = QueueDir::open(&link.join("America"), false);
+            let Err(problem) = opened else {
+                panic!("a queue folder was opened through a link");
+            };
+            assert!(
+                problem.to_string().contains("zoneinfo") && problem.to_string().contains("link"),
+                "refused at the link itself: {problem}"
+            );
+        }
+
+        #[test]
+        fn only_the_root_system_aliases_are_resolved_and_nothing_after_them() {
+            assert_eq!(
+                without_system_alias(Path::new("/var/folders/x/T")),
+                Path::new("/private/var/folders/x/T")
+            );
+            assert_eq!(
+                without_system_alias(Path::new("/tmp/a")),
+                Path::new("/private/tmp/a")
+            );
+            assert_eq!(
+                without_system_alias(Path::new("/usr/share/zoneinfo")),
+                Path::new("/usr/share/zoneinfo"),
+                "only a root alias, never a link deeper down"
+            );
+            assert_eq!(
+                without_system_alias(Path::new("/Users/me/var/x")),
+                Path::new("/Users/me/var/x")
+            );
+        }
     }
 }

@@ -33,6 +33,11 @@ pub fn ns_window_ptr(window: &gpui::Window) -> Option<*mut AnyObject> {
     (!ns_window.is_null()).then_some(ns_window)
 }
 
+pub(crate) fn sheet_parent(window: &gpui::Window) -> Option<ardia_engine::NativeWindow> {
+    let ns_window = ns_window_ptr(window)?;
+    unsafe { ardia_engine::macos::retain_window(ns_window.cast()) }
+}
+
 pub fn ns_window_of(window: &gpui::Window) -> Option<Retained<AnyObject>> {
     let ns_window = ns_window_ptr(window)?;
     unsafe { Retained::retain(ns_window) }
@@ -330,7 +335,7 @@ pub fn corner_sample(window: &gpui::Window) -> Option<CornerSample> {
 }
 
 pub fn request_hidden_frame(window: &mut gpui::Window) {
-    window.draw_this_turn();
+    window.redraw_this_turn();
 }
 
 pub fn keep_above_other_apps(window: &mut gpui::Window) -> bool {

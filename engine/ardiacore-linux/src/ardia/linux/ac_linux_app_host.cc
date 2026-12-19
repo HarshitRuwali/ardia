@@ -3,7 +3,6 @@
 #include <dlfcn.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -25,6 +24,7 @@
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
+#include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
@@ -159,9 +159,9 @@
 #include "net/http/http_response_headers.h"
 #include "net/ssl/ssl_connection_status_flags.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
-#include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/aura/client/capture_client.h"
 #include "ui/aura/env.h"
 #include "ui/aura/window.h"
 #include "ui/base/base_window.h"
@@ -171,9 +171,9 @@
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/compositor/compositor.h"
 #include "ui/events/event.h"
 #include "ui/events/event_handler.h"
-#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
@@ -306,6 +306,7 @@ const char* HostedPageWindowClass(const BrowserWindowInterface* browser) {
 constexpr base::TimeDelta kOfferDeadline = base::Seconds(30);
 constexpr base::TimeDelta kTerminateCheckInterval = base::Seconds(30);
 using ardia::desktop::ErrorDict;
+using ardia::desktop::KeyEventDict;
 using ardia::desktop::OkDict;
 using ardia::desktop::OptionalIntArg;
 using ardia::desktop::RunEngineServiceCall;
@@ -319,64 +320,6 @@ void RunLinuxTabMediaCommand(content::WebContents* contents,
                                          args.FindDouble("seconds"),
                                          LinuxReportedVideoFrame(contents));
   std::move(reply).Run(base::Value(OkDict()));
-}
-
-std::string KeyboardText(
-    const std::array<char16_t, blink::WebKeyboardEvent::kTextLengthCap>& text) {
-  size_t length = 0;
-  while (length < text.size() && text[length] != 0) {
-    ++length;
-  }
-  return base::UTF16ToUTF8(std::u16string_view(text.data(), length));
-}
-
-uint32_t KeyModifiersOf(int blink_modifiers) {
-  uint32_t result = 0;
-  if (blink_modifiers & blink::WebInputEvent::kCapsLockOn) {
-    result |= 1u << 16;
-  }
-  if (blink_modifiers & blink::WebInputEvent::kShiftKey) {
-    result |= 1u << 17;
-  }
-  if (blink_modifiers & blink::WebInputEvent::kControlKey) {
-    result |= 1u << 18;
-  }
-  if (blink_modifiers & blink::WebInputEvent::kAltKey) {
-    result |= 1u << 19;
-  }
-  if (blink_modifiers & blink::WebInputEvent::kMetaKey) {
-    result |= 1u << 20;
-  }
-  if (blink_modifiers & blink::WebInputEvent::kIsKeyPad) {
-    result |= 1u << 21;
-  }
-  return result;
-}
-
-base::DictValue KeyEventDict(const input::NativeWebKeyboardEvent& event,
-                             const char* kind) {
-  std::string characters = KeyboardText(event.text);
-  std::string unmodified = KeyboardText(event.unmodified_text);
-  if (unmodified.empty()) {
-    if (event.windows_key_code == ui::VKEY_ESCAPE) {
-      unmodified = "\x1b";
-    } else {
-      unmodified = characters;
-    }
-  }
-  if (characters.empty() && event.windows_key_code == ui::VKEY_ESCAPE) {
-    characters = "\x1b";
-  }
-  base::DictValue key_event;
-  key_event.Set("kind", kind);
-  key_event.Set("keyCode", event.windows_key_code);
-  key_event.Set("characters", std::move(characters));
-  key_event.Set("charactersIgnoringModifiers", std::move(unmodified));
-  key_event.Set("modifiers", static_cast<int>(KeyModifiersOf(event.GetModifiers())));
-  key_event.Set(
-      "isRepeat",
-      (event.GetModifiers() & blink::WebInputEvent::kIsAutoRepeat) != 0);
-  return key_event;
 }
 
 std::vector<PageHoleCut> PageHoleCutsOf(const base::ListValue* holes) {
@@ -1364,13 +1307,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const bool window_requested = ardia::TakeLinuxWindowRequest();
-    base::ListValue urls;
-    for (std::string& url : ardia::TakeLinuxOpenUrls()) {
-      urls.Append(std::move(url));
-    }
-    if (!urls.empty()) {
+    for (auto& batch : ardia::TakeLinuxOpenUrls()) {
+      base::ListValue urls;
+      for (auto& url : batch.urls) urls.Append(std::move(url));
       base::DictValue payload;
       payload.Set("event", "openUrls");
+      if (batch.activation.background) payload.Set("focus", false);
+      if (!batch.activation.token.empty()) payload.Set("activationToken", std::move(batch.activation.token));
       payload.Set("urls", std::move(urls));
       Emit("bridge", std::move(payload));
     }
@@ -1401,6 +1344,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string shown;
     FrameRect place;
     bool app_owned_placement = false;
+    bool page_compositor_paused = false;
     bool shaped = false;
     uint64_t placement_window = 0;
     std::optional<PagePlacement> placement;
@@ -1878,6 +1822,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted.shaped = true;
   }
 
+  static ui::Compositor* PageCompositor(Browser* browser) {
+    ui::BaseWindow* window = browser->GetWindow();
+    views::Widget* widget =
+        window ? views::Widget::GetWidgetForNativeWindow(window->GetNativeWindow())
+               : nullptr;
+    return widget ? widget->GetCompositor() : nullptr;
+  }
+
   void NoteShownTabLeft(Browser* browser, content::WebContents* shown) {
     extension_windows_.TabHidden(shown);
     NoteTabShownByHost(shown, false);
@@ -1888,7 +1840,23 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
+  static void ReleaseBrowserCapture(Browser* browser) {
+    ui::BaseWindow* window = browser ? browser->GetWindow() : nullptr;
+    aura::Window* native = window ? window->GetNativeWindow() : nullptr;
+    aura::Window* root = native ? native->GetRootWindow() : nullptr;
+    aura::client::CaptureClient* capture_client =
+        root ? aura::client::GetCaptureClient(root) : nullptr;
+    if (!capture_client) {
+      return;
+    }
+    aura::Window* capture = capture_client->GetCaptureWindow();
+    if (capture && root->Contains(capture)) {
+      capture_client->ReleaseCapture(capture);
+    }
+  }
+
   void HidePage(Browser* browser, HostedBrowser& hosted, bool reparent_to_root) {
+    ReleaseBrowserCapture(browser);
     if (hosted.parent != 0) {
       auto wanted = keyboard_wanted_.find(hosted.parent);
       if (wanted != keyboard_wanted_.end() && wanted->second == hosted.shown) {
@@ -1896,6 +1864,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     if (content::WebContents* shown = FindTab(hosted.shown)) {
+      if (IsRunningOnWayland() && hosted.app_owned_placement && !reparent_to_root) {
+        if (auto* compositor = PageCompositor(browser);
+            compositor && compositor->IsVisible()) {
+          hosted.page_compositor_paused = true;
+          compositor->SetVisible(false);
+        }
+      }
       NoteShownTabLeft(browser, shown);
     }
     hosted.shown.clear();
@@ -2212,6 +2187,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
     const bool was_left = ShownByHost(contents) == false;
     NoteTabShownByHost(contents, true);
     contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+    if (std::exchange(hosted.page_compositor_paused, false)) {
+      if (auto* compositor = PageCompositor(browser)) {
+        compositor->SetVisible(true);
+        compositor->ScheduleFullRedraw();
+      }
+    }
     NoteAppTabReturnedForAutoPictureInPicture(contents, was_left);
     extension_windows_.TabShown(parent, contents);
     return OkDict();
@@ -2916,13 +2897,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ResolveDesktopProfile(
         StringArg(args, "profile"), false,
         base::BindOnce(&LinuxAppHost::FinishOpenExtensionView,
-                       weak_factory_.GetWeakPtr(), key, url,
+                       weak_factory_.GetWeakPtr(), key,
+                       StringArg(args, "source"), url,
                        kind == "popup" ? AppExtensionViewKind::kPopup
                                        : AppExtensionViewKind::kSidePanel,
                        window_handle, std::move(reply)));
   }
 
   void FinishOpenExtensionView(std::string key,
+                               std::string source,
                                GURL url,
                                AppExtensionViewKind kind,
                                uint64_t window_handle,
@@ -2940,7 +2923,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
       reply.SendError("tab key already in use");
       return;
     }
-    Browser* browser = ShownBrowserIn(window_handle, profile);
+    Browser* browser = ardia::desktop::ExtensionViewBrowser(
+        hosted_, extension_view_browsers_, window_handle, profile, source,
+        BrowserOf(FindTab(source)), kind == AppExtensionViewKind::kPopup);
     if (!browser) {
       reply.SendDict(base::DictValue().Set("tab", base::Value()));
       return;
@@ -2985,27 +2970,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
-  Browser* ShownBrowserIn(uint64_t window_handle, Profile* profile) const {
-    if (auto acted = extension_view_browsers_.find(window_handle);
-        acted != extension_view_browsers_.end()) {
-      auto found = hosted_.find(acted->second);
-      if (found != hosted_.end() && found->second.parent == window_handle &&
-          !found->second.shown.empty() &&
-          acted->second->GetProfile() == profile) {
-        return acted->second;
-      }
-    }
-    for (const auto& [browser, hosted] : hosted_) {
-      if (hosted.parent == window_handle && !hosted.shown.empty() &&
-          browser->GetProfile() == profile) {
-        return browser;
-      }
-    }
-    return nullptr;
-  }
-
   Browser* ExistingBrowserIn(uint64_t window_handle, Profile* profile) const {
-    if (Browser* shown = ShownBrowserIn(window_handle, profile)) {
+    if (Browser* shown = ardia::desktop::ShownBrowserIn(
+            hosted_, extension_view_browsers_, window_handle, profile)) {
       return shown;
     }
     for (const auto& [browser, hosted] : hosted_) {

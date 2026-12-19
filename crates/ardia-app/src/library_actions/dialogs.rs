@@ -1,15 +1,9 @@
-#[cfg(not(target_os = "macos"))]
-#[path = "dialogs/gpui.rs"]
-mod platform;
-#[cfg(target_os = "macos")]
-#[path = "dialogs/macos.rs"]
+#[cfg_attr(target_os = "macos", path = "dialogs/macos.rs")]
 mod platform;
 
 use ardia_state::WindowId;
 use ardia_ui::{Confirmation, NativeMenuItem};
 use futures::channel::oneshot;
-#[cfg(target_os = "macos")]
-pub(crate) use platform::sheet_parent;
 
 use crate::coordinator::AppCoordinator;
 

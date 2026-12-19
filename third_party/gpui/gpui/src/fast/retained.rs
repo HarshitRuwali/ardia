@@ -16,6 +16,8 @@
 //! shifted to where the copy landed, so that any of them can be drawn again
 //! on its own later, when what is around it has to be built.
 
+mod clip;
+
 use crate::fast::dependencies::{DependencyRecording, RecordedDependencies, RenderDependencies};
 use crate::fast::splice::{Prebuilt, Rebuild, Splice, SplicedPrepaint};
 use crate::window::{PaintIndex, PrepaintStateIndex};
@@ -32,8 +34,11 @@ use std::{any::TypeId, cell::RefCell, mem, ops::Range, rc::Rc};
 /// Starts drawing a window's roots: its phase timing, and the views marked
 /// dirty for what they read. See [`Window::mark_changed_retained_views_dirty`].
 #[inline(always)]
-pub(crate) fn begin_frame(window: &mut Window, cx: &App) {
+pub(crate) fn begin_frame(window: &mut Window, cx: &mut App) {
+    let ambient = crate::fast::dependencies::AmbientWindowState::of(window, cx);
+    ambient.stamp_changes_since(window.retained_state.ambient_window.replace(ambient), cx);
     window.retained_state.updates_at_frame_start = cx.entities.access_log.update_generation();
+    window.retained_state.globals_at_frame_start = cx.global_generation();
     window.fast_layout.phase_times.begin();
     crate::fast::a11y::new_frame(window);
     let font_generation = window.text_system.layout_index().font_generation;
@@ -85,6 +90,7 @@ pub(crate) fn enclosing_retained(window: &Window) -> EnclosingRetained {
 
 #[derive(Default)]
 pub(crate) struct RetainedSubtrees {
+    stationary: Option<(usize, Rc<clip::ClipSeed>)>,
     empty_dependencies: RenderDependencies,
     empty_hovers: Rc<[(HitboxId, bool)]>,
     empty_layout_keys: Rc<[u64]>,
@@ -296,6 +302,8 @@ pub(crate) struct RetainedState {
     /// Room to sort out the layout keys a spliced view keeps, kept from one
     /// splice to the next. See [`crate::fast::splice`].
     pub(crate) splice_keys: FxHashSet<u64>,
+    pub(crate) retryable_splice: bool,
+    pub(crate) splice_layer_undo: Vec<crate::fast::layers::reuse::UndoPrepaint>,
     /// Where in the write generation each view rendered this frame began to
     /// render: what it writes from then on is part of building it, not a
     /// change of what it read. See [`note_rendering`].
@@ -313,6 +321,8 @@ pub(crate) struct RetainedState {
     /// scroll layers cannot be reused from earlier frames.
     pub(crate) font_generation: Option<usize>,
     pub(crate) updates_at_frame_start: u64,
+    pub(crate) ambient_window: Option<crate::fast::dependencies::AmbientWindowState>,
+    pub(crate) globals_at_frame_start: u64,
 }
 
 impl RetainedState {
@@ -330,11 +340,15 @@ impl RetainedState {
             notified_entities: FxHashSet::default(),
             view_retention: std::env::var("GPUI_VIEW_RETENTION").map_or(true, |value| value != "0"),
             splice_keys: FxHashSet::default(),
+            retryable_splice: false,
+            splice_layer_undo: Vec::new(),
             rendering_since: FxHashMap::default(),
             render_writes: FxHashMap::default(),
             installed_input_focus: None,
             font_generation: None,
             updates_at_frame_start: 0,
+            ambient_window: None,
+            globals_at_frame_start: 0,
         }
     }
 
@@ -473,6 +487,7 @@ impl PaintIndex {
 
 impl RetainedSubtrees {
     pub(crate) fn clear(&mut self) {
+        self.stationary = None;
         for record in self.records.drain(..) {
             let RetainedSubtree {
                 mut context,
@@ -745,7 +760,6 @@ impl Window {
     fn reusable_record(&self, id: &GlobalElementId, cx: &App, cached: bool) -> Option<usize> {
         if self.refreshing
             || self.is_view_caching_disabled()
-            || cx.has_active_drag()
             || crate::fast::a11y::stale(&self.a11y)
             || self.fonts_stale()
             || self.is_inspector_picking(cx)
@@ -963,6 +977,7 @@ impl Window {
             self.rendered_frame.retained.records[previous].rem_dependent,
         );
         self.reuse_prepaint(prepaint_range.clone());
+        self.keep_splice_replay_source(&prepaint_range, &start);
         let end = self.prepaint_index();
         if !layout_reused {
             cx.replay_dependencies(&self.rendered_frame.retained.records[previous].dependencies);
@@ -1056,9 +1071,30 @@ impl Window {
         anchor
     }
 
+    fn keep_cached_layout_states(&mut self, previous: usize, index: usize) {
+        let source = &self.rendered_frame.retained.records[previous];
+        let record = &mut self.next_frame.retained.records[index];
+        if !source.cached
+            && let Some(layout) = &source.layout
+        {
+            let states = &mut self.next_frame.accessed_element_states;
+            states.extend_from_slice(&layout.element_states);
+            record.prepaint_range.end.accessed_element_states_index = states.len();
+        }
+        record.cached = true;
+    }
+
     /// Draws the subtree whose prepaint [`Window::reuse_retained_prepaint`]
     /// drew again as far as its paint goes.
     pub(crate) fn reuse_retained_paint(&mut self, index: usize) {
+        self.replay_retained_paint(index, None);
+    }
+
+    fn replay_retained_paint(
+        &mut self,
+        index: usize,
+        clip: Option<(&crate::SceneSnapshot, Bounds<crate::ScaledPixels>)>,
+    ) {
         let record = &self.next_frame.retained.records[index];
         let PaintStatus::Pending { .. } = record.paint else {
             return;
@@ -1075,10 +1111,19 @@ impl Window {
         crate::geometry::restore_rems_read(record.rem_dependent);
 
         let start = self.paint_index();
-        self.reuse_paint(source.clone());
+        if let Some((scene, bounds)) = clip {
+            self.reuse_paint_metadata(source.clone());
+            self.next_frame.scene.replay_snapshot_translated(
+                scene,
+                crate::Point::default(),
+                bounds,
+            );
+        } else {
+            self.reuse_paint(source.clone());
+        }
         let end = self.paint_index();
         let expected = source.end.shifted(&source.start, &start);
-        let drifted = !self.scene_replay_drift.is_empty();
+        let drifted = clip.is_some() || !self.scene_replay_drift.is_empty();
         let copied_whole = end == expected && !drifted;
         #[cfg(debug_assertions)]
         {
@@ -1657,7 +1702,7 @@ pub(crate) fn begin_deferred_paint(
 /// last frame, and a cached view in it would be built again on the next frame
 /// that builds the deferred draw, though nothing it reads changed.
 #[derive(Clone, Default)]
-pub(crate) struct DeferredRecords(Range<usize>);
+pub(crate) struct DeferredRecords(pub(super) Range<usize>);
 
 /// The prepaint of one deferred draw, for the records it leaves to be noted
 /// as its own. See [`DeferredRecords`].
@@ -2236,9 +2281,12 @@ impl<V: View> ViewElement<V> {
                     if window.retained_context_matches(previous, bounds)
                         && window.splice_layout_holds(&splice)
                     {
-                        return window.splice_prepaint(global_id, splice, cx);
+                        if let Some(prepaint) = window.splice_prepaint(global_id, splice, cx) {
+                            return prepaint;
+                        }
+                    } else {
+                        window.abandon_splice(splice);
                     }
-                    window.abandon_splice(splice);
                     self.build_at_retained_layout(previous, global_id, bounds, window, cx)
                 }
                 ViewLayout::Cached {
@@ -2255,12 +2303,15 @@ impl<V: View> ViewElement<V> {
                             self.cached_style.as_ref(),
                             layout.as_ref().and_then(|layout| layout.parent_layout_key),
                         );
-                        let prepaint = window.splice_prepaint(global_id, splice, cx);
-                        if let ViewPrepaint::Spliced(spliced) = &prepaint {
-                            window.next_frame.retained.records[spliced.index()].rebuild =
-                                rebuild.map(Rc::new);
+                        let previous = splice.previous();
+                        if let Some(prepaint) = window.splice_prepaint(global_id, splice, cx) {
+                            if let ViewPrepaint::Spliced(spliced) = &prepaint {
+                                window.keep_cached_layout_states(previous, spliced.index());
+                                window.next_frame.retained.records[spliced.index()].rebuild =
+                                    rebuild.map(Rc::new);
+                            }
+                            return prepaint;
                         }
-                        return prepaint;
                     }
                     if !window.dirty_views.contains(&entity_id)
                         && let Some(previous) = window.reusable_cached(global_id, cx)
@@ -2272,6 +2323,7 @@ impl<V: View> ViewElement<V> {
                             layout.as_ref().and_then(|layout| layout.parent_layout_key),
                         );
                         let index = window.reuse_retained_prepaint(previous, false, cx);
+                        window.keep_cached_layout_states(previous, index);
                         note_view_cache_hit(window, entity_id);
                         // Cached paint can survive a changed element path, but
                         // its style node was requested again at the new path.

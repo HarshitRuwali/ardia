@@ -2387,9 +2387,11 @@ impl PlatformWindow for WaylandWindow {
 
     fn activate_with_token(&self, token: &str) {
         let state = self.borrow();
-        if let Some(activation) = &state.globals.activation {
-            activation.activate(token.to_owned(), &state.surface);
-        }
+        super::client::activate_surface(
+            state.globals.activation.as_ref(),
+            token.to_owned(),
+            &state.surface,
+        );
     }
 
     fn request_attention(&self) {}
@@ -2528,6 +2530,10 @@ impl PlatformWindow for WaylandWindow {
 
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
         self.0.set_focused_native_view(id);
+    }
+
+    fn native_view_frame_shown(&self, id: gpui::NativeViewId) -> Option<bool> {
+        self.0.native_views.frame_shown(id)
     }
 
     fn native_view_placements_shown(&self) -> bool {

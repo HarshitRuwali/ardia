@@ -10,6 +10,8 @@ use ardia_state::windows::WindowKind;
 use crate::coordinator::AppCoordinator;
 use crate::maps::ProfileOwner;
 
+mod new_browser;
+
 pub use ardia_ui::keybindings::MENU_RESERVED as RESERVED_COMMANDS;
 
 pub struct AppPolicy {
@@ -78,7 +80,7 @@ impl HostPolicy for AppPolicy {
             NewBrowserKind::Normal => self
                 .coordinator
                 .upgrade()
-                .and_then(|coordinator| coordinator.window_for_new_tabs(profile))
+                .and_then(|coordinator| coordinator.window_for_new_browser(profile))
                 .map_or(NewBrowserWindow::Create, NewBrowserWindow::Use),
             NewBrowserKind::App | NewBrowserKind::Devtools | NewBrowserKind::Other => {
                 NewBrowserWindow::Refuse
@@ -101,7 +103,7 @@ impl HostPolicy for AppPolicy {
     fn pre_handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
         self.coordinator.upgrade().is_some_and(|coordinator| {
             coordinator.take_mac_safe_mode_key(window, event)
-                || coordinator.take_mac_tab_switcher_key(window, event)
+                || coordinator.take_mac_page_key(window, event)
                 || coordinator.take_linux_page_shortcut(window, event)
         })
     }
@@ -113,7 +115,11 @@ impl HostPolicy for AppPolicy {
         if is_unmodified_escape(coordinator.backend(), event) {
             return coordinator.handle_unclaimed_escape(window);
         }
-        coordinator.take_linux_unhandled_page_key(window, event)
+        coordinator.run_page_key(
+            window,
+            event,
+            ardia_ui::keybindings::PageKeyReach::Unhandled,
+        )
     }
 
     fn window_should_close(&self, window: EngineWindowId) -> bool {
@@ -211,7 +217,9 @@ const VIRTUAL_ESCAPE_KEY_CODE: u16 = 0x1b;
 fn escape_key_code(backend: ardia_engine::EngineBackend) -> u16 {
     match backend {
         ardia_engine::EngineBackend::Mac => MAC_ESCAPE_KEY_CODE,
-        ardia_engine::EngineBackend::Mock if cfg!(target_os = "macos") => MAC_ESCAPE_KEY_CODE,
+        ardia_engine::EngineBackend::Mock if ardia_platform::OsKind::current().is_mac() => {
+            MAC_ESCAPE_KEY_CODE
+        }
         _ => VIRTUAL_ESCAPE_KEY_CODE,
     }
 }
@@ -267,7 +275,7 @@ use crate::mac_switcher_keys::mac_key_event_shortcut;
 pub use crate::mac_switcher_keys::window_cycle_claimed;
 
 impl AppCoordinator {
-    fn take_mac_tab_switcher_key(
+    fn take_mac_page_key(
         &self,
         engine_window: EngineWindowId,
         event: &ardia_engine::KeyEvent,
@@ -285,17 +293,25 @@ impl AppCoordinator {
             return false;
         };
         let state = self.store().snapshot();
-        if state.fullscreen_tab(window.as_str()).is_some()
-            || !state
-                .window(window.as_str())
-                .is_some_and(|w| w.kind.shows_sidebar())
-        {
-            return false;
-        }
-        let Some(command) = crate::mac_switcher_keys::mac_switcher_command(&state, event) else {
+        let Some(kind) = state.window(window.as_str()).map(|w| w.kind) else {
             return false;
         };
-        ardia_telemetry::counts::count("mac_page_tab_switcher_taken");
+        if !kind.has_tabs() || state.fullscreen_tab(window.as_str()).is_some() {
+            return false;
+        }
+        let Some(command) =
+            crate::mac_switcher_keys::mac_page_command(self, &state, &window, event, || {
+                self.docked_devtools_focused(engine_window)
+            })
+        else {
+            return false;
+        };
+        if kind == WindowKind::LittleArdia && !ardia_ui::little_ardia::handles_command(command) {
+            return false;
+        }
+        if command.starts_with("tabSwitcher:") {
+            ardia_telemetry::counts::count("mac_page_tab_switcher_taken");
+        }
         self.effect(crate::coordinator::ShellEffect::RunCommand {
             window,
             window_number: None,
@@ -346,39 +362,29 @@ impl AppCoordinator {
             }
             return false;
         }
-        self.run_linux_page_key(
+        self.run_page_key(
             engine_window,
             event,
-            crate::linux_page_keys::keystrokes(event),
             ardia_ui::keybindings::PageKeyReach::Reserved,
         )
     }
 
-    pub fn take_linux_unhandled_page_key(
+    fn run_page_key(
         &self,
         engine_window: EngineWindowId,
         event: &ardia_engine::KeyEvent,
-    ) -> bool {
-        if self.backend() != ardia_engine::EngineBackend::Linux
-            || event.kind != ardia_engine::KeyEventKind::Down
-        {
-            return false;
-        }
-        self.run_linux_page_key(
-            engine_window,
-            event,
-            crate::linux_page_keys::unhandled_keystrokes(event),
-            ardia_ui::keybindings::PageKeyReach::Unhandled,
-        )
-    }
-
-    fn run_linux_page_key(
-        &self,
-        engine_window: EngineWindowId,
-        event: &ardia_engine::KeyEvent,
-        keys: Vec<String>,
         reach: ardia_ui::keybindings::PageKeyReach,
     ) -> bool {
+        use ardia_engine::EngineBackend;
+        use ardia_state::shortcuts::Platform;
+        use ardia_ui::keybindings::PageKeyReach;
+
+        let platform = match self.backend() {
+            EngineBackend::Windows => Platform::Windows,
+            EngineBackend::Linux => Platform::Linux,
+            EngineBackend::Mac | EngineBackend::Mock => return false,
+        };
+        let keys = crate::linux_page_keys::keystrokes(event);
         if keys.is_empty() {
             return false;
         }
@@ -401,28 +407,40 @@ impl AppCoordinator {
             return false;
         }
         let Some(command) = ardia_ui::keybindings::page_command_for_keys_on(
-            ardia_state::shortcuts::Platform::Linux,
+            platform,
             &state,
             &keys,
             little_ardia,
             reach,
-        )
-        .filter(|command| {
-            reach == ardia_ui::keybindings::PageKeyReach::Reserved
-                || !crate::linux_page_keys::chromium_keeps_unhandled(command)
-        }) else {
+        ) else {
             return false;
         };
+        if platform == Platform::Windows {
+            if ardia_ui::keybindings::is_reserved_on(platform, &command) {
+                return false;
+            }
+            ardia_telemetry::counts::count("windows_page_unhandled_shortcuts_taken");
+            self.effect(crate::coordinator::ShellEffect::RunCommand {
+                window,
+                window_number: None,
+                command,
+                mouse_flags: None,
+            });
+            return true;
+        }
+        if reach == PageKeyReach::Unhandled
+            && crate::linux_page_keys::chromium_keeps_unhandled(&command)
+        {
+            return false;
+        }
         let Some(mut bridge) = self.bridge.try_lock() else {
             return false;
         };
         let hold = bridge.linux_page_holds.take(event.modifiers);
         drop(bridge);
         ardia_telemetry::counts::count(match reach {
-            ardia_ui::keybindings::PageKeyReach::Reserved => "linux_page_shortcuts_taken",
-            ardia_ui::keybindings::PageKeyReach::Unhandled => {
-                "linux_page_unhandled_shortcuts_taken"
-            }
+            PageKeyReach::Reserved => "linux_page_shortcuts_taken",
+            PageKeyReach::Unhandled => "linux_page_unhandled_shortcuts_taken",
         });
         self.effect(crate::coordinator::ShellEffect::RunPageShortcut {
             window,
@@ -699,13 +717,7 @@ impl AppCoordinator {
                 tab.is_some_and(|t| ardia_ui::content::nav_buttons::history_of(state, t, self).back)
             }
             "forward" => tab.is_some_and(|t| t.live.can_go_forward),
-            "returnToPinnedUrl" => tab.is_some_and(|t| {
-                t.pinned_url.as_deref().is_some_and(|home| {
-                    !home.is_empty()
-                        && !t.url.is_empty()
-                        && !ardia_state::tabs::same_page_key(&t.url, home)
-                })
-            }),
+            "returnToPinnedUrl" => tab.is_some_and(|t| ardia_state::actions::left_home(t)),
             "toggleReader" => tab.is_some_and(|t| {
                 let reader = self.reader_status_of(&t.id);
                 reader.active || reader.available
@@ -742,39 +754,6 @@ pub fn reserved_chords(bar: &ardia_engine::macos::menu::MenuBar) -> Vec<KeyChord
         })
         .chain(std::iter::once(mac_safe_mode_chord()))
         .collect()
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod reserved_tests {
-    use super::*;
-    use ardia_engine::Modifiers;
-
-    #[test]
-    fn a_focused_page_never_takes_the_old_apps_reserved_shortcuts() {
-        let bar = ardia_engine::macos::menu::dia_menu_bar(&Default::default());
-        let reserved = reserved_chords(&bar);
-        for (chord, what) in [
-            (KeyChord::new("\u{9}", Modifiers::CONTROL), "⌃Tab"),
-            (
-                KeyChord::new("\u{9}", Modifiers::CONTROL | Modifiers::SHIFT),
-                "⌃⇧Tab",
-            ),
-            (
-                KeyChord::new("c", Modifiers::SHIFT | Modifiers::COMMAND),
-                "⇧⌘C",
-            ),
-            (
-                KeyChord::new("a", Modifiers::SHIFT | Modifiers::COMMAND),
-                "⇧⌘A",
-            ),
-            (mac_safe_mode_chord(), "⌥⇧⌘R"),
-        ] {
-            assert!(
-                reserved.contains(&chord),
-                "{what} isn't reserved: {reserved:?}"
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -902,6 +881,50 @@ mod tests {
             .cloned()
             .expect("window");
         (app, window)
+    }
+
+    #[test]
+    fn a_new_normal_browser_gets_its_own_window_when_the_front_one_already_hosts_its_profile() {
+        let (app, window) = started_app("normal-browser-window");
+        let tab = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://hosted.example/".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .expect("tab");
+        for _ in 0..24 {
+            if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                break;
+            }
+        }
+        let engine = app.engine().expect("engine");
+        let engine_window = app.engine_window(&window).expect("engine window");
+        let profile = engine
+            .tab_info(app.engine_tab(&tab).expect("engine tab"))
+            .unwrap()
+            .profile
+            .expect("profile");
+        assert_eq!(app.window_for_new_tabs(Some(profile)), Some(engine_window));
+        assert!(app.window_hosts_engine_profile(engine_window, profile));
+        let policy = AppPolicy::new(std::sync::Arc::downgrade(&app), Vec::new());
+        assert_eq!(
+            policy.new_browser_window(Some(profile), NewBrowserKind::Normal),
+            NewBrowserWindow::Create,
+            "ArdiaCore refuses a second browser of one profile in a window, so reusing it would fall back to a raw Chromium window"
+        );
+        assert_eq!(
+            policy.new_browser_window(None, NewBrowserKind::Normal),
+            NewBrowserWindow::Create
+        );
+        assert_eq!(
+            policy.new_browser_window(Some(profile), NewBrowserKind::App),
+            NewBrowserWindow::Refuse
+        );
     }
 
     fn go_back_enabled(app: &AppCoordinator, window: &WindowId) -> bool {

@@ -409,7 +409,7 @@ fn close_in(
         }
         if !answer.confirmed {
             return finish(Err(refused(format!(
-                "Window {w} stayed open: closing it was cancelled."
+                "Window {w} stayed open: closing it was canceled."
             ))));
         }
         let _ = crate::close_warnings::without_warnings(|| {
@@ -419,18 +419,17 @@ fn close_in(
     });
 }
 
-#[cfg(target_os = "macos")]
 fn question_poll() -> futures::channel::oneshot::Receiver<()> {
-    let (done, wait) = futures::channel::oneshot::channel();
-    crate::counted::main_queue::later_under(crate::counted::token(), POLL, move || {
-        let _ = done.send(());
-    });
-    wait
-}
-
-#[cfg(not(target_os = "macos"))]
-fn question_poll() -> futures::channel::oneshot::Receiver<()> {
-    timer(POLL)
+    cfg_select! {
+        target_os = "macos" => {
+            let (done, wait) = futures::channel::oneshot::channel();
+            crate::counted::main_queue::later_under(crate::counted::token(), POLL, move || {
+                let _ = done.send(());
+            });
+            wait
+        }
+        _ => timer(POLL),
+    }
 }
 
 fn closing_tabs(c: &AppCoordinator, window: &WindowId) -> bool {
@@ -461,7 +460,7 @@ fn watch_close(c: &AppCoordinator, window: WindowId, serving: Serving, done: Don
             }
             if !closing_tabs(&coordinator, &window) {
                 return done(Err(refused(format!(
-                    "Window {window} stayed open: closing it was cancelled."
+                    "Window {window} stayed open: closing it was canceled."
                 ))));
             }
             if !serving.serving() {

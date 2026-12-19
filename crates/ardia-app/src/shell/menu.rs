@@ -1,7 +1,11 @@
-use super::{App, AppCoordinator, MenuCommand, Shell, ShellMode, UnboundedReceiver, WindowId};
+use crate::shell::{
+    App, AppCoordinator, MenuCommand, Shell, ShellMode, UnboundedReceiver, WindowId,
+};
 use futures::future::{Fuse, FusedFuture};
 use futures::{FutureExt as _, StreamExt as _};
 use std::time::Duration;
+
+const PAGER_RECHECK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MenuSyncKey {
@@ -55,7 +59,34 @@ impl Shell {
         false
     }
 
-    pub(super) async fn wait_for_pump(
+    fn menu_waits_for_pager(
+        &mut self,
+        key: &MenuSyncKey,
+        state: &ardia_state::BrowserState,
+        cx: &App,
+    ) -> bool {
+        if !state.window_order.iter().any(|window| {
+            ardia_ui::sidebar::pager::paging(window.as_str())
+                && crate::host_window::geometry(&self.coordinator, window)
+                    .is_some_and(|frame| frame.is_visible_on_screen() && frame.is_shown_on_screen())
+        }) {
+            return false;
+        }
+        if self
+            .menus
+            .pending
+            .as_ref()
+            .is_none_or(|pending| pending.timer.is_terminated())
+        {
+            self.menus.pending = Some(PendingMenu {
+                tab: key.active_tab.clone(),
+                timer: cx.background_executor().timer(PAGER_RECHECK).fuse(),
+            });
+        }
+        true
+    }
+
+    pub(in crate::shell) async fn wait_for_pump(
         &mut self,
         wakes: &mut UnboundedReceiver<()>,
         mut flush: impl FnMut(&mut Self),
@@ -110,7 +141,7 @@ pub(super) struct ShortcutKey {
 }
 
 #[derive(Default)]
-pub(super) struct MenuState {
+pub(in crate::shell) struct MenuState {
     pub(super) signature: Option<(u64, Option<ShortcutKey>)>,
     pub(super) shortcuts: Option<(ShortcutKey, ardia_state::shortcuts::ShortcutMap)>,
     pub(super) pending: Option<PendingMenu>,
@@ -121,11 +152,14 @@ pub(super) struct MenuState {
     pub(super) deferred: bool,
 }
 
-impl Shell {
-    pub(super) fn invalidate_menu(&mut self) {
-        self.menus.signature = None;
-        self.menus.sync_key = None;
+impl MenuState {
+    pub(in crate::shell) fn invalidate(&mut self) {
+        self.signature = None;
+        self.sync_key = None;
     }
+}
+
+impl Shell {
     pub fn menu_rebuilds(&self) -> u64 {
         self.menus.rebuilds
     }
@@ -176,7 +210,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn sync_menu(&mut self, cx: &mut App) {
+    pub(in crate::shell) fn sync_menu(&mut self, cx: &mut App) {
         self.sync_menu_with(cx, install_hosted);
     }
 
@@ -215,8 +249,8 @@ impl Shell {
         let window = key.command_window.as_ref();
         let on_top = key.on_top;
         if self.mode == ShellMode::Hosted
-            && self.menus.signature.is_some()
-            && !self.menu_idle(&key, cx)
+            && (self.menus.signature.is_some() || self.presented_browser)
+            && (self.menu_waits_for_pager(&key, &state, cx) || !self.menu_idle(&key, cx))
         {
             self.menus.deferred = true;
             return;
@@ -461,4 +495,5 @@ pub(super) fn bind_menu_keys(cx: &mut App) {
 }
 
 #[cfg(test)]
+#[path = "menu/tests.rs"]
 mod tests;

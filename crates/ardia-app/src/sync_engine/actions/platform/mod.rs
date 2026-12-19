@@ -10,12 +10,9 @@ mod copy;
 mod copy;
 pub use copy::{copy_concealed, copy_file};
 
-#[cfg(target_os = "linux")]
-mod linux_reauth;
-#[cfg(not(target_os = "linux"))]
-pub(super) use super::owner_check::confirm as confirm_disclosure;
-#[cfg(target_os = "linux")]
-pub use linux_reauth::*;
+#[cfg_attr(target_os = "linux", path = "linux_reauth.rs")]
+mod reauth;
+pub(super) use reauth::confirm_disclosure;
 
 pub fn choose_folder(engine: &ActionContext, current: Option<String>) -> Option<String> {
     pick_folder(engine, current, super::CHOOSE_PROMPT, None)
