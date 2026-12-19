@@ -315,6 +315,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
                 .iter()
                 .filter_map(|url| url.as_str().map(str::to_owned))
                 .collect(),
+            activation: LinkActivation::from_wire(event.get("activationToken"), event.get("focus")),
         },
         "menuCommand" => EngineEvent::MenuCommand {
             command: text(event, "command"),
@@ -937,23 +938,29 @@ mod tests {
             decoded(json!({"event": "openWindow"})),
             Some(EngineEvent::WindowRequested {
                 private: false,
-                urls: Vec::new()
+                urls: Vec::new(),
+                activation: Default::default()
             })
         );
         assert_eq!(
-            decoded(
-                json!({"event": "openWindow", "private": true, "urls": ["https://a", 3, "https://b"]})
-            ),
+            decoded(json!({
+                "event": "openWindow",
+                "private": true,
+                "urls": ["https://a", 3, "https://b"],
+                "activationToken": "xdg-123"
+            })),
             Some(EngineEvent::WindowRequested {
                 private: true,
-                urls: vec!["https://a".into(), "https://b".into()]
+                urls: vec!["https://a".into(), "https://b".into()],
+                activation: LinkActivation::Token("xdg-123".into())
             })
         );
         assert_eq!(
             decoded(json!({"event": "openWindow", "private": "yes"})),
             Some(EngineEvent::WindowRequested {
                 private: false,
-                urls: Vec::new()
+                urls: Vec::new(),
+                activation: Default::default()
             })
         );
         assert_eq!(

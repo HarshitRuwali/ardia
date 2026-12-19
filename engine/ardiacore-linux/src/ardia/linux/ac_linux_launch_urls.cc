@@ -42,6 +42,14 @@ std::vector<linux_open_urls::WindowAsk>& WindowRequests() {
   return *requests;
 }
 
+linux_open_urls::Activation LaunchActivation(const base::CommandLine& command_line) {
+  return linux_open_urls::LinkActivation(
+      command_line.GetSwitchValueNative(base::nix::kXdgActivationTokenSwitch),
+      command_line.GetSwitchValueNative(base::nix::kDesktopStartupIdSwitch),
+      command_line.HasSwitch(ardiacore::kBackgroundSwitch) || command_line.HasSwitch("background") ||
+          command_line.HasSwitch("open-in-background"));
+}
+
 }
 
 LinuxOpenUrlsSink::LinuxOpenUrlsSink() = default;
@@ -71,6 +79,7 @@ bool TakeLinuxLaunchUrls(const base::CommandLine& command_line, const std::vecto
   std::optional<linux_open_urls::WindowAsk> window;
   if (app_library) window = linux_open_urls::ShellWindowFor(launch);
   if (window) {
+    window->activation = LaunchActivation(command_line);
     if (WindowRequests().size() < linux_open_urls::kPendingWindows) {
       WindowRequests().push_back(std::move(*window));
     } else {
@@ -80,12 +89,7 @@ bool TakeLinuxLaunchUrls(const base::CommandLine& command_line, const std::vecto
     return true;
   }
   if (!linux_open_urls::ShellTakesLaunch(launch)) return false;
-  auto activation = linux_open_urls::LinkActivation(
-      command_line.GetSwitchValueNative(base::nix::kXdgActivationTokenSwitch),
-      command_line.GetSwitchValueNative(base::nix::kDesktopStartupIdSwitch),
-      command_line.HasSwitch(ardiacore::kBackgroundSwitch) || command_line.HasSwitch("background") ||
-          command_line.HasSwitch("open-in-background"));
-  if (Pending().Add(launch.urls, std::move(activation)) != launch.urls.size()) {
+  if (Pending().Add(launch.urls, LaunchActivation(command_line)) != launch.urls.size()) {
     LOG(WARNING) << "Ardia dropped links from another app: too many are waiting for a window";
   }
   if (Sink().arrived) Sink().arrived.Run();

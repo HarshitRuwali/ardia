@@ -315,6 +315,7 @@ pub enum EngineEvent {
     WindowRequested {
         private: bool,
         urls: Vec<String>,
+        activation: LinkActivation,
     },
     MenuCommand {
         command: String,
@@ -488,6 +489,9 @@ impl EngineEvent {
             Service(service) => service.topic.len() + value_weight(&service.payload),
             OpenUrls {
                 urls, activation, ..
+            }
+            | WindowRequested {
+                urls, activation, ..
             } => {
                 urls.iter().map(String::len).sum::<usize>()
                     + match activation {
@@ -495,7 +499,6 @@ impl EngineEvent {
                         _ => 0,
                     }
             }
-            WindowRequested { urls, .. } => urls.iter().map(String::len).sum(),
             ExtensionFilesDropped { paths, .. } => paths
                 .iter()
                 .map(|path| std::mem::size_of::<String>() + path.len())

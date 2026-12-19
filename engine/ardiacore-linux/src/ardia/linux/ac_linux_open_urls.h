@@ -32,20 +32,21 @@ bool SwitchKeepsChromiumOpening(std::string_view name);
 bool SchemeGoesToShell(std::string_view url);
 bool ShellTakesUrl(std::string_view url);
 bool ShellTakesLaunch(const Launch& launch);
-struct WindowAsk {
-  bool private_window = false;
-  std::vector<std::string> urls;
-};
-
-std::optional<WindowAsk> ShellWindowFor(const Launch& launch);
-bool ChromiumOpensWebApp(bool background, std::string_view app_id, bool has_app_url);
-
 struct Activation {
   std::string token;
   bool background = false;
 };
 
 Activation LinkActivation(std::string_view xdg, std::string_view desktop, bool background);
+
+struct WindowAsk {
+  bool private_window = false;
+  std::vector<std::string> urls;
+  Activation activation;
+};
+
+std::optional<WindowAsk> ShellWindowFor(const Launch& launch);
+bool ChromiumOpensWebApp(bool background, std::string_view app_id, bool has_app_url);
 
 struct LinkBatch {
   std::vector<std::string> urls;

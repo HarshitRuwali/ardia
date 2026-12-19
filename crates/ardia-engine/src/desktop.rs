@@ -4756,7 +4756,8 @@ mod tests {
             [
                 EngineEvent::WindowRequested {
                     private: false,
-                    urls: Vec::new()
+                    urls: Vec::new(),
+                    activation: Default::default(),
                 },
                 EngineEvent::OpenUrls {
                     activation: Default::default(),
@@ -4792,15 +4793,18 @@ mod tests {
             [
                 EngineEvent::WindowRequested {
                     private: true,
-                    urls: Vec::new()
+                    urls: Vec::new(),
+                    activation: Default::default(),
                 },
                 EngineEvent::WindowRequested {
                     private: true,
-                    urls: vec!["https://ardia.dev/".to_owned()]
+                    urls: vec!["https://ardia.dev/".to_owned()],
+                    activation: Default::default(),
                 },
                 EngineEvent::WindowRequested {
                     private: false,
-                    urls: vec!["https://a.test/".to_owned(), "https://b.test/".to_owned()]
+                    urls: vec!["https://a.test/".to_owned(), "https://b.test/".to_owned()],
+                    activation: Default::default(),
                 },
                 EngineEvent::OpenUrls {
                     activation: Default::default(),

@@ -133,6 +133,7 @@ struct LaunchProgress {
     window: Option<WindowId>,
     last: Option<TabId>,
     links: usize,
+    activation: ardia_engine::LinkActivation,
 }
 
 impl LaunchProgress {
@@ -190,11 +191,17 @@ impl LaunchProgress {
         let opened = crate::control_decide::passing_gate(|| app.dispatch_action(action))
             .map_err(|problem| ControlError::new("failed", problem.to_string()))?;
         if self.window.is_none() {
-            self.window = Some(
-                opened
-                    .window
-                    .ok_or_else(|| ControlError::new("failed", "no window opened"))?,
-            );
+            let window = opened
+                .window
+                .ok_or_else(|| ControlError::new("failed", "no window opened"))?;
+            if let ardia_engine::LinkActivation::Token(token) = std::mem::take(&mut self.activation)
+            {
+                app.effect(ShellEffect::FocusWindowWithToken {
+                    window: window.clone(),
+                    token,
+                });
+            }
+            self.window = Some(window);
             for name in counters {
                 ardia_telemetry::counts::count(name);
             }
@@ -269,12 +276,16 @@ impl LaunchProgress {
         private: bool,
         targets: Vec<String>,
         counters: &'static [&'static str],
+        activation: ardia_engine::LinkActivation,
     ) -> Result<Value, ControlError> {
         let app = || {
             weak.upgrade()
                 .ok_or_else(|| ControlError::new("failed", QUITTING))
         };
-        let mut progress = Self::default();
+        let mut progress = Self {
+            activation,
+            ..Self::default()
+        };
         for url in targets {
             progress
                 .decide_link(&weak, private, url, counters, 0)
@@ -383,9 +394,13 @@ impl AppCoordinator {
                         .map(|()| json!({"opened":true,"links":0})),
                 );
             }
-            Ok((private, targets)) => {
-                self.start_launch_window(private, targets, &[WINDOWS_OPENED], done)
-            }
+            Ok((private, targets)) => self.start_launch_window(
+                private,
+                targets,
+                &[WINDOWS_OPENED],
+                ardia_engine::LinkActivation::Foreground,
+                done,
+            ),
         }
     }
 
@@ -394,6 +409,7 @@ impl AppCoordinator {
         private: bool,
         targets: Vec<String>,
         counters: &'static [&'static str],
+        activation: ardia_engine::LinkActivation,
         done: impl FnOnce(Result<Value, ControlError>) + 'static,
     ) {
         let weak = self.weak();
@@ -402,6 +418,7 @@ impl AppCoordinator {
             private,
             targets,
             counters,
+            activation,
         ));
         if let Some(answer) = launch.as_mut().now_or_never() {
             done(answer);
@@ -439,6 +456,21 @@ impl AppCoordinator {
         urls: Vec<String>,
         counters: &'static [&'static str],
     ) {
+        self.open_switch_window_activated(
+            private,
+            urls,
+            counters,
+            ardia_engine::LinkActivation::Foreground,
+        );
+    }
+
+    fn open_switch_window_activated(
+        &self,
+        private: bool,
+        urls: Vec<String>,
+        counters: &'static [&'static str],
+        activation: ardia_engine::LinkActivation,
+    ) {
         if self.is_shutting_down() {
             log::info!("a launch asked for a window while Ardia quits");
             return;
@@ -454,7 +486,7 @@ impl AppCoordinator {
                 urls.len() - targets.len()
             );
         }
-        self.start_launch_window(private, targets, counters, |answer| {
+        self.start_launch_window(private, targets, counters, activation, |answer| {
             if let Err(problem) = answer {
                 log::warn!("a launch's window couldn't open: {}", problem.message);
             }
@@ -472,16 +504,22 @@ impl AppCoordinator {
         true
     }
 
-    pub(crate) fn open_relaunch_window(&self, private: bool, urls: &[String]) {
+    pub(crate) fn open_relaunch_window(
+        &self,
+        private: bool,
+        urls: &[String],
+        activation: ardia_engine::LinkActivation,
+    ) {
         if self.is_shutting_down() {
             log::info!("another launch asked for a window while Ardia quits");
             return;
         }
         if private || !urls.is_empty() {
-            self.open_switch_window(
+            self.open_switch_window_activated(
                 private,
                 urls.to_vec(),
                 &[WINDOWS_OPENED, SWITCH_WINDOWS_OPENED],
+                activation,
             );
             return;
         }
@@ -490,6 +528,11 @@ impl AppCoordinator {
             self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
         } else {
             self.open_home_window_now(None);
+        }
+        if let ardia_engine::LinkActivation::Token(token) = activation
+            && let Some(window) = self.store().snapshot().focused_window.clone()
+        {
+            self.effect(ShellEffect::FocusWindowWithToken { window, token });
         }
     }
 }
@@ -841,6 +884,7 @@ mod tests {
         mock.emit(ardia_engine::EngineEvent::WindowRequested {
             private: false,
             urls: Vec::new(),
+            activation: Default::default(),
         });
         settle(&app);
         assert_eq!(
@@ -853,9 +897,15 @@ mod tests {
         mock.emit(ardia_engine::EngineEvent::WindowRequested {
             private: false,
             urls: Vec::new(),
+            activation: ardia_engine::LinkActivation::Token("xdg-bare".to_owned()),
         });
         settle(&app);
         assert_eq!(windows(&app, WindowKind::Main).len(), 2);
+        assert!(app.take_effects().iter().any(|effect| matches!(
+            effect,
+            crate::coordinator::ShellEffect::FocusWindowWithToken { token, .. }
+                if token == "xdg-bare"
+        )));
     }
 
     #[test]
@@ -876,14 +926,21 @@ mod tests {
         mock.emit(ardia_engine::EngineEvent::WindowRequested {
             private: true,
             urls: Vec::new(),
+            activation: ardia_engine::LinkActivation::Token("xdg-private".to_owned()),
         });
         settle(&app);
         assert_eq!(windows(&app, WindowKind::Incognito).len(), 1);
         assert_eq!(windows(&app, WindowKind::Main), main_before);
+        assert!(app.take_effects().iter().any(|effect| matches!(
+            effect,
+            crate::coordinator::ShellEffect::FocusWindowWithToken { token, .. }
+                if token == "xdg-private"
+        )));
 
         mock.emit(ardia_engine::EngineEvent::WindowRequested {
             private: true,
             urls: vec!["https://private.test/".to_owned()],
+            activation: Default::default(),
         });
         settle(&app);
         let private = incognito_urls(&app);
@@ -893,6 +950,7 @@ mod tests {
         mock.emit(ardia_engine::EngineEvent::WindowRequested {
             private: false,
             urls: vec!["https://a.test/".to_owned(), "https://b.test/".to_owned()],
+            activation: Default::default(),
         });
         settle(&app);
         let main = windows(&app, WindowKind::Main);

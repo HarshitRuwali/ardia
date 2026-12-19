@@ -457,6 +457,7 @@ fn a_relaunch_in_the_same_pump_as_the_last_window_closing_opens_a_window(
     mock.emit(EngineEvent::WindowRequested {
         private: false,
         urls: Vec::new(),
+        activation: Default::default(),
     });
     cx.update(|cx| {
         let _ = shell.run_pump(cx);

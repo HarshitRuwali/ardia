@@ -90,9 +90,10 @@ class OpenUrlsTests(unittest.TestCase):
         deliver = app_host[app_host.index('  void DeliverOpenUrls() {'):app_host.index('  void TabDestroyed(')]
         self.assertLess(deliver.index('ardia::TakeLinuxWindowRequests()'), deliver.index('ardia::TakeLinuxOpenUrls()'))
         window = deliver[deliver.index('for (ardia::linux_open_urls::WindowAsk& window : windows) {'):]
-        self.assertIn('.Set("event", "openWindow")', window)
-        self.assertIn('.Set("private", window.private_window)', window)
-        self.assertIn('.Set("urls", std::move(window_urls)));', window)
+        self.assertIn('payload.Set("event", "openWindow");', window)
+        self.assertIn('payload.Set("private", window.private_window);', window)
+        self.assertIn('payload.Set("activationToken", std::move(window.activation.token));', window)
+        self.assertIn('payload.Set("urls", std::move(window_urls));', window)
         self.assertIn('if (!url.is_valid()) return false;', take)
         strip = glue[glue.index('base::CommandLine LinuxLaunchWithoutUrls('):glue.index('bool LinuxOpenUrlsPending(')]
         self.assertIn('base::CommandLine launch(command_line.GetProgram());', strip)

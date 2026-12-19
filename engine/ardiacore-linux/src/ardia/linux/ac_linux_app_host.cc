@@ -1278,10 +1278,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
       for (std::string& url : window.urls) {
         window_urls.Append(std::move(url));
       }
-      Emit("bridge", base::DictValue()
-                         .Set("event", "openWindow")
-                         .Set("private", window.private_window)
-                         .Set("urls", std::move(window_urls)));
+      base::DictValue payload;
+      payload.Set("event", "openWindow");
+      payload.Set("private", window.private_window);
+      if (window.activation.background) payload.Set("focus", false);
+      if (!window.activation.token.empty()) {
+        payload.Set("activationToken", std::move(window.activation.token));
+      }
+      payload.Set("urls", std::move(window_urls));
+      Emit("bridge", std::move(payload));
     }
   }
 
