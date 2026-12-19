@@ -41,9 +41,9 @@ use crate::windows as hidden_windows;
 #[cfg(not(windows))]
 mod hidden_windows;
 mod host_info;
-pub mod renderer_gone;
 #[path = "desktop_ops.rs"]
 mod ops;
+pub mod renderer_gone;
 #[path = "desktop_window_flags.rs"]
 mod window_flags;
 

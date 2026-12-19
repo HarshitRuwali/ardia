@@ -341,13 +341,16 @@ mod tests {
 
     #[test]
     fn every_status_a_desktop_engine_sends_picks_its_card_and_telemetry_reason() {
+        use crate::telemetry_events::gone_reason;
         use ardia_engine::desktop::renderer_gone::{
             TERMINATION_STATUS_NAMES, UNNAMED_TERMINATION, termination_name,
         };
-        use crate::telemetry_events::gone_reason;
         let tab = TabId::new("gone");
         let mut book = PageOverlayBook::default();
-        let mut codes: Vec<i64> = TERMINATION_STATUS_NAMES.iter().map(|(code, _)| *code).collect();
+        let mut codes: Vec<i64> = TERMINATION_STATUS_NAMES
+            .iter()
+            .map(|(code, _)| *code)
+            .collect();
         codes.extend([0, 4, 5, 6, 11, -1]);
         for code in codes {
             let status = termination_name(&serde_json::json!(code));
@@ -358,7 +361,10 @@ mod tests {
             };
             book.apply(&tab, &event, false, None);
             let (card, reason) = match code {
-                7 => (PageGone::LaunchFailed { can_restart: false }, "launchFailed"),
+                7 => (
+                    PageGone::LaunchFailed { can_restart: false },
+                    "launchFailed",
+                ),
                 1 => (PageGone::Crashed, "abnormal"),
                 2 => (PageGone::Crashed, "killed"),
                 3 => (PageGone::Crashed, "crashed"),
