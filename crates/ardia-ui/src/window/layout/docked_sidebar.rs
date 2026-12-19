@@ -98,6 +98,11 @@ impl ChromeLayout {
                 w: 0.0,
                 ..layout.card
             },
+            unreserved_card: Rect {
+                x: 0.0,
+                w: 0.0,
+                ..layout.unreserved_card
+            },
             held: HeldPageSpans::new(Rect::default(), 0.0),
             lights: None,
             controls: None,
