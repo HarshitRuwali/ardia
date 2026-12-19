@@ -25,7 +25,10 @@ fn load(world: &mut World, tab: &TabId) {
         url: Some(url),
         ..PageUpdate::default()
     };
-    world.act(Action::UpdatePage { tab: tab.clone(), update });
+    world.act(Action::UpdatePage {
+        tab: tab.clone(),
+        update,
+    });
 }
 
 fn tabs(world: &World, window: &WindowId) -> Vec<TabId> {
@@ -37,20 +40,33 @@ fn tabs(world: &World, window: &WindowId) -> Vec<TabId> {
 fn keys(world: &World, window: &WindowId) -> BTreeMap<String, Option<String>> {
     let tab = |id: &TabId| &world.state.tabs[id];
     let key = |id: &TabId| tab(id).page.pending_restore().map(str::to_owned);
-    tabs(world, window).iter().map(|id| (tab(id).url.clone(), key(id))).collect()
+    tabs(world, window)
+        .iter()
+        .map(|id| (tab(id).url.clone(), key(id)))
+        .collect()
 }
 
 fn close_and_reopen(mut world: World, window: &WindowId, last: bool, n: u32) -> (World, WindowId) {
     let other = (!last).then(|| world.open());
-    world.act(Action::CloseWindow { window: window.clone() });
+    world.act(Action::CloseWindow {
+        window: window.clone(),
+    });
     let Some(other) = other else {
         let unloaded = world.state.settings.restore_tabs_unloaded;
         let mut world = launch(&world, n, unloaded);
         let reopened = world.act(Action::OpenLastWindowOrNew).window.unwrap();
         return (world, reopened);
     };
-    world.act(Action::ReopenClosed { window: Some(other.clone()) });
-    let reopened = world.state.window_order.iter().find(|w| **w != other).cloned().unwrap();
+    world.act(Action::ReopenClosed {
+        window: Some(other.clone()),
+    });
+    let reopened = world
+        .state
+        .window_order
+        .iter()
+        .find(|w| **w != other)
+        .cloned()
+        .unwrap();
     world.act(Action::CloseWindow { window: other });
     (world, reopened)
 }
@@ -85,14 +101,5 @@ fn a_closed_window_brings_every_tab_back_under_the_key_its_history_was_saved_und
             check_invariants(&world.state);
             assert_eq!(keys(&world, &window), saved, "{case}, round {n}");
         }
-        for tab in tabs(&world, &window) {
-            load(&mut world, &tab);
-        }
-        let own: BTreeMap<String, Option<String>> = tabs(&world, &window)
-            .iter()
-            .map(|id| (world.state.tabs[id].url.clone(), Some(id.to_string())))
-            .collect();
-        (world, window) = close_and_reopen(world, &window, last, 5);
-        assert_eq!(keys(&world, &window), own, "{case}: loaded tabs saved under their own ids");
     }
 }

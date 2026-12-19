@@ -2383,16 +2383,8 @@ impl AppCoordinator {
             let Some(me) = me.upgrade() else {
                 return;
             };
-            let taken = saved
-                .as_ref()
-                .and_then(|reply| reply.get("state"))
-                .and_then(Value::as_str)
-                .is_some_and(|state| !state.is_empty());
-            let state = me.store().snapshot();
-            if !taken
-                && let Some(listed) = state.tab(tab.as_str())
-                && me.restore_saved_history(listed, &key, &engine)
-            {
+            let taken = crate::saved_history::history_taken(saved.as_ref());
+            if !taken && me.restore_from_saved_file(&tab, &key, &engine) {
                 return;
             }
             if !me.finish_restore(&tab, generation, saved) {

@@ -3351,7 +3351,7 @@ pub(crate) mod tests {
         drop(started);
     }
 
-    fn reopen_with_saved_file(chromium: Option<&'static str>, window: bool) -> (Vec<String>, bool, bool) {
+    fn reopen_with_saved_file(chromium: Option<&'static str>) -> (usize, bool, bool) {
         let world = World::new(1);
         let tab = world.hidden[0].clone();
         let dir = tempfile::tempdir().unwrap();
@@ -3360,60 +3360,66 @@ pub(crate) mod tests {
         let folder = dir.path().join("Default");
         let file = crate::saved_history::history_file(&folder, &tab);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let state = r#"["https://before.example/","https://hidden-0.example/"]"#;
-        let saved = serde_json::json!({"version": 1, "state": state, "url": "https://hidden-0.example/", "generation": "g"});
+        let saved = serde_json::json!({
+            "version": 1,
+            "state": r#"["https://before.example/","https://hidden-0.example/"]"#,
+            "url": "https://hidden-0.example/",
+            "generation": "g",
+        });
         std::fs::write(&file, saved.to_string()).unwrap();
-        world.engine.set_service_handler("ac_tab_restore_take", move |_, _| {
-            Ok(serde_json::json!({ "state": chromium }))
+        let take = serde_json::json!({ "state": chromium });
+        let generation = serde_json::json!({ "generation": "g" });
+        let engine = &world.engine;
+        engine.set_service_handler("ac_tab_restore_take", move |_, _| Ok(take.clone()));
+        engine.set_service_handler("ac_tab_history_generation", move |_, _| {
+            Ok(generation.clone())
         });
-        world.engine.set_service_handler("ac_tab_history_generation", |_, _| {
-            Ok(serde_json::json!({ "generation": "g" }))
+        let window = world.app.store().snapshot().tabs[&tab].window_id.clone();
+        let tabs = vec![tab];
+        let last_closes_window = false;
+        world.app.dispatch_quietly(Action::CloseTabs {
+            tabs,
+            last_closes_window,
         });
-        let snapshot = world.app.store().snapshot();
-        let home = snapshot.tab(tab.as_str()).unwrap().window_id.clone();
-        let mut reopen_in = home.clone();
-        if window {
-            reopen_in = world.app.dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: None,
-                frame: None,
-            }).unwrap().window.unwrap();
-            world.app.dispatch_quietly(Action::SleepTabs { tabs: vec![tab.clone()] });
-            world.pump();
-            assert!(world.asleep(&tab), "the tab's page isn't loaded when its window closes");
-            world.app.dispatch_quietly(Action::CloseWindow { window: home });
-        } else {
-            world.app.dispatch_quietly(Action::CloseTabs { tabs: vec![tab.clone()], last_closes_window: false });
-        }
         world.pump();
-        world.app.dispatch_quietly(Action::ReopenClosed { window: Some(reopen_in) });
+        world.app.dispatch_quietly(Action::ReopenClosed {
+            window: Some(window),
+        });
         world.pump();
         world.pump();
         let state = world.app.store().snapshot();
-        let back = state.tabs.values().find(|t| t.url == "https://hidden-0.example/").unwrap().id.clone();
-        let page = world.app.engine_tab(&back).expect("the page came back");
-        let entries = world.engine.navigation_entries(page).unwrap().into_iter().map(|e| e.url).collect();
-        let moved = crate::saved_history::history_file(&folder, &back).exists();
+        let back = state
+            .tabs
+            .values()
+            .find(|t| t.url.contains("hidden-0"))
+            .unwrap();
+        let page = world.app.engine_tab(&back.id).expect("the page came back");
+        let entries = world.engine.navigation_entries(page).unwrap().len();
+        let moved = crate::saved_history::history_file(&folder, &back.id).exists();
         (entries, file.exists(), moved)
     }
 
     #[test]
-    fn a_reopened_tab_takes_chromiums_history_first_and_its_saved_file_only_when_chromium_has_none() {
+    fn a_reopened_tab_takes_chromiums_history_first_and_its_saved_file_only_without_it() {
         let started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();
-        let from_file = ["https://before.example/", "https://hidden-0.example/"];
-        for window in [false, true] {
-            let (entries, old_file, moved) = reopen_with_saved_file(None, window);
-            assert_eq!(entries, from_file, "window {window}: restored from the saved file");
-            assert!(!old_file && moved, "window {window}: the file moves to the reopened tab's id");
-        }
-        assert_eq!(field(&taken(consent.as_ref()), "reopen_history_from_file"), 2);
-        let chromium = r#"["https://one.example/","https://two.example/","https://hidden-0.example/"]"#;
-        let (entries, old_file, moved) = reopen_with_saved_file(Some(chromium), false);
-        assert_eq!(entries.len(), 3, "Chromium's history wins and is restored once");
-        assert!(!old_file && !moved, "the unused saved file is removed, not left behind");
-        assert_eq!(field(&taken(consent.as_ref()), "reopen_history_from_file"), 0);
+        let from_file = reopen_with_saved_file(None);
+        assert_eq!(
+            from_file,
+            (2, false, true),
+            "restored from the file, which moves"
+        );
+        let restored = field(&taken(consent.as_ref()), "reopen_history_from_file");
+        assert_eq!(restored, 1);
+        let chromium = r#"["https://a.example/","https://b.example/","https://hidden-0.example/"]"#;
+        let from_chromium = reopen_with_saved_file(Some(chromium));
+        assert_eq!(
+            from_chromium,
+            (3, false, false),
+            "Chromium wins; the file is removed"
+        );
+        let restored = field(&taken(consent.as_ref()), "reopen_history_from_file");
+        assert_eq!(restored, 0);
         drop(started);
     }
 

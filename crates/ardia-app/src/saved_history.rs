@@ -71,6 +71,13 @@ fn read_capped(file: &Path) -> Option<Vec<u8>> {
     .filter(|bytes| !bytes.is_empty())
 }
 
+pub(crate) fn history_taken(reply: Option<&Value>) -> bool {
+    let state = reply.and_then(|reply| reply.get("state"));
+    state
+        .and_then(Value::as_str)
+        .is_some_and(|state| !state.is_empty())
+}
+
 fn retire_history_file(
     profile_dir: &Path,
     key: &TabId,
@@ -89,6 +96,17 @@ fn retire_history_file(
 }
 
 impl AppCoordinator {
+    pub(crate) fn restore_from_saved_file(
+        &self,
+        tab: &TabId,
+        key: &TabId,
+        engine: &Arc<dyn BrowserEngine>,
+    ) -> bool {
+        let state = self.store().snapshot();
+        let listed = state.tab(tab.as_str());
+        listed.is_some_and(|listed| self.restore_saved_history(listed, key, engine))
+    }
+
     pub(crate) fn retire_saved_history(
         &self,
         folder: &Path,
