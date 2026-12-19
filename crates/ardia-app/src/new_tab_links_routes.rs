@@ -118,10 +118,15 @@ impl Fixture {
         fixture
     }
 
-    fn answering(name: &str) -> Self {
-        let mut fixture = Self::new(name);
+    fn holding_time(name: &str) -> Self {
+        let fixture = Self::new(name);
         let held = Instant::now();
         fixture.app.set_clock(move || held);
+        fixture
+    }
+
+    fn answering(name: &str) -> Self {
+        let mut fixture = Self::holding_time(name);
         fixture.holds_questions = true;
         fixture
     }
@@ -1122,7 +1127,7 @@ fn a_window_the_engine_opens_joins_the_space_in_front_when_spaces_share_data() {
 fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ardia() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let _started = crate::telemetry::test_client::start(true);
-    let f = Fixture::new("expand-wait");
+    let f = Fixture::holding_time("expand-wait");
     f.app
         .dispatch_action(Action::OpenWindow {
             kind: WindowKind::LittleArdia,
@@ -1143,9 +1148,11 @@ fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ar
         .simulate_link_tab(engine_little, engine_opener, "foreground_tab")
         .expect("link tab");
     f.pump();
+    std::thread::sleep(crate::events_pump::LINK_URL_WAIT * 2);
+    f.pump();
     assert!(
         f.app.state_tab(link).is_none(),
-        "a blank page-opened tab waits for its address before it is listed"
+        "a blank page-opened tab waits for its address before it is listed, however slowly the test runs"
     );
     f.app
         .dispatch_action(Action::PromoteLittleArdia { window: little })
