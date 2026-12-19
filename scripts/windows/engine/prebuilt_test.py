@@ -7,7 +7,8 @@ CARRIED_BEFORE: the commit its built key's engine-<built key:12> tag names must 
 key with the test paths of the commit that added the row (this checkout's for a row not committed yet), so a later
 test path leaves earlier rows valid. The pin's source must also be the source pinned where HEAD meets the base branch
 (origin/$GITHUB_BASE_REF, origin/main by default), in each of HEAD's parents and, on a push, at the commit the push
-replaced, or a commit after them, so no pull request or push moves the Windows pin back. A pin whose key is HEAD's own
+replaced, or a commit after them, so a pull request that moves the Windows pin back fails, and a push that does is
+reported once its run completes. A pin whose key is HEAD's own
 Windows key is exempt: it is the engine of this tree's inputs, the rule commit-tables.sh pins by. Needs
 the source commits, tags and the base branch's history in this checkout (CI checks out with fetch-depth: 0).
 
@@ -161,7 +162,7 @@ def rollback_problem(repo, source, base, before=None, keys_this_tree=lambda: Fal
         descends = run('merge-base', '--is-ancestor', pinned, source)
         if descends.returncode == 1:
             if keys_this_tree():
-                return None
+                continue
             return (f'{PIN_PATH}: source {source[:12]} is not {pinned[:12]}, the source pinned at {at[:12]}, or a commit '
                     'after it, and its key is not HEAD\'s Windows key, so the change would move the Windows engine pin back')
         if descends.returncode != 0:
@@ -339,6 +340,11 @@ class RollbackTest(unittest.TestCase):
 
     def test_an_older_source_whose_key_is_this_trees_windows_key_passes(self):
         self.assertIsNone(rollback_problem(self.repo, self.root, 'main', keys_this_tree=lambda: True))
+
+    def test_the_key_exemption_still_reports_a_later_pin_whose_source_is_missing(self):
+        gone = self.commit('gone', self.root, pin='0' * 40)
+        problem = rollback_problem(self.repo, self.root, 'main', before=gone, keys_this_tree=lambda: True)
+        self.assertIn('is not in this checkout', problem)
 
     def test_a_base_branch_pin_that_cannot_be_read_is_reported(self):
         blob = self.git('rev-parse', f'{self.later}:{PIN_PATH}')
