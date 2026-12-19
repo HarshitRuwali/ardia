@@ -1,9 +1,9 @@
-mod freeze;
 mod hist;
 mod names;
-mod record;
+#[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
+mod platform;
 pub mod report;
-mod runloop;
+use platform::{freeze, record, runloop};
 pub mod strict;
 pub mod trace;
 

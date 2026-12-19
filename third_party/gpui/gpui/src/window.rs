@@ -72,6 +72,8 @@ pub(crate) mod a11y;
 mod catch_panic_tests;
 mod control_click;
 #[cfg(test)]
+mod drag_frame_tests;
+#[cfg(test)]
 mod input_frame_tests;
 mod liquid_glass;
 mod native_view;
@@ -5217,7 +5219,6 @@ impl Window {
         self.rendered_frame.hit_test_count(position)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     #[allow(missing_docs)]
     pub fn holds_interactive_motion(&self) -> bool {
         self.input_rate_tracker.borrow().is_interactive()
@@ -5479,6 +5480,11 @@ impl Window {
     /// Only macOS honors this.
     pub fn set_keeps_key_appearance(&self, keeps: bool) {
         self.platform_window.set_keeps_key_appearance(keeps);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_frame_traffic_lights(&mut self, origin: Point<Pixels>, alpha: f32) {
+        self.next_frame.scene.traffic_lights = Some((origin, alpha.clamp(0., 1.)));
     }
 
     #[allow(missing_docs)]
@@ -5842,7 +5848,8 @@ impl Window {
         self.platform_window.pointer_after_release()
     }
 
-    pub(crate) fn pointer_exited(&self) -> bool {
+    #[allow(missing_docs)]
+    pub fn pointer_exited(&self) -> bool {
         self.pointer_exited
     }
 
@@ -8552,14 +8559,14 @@ impl Window {
     ) -> Entity<S> {
         let current_view = self.current_view();
         self.with_global_id(key.into(), |global_id, window| {
-            window.with_element_state(global_id, |state: Option<Entity<S>>, window| {
-                if let Some(state) = state {
-                    (state.clone(), state)
-                } else {
-                    let new_state = cx.new(|cx| init(window, cx));
-                    Self::observe_keyed_state(&new_state, current_view, cx);
-                    (new_state.clone(), new_state)
-                }
+            window.with_element_state_mut(global_id, |state, window| {
+                state
+                    .get_or_insert_with(|| {
+                        let state = cx.new(|cx| init(window, cx));
+                        Self::observe_keyed_state(&state, current_view, cx);
+                        state
+                    })
+                    .clone()
             })
         })
     }
@@ -8595,67 +8602,70 @@ impl Window {
     where
         S: 'static,
     {
+        self.with_element_state_mut(global_id, |slot, window| {
+            let (result, state) = f(slot.take(), window);
+            *slot = Some(state);
+            result
+        })
+    }
+
+    /// Borrows an element's state during drawing without moving it out of storage.
+    /// The slot is `None` on first use. Initialize it with [`Option::get_or_insert_with`]
+    /// or [`Option::get_or_insert_default`] to reuse the value across frames.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the callback leaves the slot empty.
+    #[inline(always)]
+    pub fn with_element_state_mut<S: 'static, R>(
+        &mut self,
+        global_id: &GlobalElementId,
+        f: impl FnOnce(&mut Option<S>, &mut Self) -> R,
+    ) -> R {
         self.invalidator.debug_assert_paint_or_prepaint();
 
         let (key, state) = self.take_element_state(global_id, TypeId::of::<S>());
-
-        if let Some(any) = state {
-            let ElementStateBox {
-                kept: _,
-                inner,
-                #[cfg(debug_assertions)]
-                type_name,
-            } = any;
-            // Using the extra inner option to avoid needing to reallocate a new box.
-            let mut state_box = inner
-                .downcast::<Option<S>>()
-                .map_err(|_| {
-                    #[cfg(debug_assertions)]
-                    {
-                        anyhow::anyhow!(
-                            "invalid element state type for id, requested {:?}, actual: {:?}",
-                            std::any::type_name::<S>(),
-                            type_name
-                        )
-                    }
-
-                    #[cfg(not(debug_assertions))]
-                    {
-                        anyhow::anyhow!(
-                            "invalid element state type for id, requested {:?}",
-                            std::any::type_name::<S>(),
-                        )
-                    }
-                })
-                .unwrap();
-
-            let state = state_box.take().expect(
-                "reentrant call to with_element_state for the same state type and element id",
+        let mut state = state.unwrap_or_else(|| ElementStateBox {
+            kept: false,
+            inner: Box::new(None::<S>),
+            #[cfg(debug_assertions)]
+            type_name: std::any::type_name::<S>(),
+        });
+        state.kept = false;
+        let Some(slot) = state.inner.downcast_mut::<Option<S>>() else {
+            #[cfg(debug_assertions)]
+            panic!(
+                "invalid element state type for id, requested {:?}, actual: {:?}",
+                std::any::type_name::<S>(),
+                state.type_name
             );
-            let (result, state) = f(Some(state), self);
-            state_box.replace(state);
-            self.insert_element_state(
-                key,
-                ElementStateBox {
-                    kept: false,
-                    inner: state_box,
-                    #[cfg(debug_assertions)]
-                    type_name,
-                },
+            #[cfg(not(debug_assertions))]
+            panic!(
+                "invalid element state type for id, requested {:?}",
+                std::any::type_name::<S>()
             );
-            result
-        } else {
-            let (result, state) = f(None, self);
-            self.insert_element_state(
-                key,
-                ElementStateBox {
-                    kept: false,
-                    inner: Box::new(Some(state)),
-                    #[cfg(debug_assertions)]
-                    type_name: std::any::type_name::<S>(),
-                },
-            );
-            result
+        };
+        let result = f(slot, self);
+        assert!(
+            slot.is_some(),
+            "element state must be initialized before returning"
+        );
+        self.insert_element_state(key, state);
+        result
+    }
+
+    #[inline(always)]
+    pub(crate) fn with_optional_state_mut<S: Default + 'static, R>(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        f: impl FnOnce(Option<&mut S>, &mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        match global_id {
+            Some(id) => self.with_element_state_mut(id, |state, window| {
+                f(Some(state.get_or_insert_default()), window)
+            }),
+            None => f(None, self),
         }
     }
 
@@ -8676,11 +8686,11 @@ impl Window {
         self.invalidator.debug_assert_paint_or_prepaint();
 
         if let Some(global_id) = global_id {
-            self.with_element_state(global_id, |state, cx| {
-                let (result, state) = f(Some(state), cx);
-                let state =
-                    state.expect("you must return some state when you pass some element id");
-                (result, state)
+            self.with_element_state_mut(global_id, |slot, window| {
+                let (result, state) = f(Some(slot.take()), window);
+                *slot =
+                    Some(state.expect("you must return some state when you pass some element id"));
+                result
             })
         } else {
             let (result, state) = f(None, self);
@@ -10824,6 +10834,9 @@ impl Window {
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         crate::fast::dependencies::read_pointer(self);
         self.mouse_hit_test = self.pointer_hit_test(&self.rendered_frame);
+        let drag_frame_owed = cx.active_drag.is_some()
+            && (event.is::<MouseMoveEvent>() || event.is::<MouseUpEvent>())
+            && self.invalidator.is_dirty();
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
@@ -10873,6 +10886,9 @@ impl Window {
                 cx.ambient_changed::<crate::fast::dependencies::ambient::ActiveDrag>();
                 self.request_redraw();
             }
+        }
+        if drag_frame_owed {
+            self.invalidator.wake_platform();
         }
 
         // Auto-release pointer capture on mouse up
