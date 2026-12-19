@@ -9,7 +9,7 @@ import YAML from "yaml";
 import { CHECK_CLIENT_SOURCE } from "../verify-packaged-features.mjs";
 import { citations, DOC } from "./parity-tests.mjs";
 import { LOCK, parseLock } from "./promises.mjs";
-import { readRootTestGlobs } from "./select-root-tests.mjs";
+import { globToRegExp, readRootTestGlobs } from "./select-root-tests.mjs";
 import { SUITES } from "./linux-fixture-scope.mjs";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
@@ -401,7 +401,7 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   const check = bundle.steps[bundle.steps.findIndex((step) => step.id === "env") + 1];
   assert.equal(check.name, "Check cached Metal shaders");
   assert.equal(check.run, macos.steps.find((step) => step.name === check.name).run);
-  assert.equal(check.env.MAIN_LOCK_HIT, "${{ steps.env.outputs.main_lock_hit == 'true' || steps.env.outputs.fallback_lock_hit == 'true' }}");
+  assert.doesNotMatch(check.run, /MAIN_LOCK_HIT/);
   assert.equal(check.env.XCODE, "${{ steps.env.outputs.xcode_build }}");
   assert.equal(check.env.METAL_STAMP, "target/gpui-metal-inputs.sha256");
   const save = bundle.steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
@@ -1045,7 +1045,7 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     assert.equal(prepare.if, steps[index("save-gpui-cache")].if);
     assert.match(prepare.if, /success\(\).*steps.gpui-cache.outputs.cache-hit != 'true'/);
     assert.equal(prepare.env.XCODE, metal.env.XCODE);
-    for (const [step, command] of [[metal, "verify"], [prepare, "record"]]) {
+    for (const [step, command] of [[metal, "cached"], [prepare, "record"]]) {
       assert.ok(step.run.includes('metal-inputs.py ' + command + ' "$GPUI_TARGET_DIR/gpui-metal-inputs.sha256" --root "$GPUI_TREE" --profile "$METAL_PROFILE"'));
     }
   }
@@ -1776,7 +1776,7 @@ test("macOS and Windows check out the build tree alongside cache restore and joi
     assert.equal(steps[restore].with.restore_times, "false");
     assert.equal(steps[finish].if, steps[start].if);
     if (job === macos) {
-      const check = steps.findIndex((step) => step.run?.includes("metal-inputs.py verify"));
+      const check = steps.findIndex((step) => step.run?.includes("metal-inputs.py cached"));
       assert.ok(finish < check && check < build);
       assert.equal(steps[restore].with.metal, "if-needed");
       assert.equal(steps[check].env.XCODE, "${{ steps.env.outputs.xcode_build }}");
@@ -1970,7 +1970,8 @@ test("GPUI Windows overlaps bounded Defender setup with checkout and the shard d
   const rust = steps.findIndex((step) => step.uses === "./.github/actions/rust-env");
   assert.ok(start >= 0 && start < checkout && checkout < wait && wait < rust);
   assert.equal(steps[start].shell, "bash");
-  assert.equal(steps[start].if, "runner.environment == 'github-hosted'");
+  assert.equal(steps[start].if, undefined);
+  assert.equal(jobs["windows-build"]["runs-on"], "blacksmith-8vcpu-windows-2025");
   assert.equal(steps[wait].if, steps[start].if);
   assert.equal(jobs.windows["runs-on"], "windows-latest");
   assert.match(steps[start].run, /Get-Service WinDefend.*Status -ne "Running".*\s+"Windows Defender is not running"\s+return/);
@@ -3149,5 +3150,122 @@ test("Android host library and depfile follow Cargo's emitted path even with a s
     const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], { cwd: dir, encoding: "utf8" });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(readFileSync(join(dir, "core/host/libardia_mobile.so"), "utf8"), "fresh\n");
+  }
+});
+
+const CARGO_PATH = "scripts/lib/cargo-path.sh";
+
+const CARGO_PATH_AS_INPUT = /(?:^|[\s"])scripts\/lib\/cargo-path\.sh(?=[\s")]|$)/g;
+
+function loadsCargoPath(text) {
+  return text.split("\n").some((line) => line.replace(CARGO_PATH_AS_INPUT, "").includes("cargo-path.sh"));
+}
+
+let cargoPathSourcing;
+function cargoPathConsumers() {
+  if (!cargoPathSourcing) {
+    const result = spawnSync("git", ["grep", "-l", "--untracked", "-F", "cargo-path.sh", "--", "scripts", "packages", "apps", ":!*.md", ":!*.test.mjs", `:!${CARGO_PATH}`], { cwd: REPO, encoding: "utf8" });
+    assert.ok(result.status === 0 || result.status === 1, result.stderr);
+    cargoPathSourcing = result.stdout.trim().split("\n").filter(Boolean).filter((name) => loadsCargoPath(readFileSync(join(REPO, name), "utf8")));
+  }
+  return cargoPathSourcing;
+}
+
+function sparseCheckoutsOf(name, text) {
+  const { jobs = {} } = YAML.parse(text, { merge: true, maxAliasCount: -1 }) ?? {};
+  return Object.entries(jobs).flatMap(([job, { steps = [] }]) => steps.flatMap((step, index) =>
+    step?.uses?.startsWith("actions/checkout@") && step.with?.["sparse-checkout"]
+      ? [{ where: `${name} ${job} step ${index}`, rules: step.with["sparse-checkout"], cone: step.with["sparse-checkout-cone-mode"] !== false }]
+      : []));
+}
+
+function sparseCheckoutsMissingCargoPath(workflows, dir) {
+  const consumers = cargoPathConsumers();
+  return Object.entries(workflows).flatMap(([name, text]) => sparseCheckoutsOf(name, text).flatMap(({ where, rules, cone }, index) => {
+    const file = join(dir, `${name}-${index}`);
+    writeFileSync(file, rules);
+    const result = spawnSync("git", ["sparse-checkout", "check-rules", cone ? "--cone" : "--no-cone", "--rules-file", file], {
+      cwd: REPO, input: [...consumers, CARGO_PATH].join("\n") + "\n", encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const kept = new Set(result.stdout.trim().split("\n"));
+    const sourcing = consumers.filter((consumer) => kept.has(consumer));
+    return sourcing.length && !kept.has(CARGO_PATH) ? [`${where} checks out ${sourcing.join(", ")} without ${CARGO_PATH}`] : [];
+  }));
+}
+
+function pathListsMissingCargoPath(workflows) {
+  const consumers = new Set(cargoPathConsumers());
+  return Object.entries(workflows).flatMap(([name, text]) => {
+    const parsed = YAML.parse(text, { merge: true, maxAliasCount: -1 }) ?? {};
+    const lists = Object.entries(parsed.on ?? {}).flatMap(([event, config]) => (config?.paths ? [[`on.${event}.paths`, config.paths]] : []));
+    for (const [job, { steps = [] }] of Object.entries(parsed.jobs ?? {})) {
+      for (const step of steps) {
+        if (!step?.uses?.startsWith("dorny/paths-filter@") || typeof step.with?.filters !== "string") continue;
+        for (const [filter, patterns] of Object.entries(YAML.parse(step.with.filters) ?? {})) lists.push([`${job} filter ${filter}`, [patterns].flat(Infinity)]);
+      }
+    }
+    return lists.flatMap(([where, patterns]) => {
+      const named = patterns.filter((pattern) => consumers.has(pattern));
+      return named.length && !patterns.some((pattern) => typeof pattern === "string" && globToRegExp(pattern).test(CARGO_PATH)) ? [`${name} ${where} names ${named.join(", ")} without ${CARGO_PATH}`] : [];
+    });
+  });
+}
+
+const allWorkflows = () => Object.fromEntries(readdirSync(join(REPO, ".github/workflows")).filter((name) => /\.ya?ml$/.test(name)).map((name) => [name, workflow(name)]));
+
+test("every sparse checkout holding a script that sources scripts/lib/cargo-path.sh also checks out the helper", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "cargo-path-sparse-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.ok(cargoPathConsumers().includes("scripts/mobile/build-core.sh"));
+  assert.deepEqual(sparseCheckoutsMissingCargoPath(allWorkflows(), dir), [], "add scripts/lib (cone) or /scripts/lib/cargo-path.sh (no-cone) to the sparse-checkout");
+});
+
+test("every path filter naming a script that sources scripts/lib/cargo-path.sh also watches the helper", () => {
+  assert.deepEqual(pathListsMissingCargoPath(allWorkflows()), [], `add "${CARGO_PATH}" next to the script in the paths or filters`);
+});
+
+function cacheKeysMissingCargoPath(files) {
+  const consumers = new Set(cargoPathConsumers());
+  return Object.entries(files).flatMap(([name, text]) => [...text.matchAll(/hashFiles\(([^)]*)\)/g)].flatMap(([, list]) => {
+    const patterns = [...list.matchAll(/'([^']+)'/g)].map(([, pattern]) => pattern);
+    const named = patterns.filter((pattern) => consumers.has(pattern));
+    return named.length && !patterns.some((pattern) => globToRegExp(pattern).test(CARGO_PATH)) ? [`${name} hashes ${named.join(", ")} without ${CARGO_PATH}`] : [];
+  }));
+}
+
+const allActions = () => Object.fromEntries(globSync(".github/actions/*/action.y*ml", { cwd: REPO }).map((name) => [name, repoFile(name)]));
+
+test("every cache key hashing a script that sources scripts/lib/cargo-path.sh also hashes the helper", () => {
+  assert.deepEqual(cacheKeysMissingCargoPath({ ...allWorkflows(), ...allActions() }), [], `add '${CARGO_PATH}' to the hashFiles list`);
+  assert.deepEqual(cacheKeysMissingCargoPath({ "k.yml": "key: x-${{ hashFiles('Cargo.lock', 'scripts/mobile/build-core.sh') }}" }), [`k.yml hashes scripts/mobile/build-core.sh without ${CARGO_PATH}`]);
+  assert.deepEqual(cacheKeysMissingCargoPath({ "k.yml": "key: x-${{ hashFiles('scripts/mobile/build-core.sh', 'scripts/lib/**') }}" }), []);
+});
+
+test("the cargo-path checkout and filter checks catch a helper left out of a cone, no-cone or plain sparse checkout and a filter", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "cargo-path-sparse-self-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const job = (body) => `jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n${body}`;
+  const missing = {
+    "cone.yml": job("          sparse-checkout: |\n            scripts/mobile\n            scripts/ci\n"),
+    "plain.yml": job("          sparse-checkout: scripts/linux\n"),
+    "nocone.yml": job("          sparse-checkout-cone-mode: false\n          sparse-checkout: |\n            /scripts/phonon/build-phonon-android\n"),
+    "anchored.yml": `x: &steps\n  - uses: actions/checkout@v4\n    with:\n      sparse-checkout: packages/core-rs\njobs:\n  build:\n    steps: *steps\n`,
+  };
+  assert.deepEqual(sparseCheckoutsMissingCargoPath(missing, dir).map((line) => line.split(" ")[0]), ["cone.yml", "plain.yml", "nocone.yml", "anchored.yml"]);
+  const fixed = {
+    "cone.yml": job("          sparse-checkout: |\n            scripts/mobile\n            scripts/lib\n"),
+    "nocone.yml": job("          sparse-checkout-cone-mode: false\n          sparse-checkout: |\n            /scripts/phonon/build-phonon-android\n            /scripts/lib/cargo-path.sh\n"),
+    "unrelated.yml": job("          sparse-checkout: |\n            apps/site\n"),
+  };
+  assert.deepEqual(sparseCheckoutsMissingCargoPath(fixed, dir), []);
+  const filters = (extra) => `on:\n  pull_request:\n    paths:\n      - "scripts/mobile/build-core.sh"\n${extra}jobs:\n  changes:\n    steps:\n      - uses: dorny/paths-filter@v3\n        with:\n          filters: |\n            ios:\n              - "scripts/mobile/build-core.sh"\n${extra ? '              - "scripts/lib/**"\n' : ""}`;
+  assert.deepEqual(pathListsMissingCargoPath({ "f.yml": filters("") }).map((line) => line.split(" ").slice(0, 2).join(" ")), ["f.yml on.pull_request.paths", "f.yml changes"]);
+  assert.deepEqual(pathListsMissingCargoPath({ "f.yml": filters('      - "scripts/lib/cargo-path.sh"\n') }), []);
+  for (const loads of ['. "$root/scripts/lib/cargo-path.sh"', 'cargoPath="$here/../lib/cargo-path.sh"', "str(REPO / 'scripts/lib/cargo-path.sh')", 'path.join(here, "..", "lib", "cargo-path.sh")', "find include ../../scripts/lib/cargo-path.sh \\"]) {
+    assert.ok(loadsCargoPath(loads), loads);
+  }
+  for (const names of ["nativePaths=(apps/iphone scripts/mobile/build-core.sh scripts/lib/cargo-path.sh)", '    "scripts/release/official-plugins.py", "scripts/lib/cargo-path.sh",', "  scripts/lib/cargo-path.sh apps/cli/install.sh"]) {
+    assert.ok(!loadsCargoPath(names), names);
   }
 });
