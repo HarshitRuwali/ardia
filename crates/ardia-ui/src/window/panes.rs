@@ -106,7 +106,12 @@ impl DragSource {
             emit: c.emit.clone(),
             host: Arc::clone(c.host),
             ui: c.ui.clone(),
-            profile: c.sections.profile.clone(),
+            profile: c
+                .sections
+                .profile
+                .as_ref()
+                .filter(|profile| *profile != &c.window.profile_id)
+                .cloned(),
             rename_input: c.rename_input.clone(),
             toast_focus: c.toast_focus.cloned(),
         }
@@ -191,6 +196,7 @@ impl ChromeProps {
         let source = &self.source;
         Chrome {
             drag_source: Default::default(),
+            memo: Default::default(),
             state: &self.state,
             window: &self.window,
             look: &source.look,
@@ -313,6 +319,7 @@ impl<S: PaneSpec> Pane<S> {
                 before.as_ptr() == Arc::as_ptr(&props.state)
                     && props.same_chrome(&Chrome {
                         drag_source: Default::default(),
+                        memo: Default::default(),
                         window: &props.window,
                         ..*source
                     })

@@ -11,19 +11,19 @@ use super::{
     SwitchEvent, current_channel, display_version, note_later, notify_updates, set_pending,
     settle_now,
 };
-use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+use crate::coordinator::AppCoordinator;
 use crate::net::Transport;
-pub(crate) use crate::updater_progress::later_on;
-use crate::updater_progress::{
+pub(crate) use crate::updater_progress::desktop::later_on;
+use crate::updater_progress::desktop::{
     DesktopLabels, desktop_progress_reporter, note_desktop_failed, note_desktop_ready,
     note_desktop_up_to_date,
 };
 use crate::windows_updates::{Failure, Prefs};
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(windows)]
-mod windows;
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(not(windows), path = "linux.rs")]
+mod driver;
 
 const AUTOMATIC_CHECKS_KEY: &str = "SUEnableAutomaticChecks";
 const AUTOMATIC_DOWNLOADS_KEY: &str = "SUAutomaticallyUpdate";
@@ -46,10 +46,6 @@ pub(crate) trait DesktopUpdateDriver: 'static {
 
     const AUTOMATIC_DOWNLOADS_PREF: &'static str;
     const LABELS: DesktopLabels;
-
-    fn names_data_dir(config: &CoordinatorConfig) -> bool {
-        config.scratch || config.data_dir_from_env
-    }
 
     fn available() -> bool;
 
@@ -131,6 +127,7 @@ pub(crate) trait DesktopUpdateDriver: 'static {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Attached {
     pub(crate) coordinator: Weak<AppCoordinator>,
     pub(crate) data_dir: Option<PathBuf>,
@@ -140,6 +137,8 @@ pub(crate) struct Attached {
     pub(crate) named_data_dir: bool,
     #[allow(dead_code)]
     pub(crate) background: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) relaunch_flags: crate::relaunch::RelaunchFlags,
 }
 
 thread_local! {
@@ -147,7 +146,7 @@ thread_local! {
     static PREFS: RefCell<Option<Prefs>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn attach_with<D: DesktopUpdateDriver>(coordinator: &Arc<AppCoordinator>) {
+fn attach_desktop(coordinator: &Arc<AppCoordinator>) {
     let config = coordinator.config();
     let data_dir = config.data_dir.clone();
     PREFS.with(|prefs| {
@@ -160,8 +159,10 @@ pub(crate) fn attach_with<D: DesktopUpdateDriver>(coordinator: &Arc<AppCoordinat
             coordinator: coordinator.weak(),
             data_dir,
             scratch: config.scratch,
-            named_data_dir: D::names_data_dir(config),
+            named_data_dir: crate::relaunch::names_data_dir(config),
             background: config.background,
+            #[cfg(target_os = "linux")]
+            relaunch_flags: config.relaunch_flags.clone(),
         })
     });
 }
@@ -175,11 +176,8 @@ pub(super) fn set_attached_for_test(data_dir: Option<PathBuf>) {
     });
     ATTACHED.with(|attached| {
         *attached.borrow_mut() = data_dir.map(|data_dir| Attached {
-            coordinator: Weak::new(),
             data_dir: Some(data_dir),
-            scratch: false,
-            named_data_dir: false,
-            background: false,
+            ..Default::default()
         })
     });
 }
@@ -280,7 +278,7 @@ pub fn later(after: Duration, job: impl FnOnce() + Send + 'static) {
 }
 
 pub fn now_secs() -> i64 {
-    crate::updater_progress::now_secs()
+    crate::updater_progress::desktop::now_secs()
 }
 
 pub fn read_feed(b: String, c: UpdateChannel, g: u64, _f: String, _a: Vec<String>) {
@@ -290,7 +288,7 @@ pub fn read_feed(b: String, c: UpdateChannel, g: u64, _f: String, _a: Vec<String
 fn drop_offer<D: DesktopUpdateDriver>() {
     D::clear_offer();
     set_pending(None);
-    crate::updater_progress::retire_desktop_ready();
+    crate::updater_progress::desktop::retire_desktop_ready();
 }
 
 fn drop_offer_from_another_channel<D: DesktopUpdateDriver>(current: UpdateChannel) {
@@ -307,7 +305,7 @@ fn remember_offer<D: DesktopUpdateDriver>(
 ) {
     let shown = display_version(D::offer_version(offer));
     D::record_offer(channel, install, offer);
-    set_pending(Some(crate::updater_progress::pending_offer(
+    set_pending(Some(crate::updater_progress::desktop::pending_offer(
         shown.clone(),
         downloaded,
     )));
@@ -535,61 +533,53 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
-mod active {
-    use std::sync::Arc;
+cfg_select! {
+    any(target_os = "linux", windows) => {
+        use driver::ActiveDriver;
 
-    use ardia_ui::host::UpdateChannel;
+        pub(crate) type Sparkle = DesktopSparkle<ActiveDriver>;
 
-    #[cfg(target_os = "linux")]
-    use super::linux::LinuxDriver as ActiveDriver;
-    #[cfg(windows)]
-    use super::windows::WindowsDriver as ActiveDriver;
+        pub const STARTS_ON_LAUNCH: bool = true;
+        pub(crate) fn prepare_install() {}
+        pub fn reject_prewarm() {}
+        pub fn stop_prewarm() {}
+        pub fn can_offer_restart(_backend: Option<&Sparkle>) -> bool {
+            crate::updater::pending_update().is_some_and(|pending| pending.downloaded)
+        }
 
-    use crate::coordinator::AppCoordinator;
+        pub fn attach(coordinator: &Arc<AppCoordinator>) {
+            attach_desktop(coordinator);
+        }
 
-    pub(crate) type Sparkle = super::DesktopSparkle<ActiveDriver>;
+        pub fn held_update_dropped() {
+            held_update_dropped_with::<ActiveDriver>();
+        }
 
-    pub fn reject_prewarm() {}
-    pub fn stop_prewarm() {}
-    pub fn can_offer_restart(_backend: Option<&Sparkle>) -> bool {
-        crate::updater::pending_update().is_some_and(|pending| pending.downloaded)
+        pub fn remember_install_failure(build: u64) {
+            remember_install_failure_with::<ActiveDriver>(build);
+        }
+
+        pub fn after_launch(coordinator: &AppCoordinator) {
+            after_launch_with::<ActiveDriver>(coordinator);
+        }
+
+        pub fn channel_switched(channel: UpdateChannel) {
+            channel_switched_with::<ActiveDriver>(channel);
+        }
+
+        pub fn info_string(key: &str) -> Option<String> {
+            info_string_with::<ActiveDriver>(key, false)
+        }
+
+        pub fn info_string_peek(key: &str) -> Option<String> {
+            info_string_with::<ActiveDriver>(key, true)
+        }
     }
-
-    pub fn attach(coordinator: &Arc<AppCoordinator>) {
-        super::attach_with::<ActiveDriver>(coordinator);
-    }
-
-    pub fn held_update_dropped() {
-        super::held_update_dropped_with::<ActiveDriver>();
-    }
-
-    pub fn remember_install_failure(build: u64) {
-        super::remember_install_failure_with::<ActiveDriver>(build);
-    }
-
-    pub fn after_launch(coordinator: &AppCoordinator) {
-        super::after_launch_with::<ActiveDriver>(coordinator);
-    }
-
-    pub fn channel_switched(channel: UpdateChannel) {
-        super::channel_switched_with::<ActiveDriver>(channel);
-    }
-
-    pub fn info_string(key: &str) -> Option<String> {
-        super::info_string_with::<ActiveDriver>(key, false)
-    }
-
-    pub fn info_string_peek(key: &str) -> Option<String> {
-        super::info_string_with::<ActiveDriver>(key, true)
-    }
+    _ => {}
 }
 
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) use active::*;
-
 #[cfg(all(test, windows))]
-pub(crate) use windows::{INSTALL_FAILED_KEY, attach_for_test, deliver, held_for_quit};
+pub(crate) use driver::{INSTALL_FAILED_KEY, attach_for_test, deliver, held_for_quit};
 
 #[cfg(test)]
 mod tests {
@@ -600,6 +590,7 @@ mod tests {
 
     use super::super as updater;
     use super::*;
+    use crate::coordinator::CoordinatorConfig;
     use crate::updater::SwitchCheck;
 
     const FAKE_INSTALL_FAILED_KEY: &str = "ACUpdateInstallFailedBuild";
@@ -1196,7 +1187,7 @@ mod tests {
         );
 
         let coordinator = test_coordinator(data.path().to_path_buf());
-        attach_with::<FakeLinuxDriver>(&coordinator);
+        attach_desktop(&coordinator);
         assert!(with_attached(|a| a.scratch && a.named_data_dir && a.background).unwrap());
         assert!(DesktopSparkle::<FakeLinuxDriver>::available());
         assert_eq!(

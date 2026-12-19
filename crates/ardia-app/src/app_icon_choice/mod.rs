@@ -1,23 +1,14 @@
-#[cfg(not(target_os = "macos"))]
-mod desktop;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(any(target_os = "windows", all(test, not(target_os = "macos"))))]
-mod taskbar;
-#[cfg(target_os = "windows")]
-mod windows;
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+mod platform;
 
-#[cfg(not(target_os = "macos"))]
-use desktop as platform;
-#[cfg(target_os = "macos")]
-use macos as platform;
-
-#[cfg(all(test, not(target_os = "macos")))]
-pub use desktop::loaded_by;
-#[cfg(not(target_os = "macos"))]
-pub use desktop::{apply_to_windows, load};
+cfg_select! {
+    not(target_os = "macos") => {
+        #[cfg(test)]
+        pub use platform::loaded_by;
+        pub use platform::{apply_to_windows, load};
+    }
+    _ => {}
+}
 pub use platform::{current, note, saved_by};
 
 use std::collections::HashMap;

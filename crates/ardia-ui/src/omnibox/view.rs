@@ -62,7 +62,7 @@ pub const DROPDOWN_RIGHT: f32 = 9.0;
 pub const DROPDOWN_GAP: f32 = 9.0;
 pub const SITE_CONTROLS_GLYPH: f32 = icon_button::TOOLBAR.glyph;
 pub const SITE_CONTROLS_BOX: f32 = icon_button::L.box_size;
-pub const FOOTER_EDGE: f32 = 14.0;
+pub const FOOTER_EDGE: f32 = ardia_theme::layout::command_bar::FOOTER_EDGE;
 pub const FOOTER_ABOVE: f32 = 10.0;
 pub const FOOTER_HERO_ABOVE: f32 = 5.5;
 pub const GO_BEFORE: f32 = 8.0;
@@ -666,7 +666,7 @@ pub fn list_height(c: &Chrome, variant: Variant, rows: usize) -> f32 {
 pub fn panel_height(c: &Chrome, variant: Variant, list: f32) -> f32 {
     let bottom = match variant {
         Variant::Dropdown => 0.0,
-        Variant::Hero => snap(c, footer_height(true)) + 2.0 * snap(c, HERO_INSET),
+        Variant::Hero => snap(c, footer_height(true)),
         _ => snap(c, footer_height(false)),
     };
     field_height(c, variant) + list + bottom
@@ -892,8 +892,10 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
     };
     let clip = pose.as_ref().and_then(|pose| pose.clip);
     let outline = pose.as_ref().map_or(radius, |pose| pose.radius);
+    let inset = layout::panel_inset(c, variant.hero());
     let shell = if c.p.glass {
         c.p.passive_command_panel("command-panel", outline)
+            .p(px(inset))
     } else {
         crate::content::web_slot::page_hole_shell(
             surface(c, variant, outline).id("command-panel"),
@@ -956,7 +958,7 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
                 .overflow_hidden()
                 .when_some(clip, |this, clip| {
                     this.flex_none()
-                        .w(px(frame.width - 2.0 * HAIRLINE))
+                        .w(px(frame.width - 2.0 * inset))
                         .ml(px(frame.left - clip.x))
                         .mt(px(frame.top - clip.y))
                 })
@@ -1062,6 +1064,15 @@ mod tests {
             );
             assert_eq!(hero[0].blur_radius, px(2.0));
             assert!((hero[1].color.a - 0.04).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn go_and_command_bar_share_the_bottom_corner_center() {
+        for variant in [Variant::Hero, Variant::Panel, Variant::Floating] {
+            let inset = if variant.hero() { HERO_INSET } else { 0.0 };
+            let edge = HAIRLINE + inset + footer_edge(variant.hero());
+            assert_eq!(panel_radius(variant), edge + pill_height::BAR / 2.0);
         }
     }
 

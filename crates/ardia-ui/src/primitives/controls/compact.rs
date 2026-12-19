@@ -164,19 +164,27 @@ impl crate::primitives::list::ListRow {
         selected: bool,
         p: &Palette,
     ) -> Stateful<Div> {
+        let label = label.into();
         let ink = if selected { p.text } else { p.text_secondary };
-        Self::compact_option(id, label, selected, p.row_selected, p.row_hover, ink)
+        let weight = if selected {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::NORMAL
+        };
+        Self::option_surface(id, label.clone(), selected, p.row_selected, p.row_hover)
+            .child(crate::primitives::steady_weight::steady_weight_label(
+                label,
+                weight,
+                gpui::FontWeight::SEMIBOLD,
+            ))
+            .px(px(space::M))
+            .text_color(ink)
             .py(px(space::XS))
             .rounded(px(ardia_theme::tokens::concentric(
                 radius::control(),
                 space::XXS,
             )))
             .text_size(px(TypeSize::Small.points()))
-            .font_weight(if selected {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::NORMAL
-            })
             .cursor_pointer()
     }
 
@@ -295,10 +303,8 @@ impl super::PushButton {
             .when(!selected, |this| this.hover(move |style| style.bg(hover)))
     }
 
-    pub(crate) fn card_face<E: Styled>(face: E, selected: bool, p: &Palette) -> E {
-        Self::choice_ring(face, selected, p)
-            .rounded(px(radius::card()))
-            .bg(Self::card_fill(selected, p))
+    pub(crate) fn card_face<E: Styled + ParentElement>(face: E, selected: bool, p: &Palette) -> E {
+        Self::choice_ring(face, selected, p).bg(Self::card_fill(selected, p))
     }
 
     pub(crate) fn card_fill(selected: bool, p: &Palette) -> gpui::Hsla {
@@ -309,13 +315,17 @@ impl super::PushButton {
         }
     }
 
-    pub(crate) fn choice_ring<E: Styled>(face: E, selected: bool, p: &Palette) -> E {
-        face.border(px(if selected { 2.0 } else { 1.0 }))
-            .border_color(if selected {
-                p.form_accent
-            } else {
-                p.group_stroke
-            })
+    pub(crate) fn choice_ring<E: Styled + ParentElement>(
+        face: E,
+        selected: bool,
+        p: &Palette,
+    ) -> E {
+        let edge = if selected {
+            p.form_accent
+        } else {
+            p.group_stroke
+        };
+        super::selection_frame(face, selected, radius::card(), edge)
     }
 
     pub(crate) fn link(

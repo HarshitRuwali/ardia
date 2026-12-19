@@ -35,11 +35,19 @@ use crate::window::place_at::PlaceAt;
 pub struct PageOverlay {
     pub status: Option<String>,
     pub status_at_top: bool,
-    pub crashed: bool,
+    pub gone: Option<PageGone>,
     pub unresponsive: bool,
     pub handoff: Option<HandoffCard>,
     pub agent: bool,
     pub cursor: Option<(i32, i32)>,
+}
+
+pub const RESTART_ARDIA: &str = "restartArdia";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageGone {
+    Crashed,
+    LaunchFailed { can_restart: bool },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -180,6 +188,7 @@ pub enum PaneOverlayMsg {
     },
     ShowFullHistory,
     Reload(TabId),
+    RestartArdia,
     Unresponsive {
         tab: TabId,
         exit: bool,
@@ -1017,6 +1026,7 @@ impl PaneOverlays {
                 return Some("showHistory");
             }
             PaneOverlayMsg::Reload(tab) => host.send(HostCommand::RecoverCrashedPage(tab)),
+            PaneOverlayMsg::RestartArdia => host.run_app_command(window.clone(), RESTART_ARDIA),
             PaneOverlayMsg::StopProgramControl => host.stop_program_control(),
             PaneOverlayMsg::DismissControlPill => {
                 self.control.dismissed(now);
@@ -1114,8 +1124,8 @@ impl PaneOverlays {
                 self.status.opacity(now),
             ));
         }
-        if overlay.crashed {
-            out.push(crashed_page(c, page, tab));
+        if let Some(gone) = overlay.gone {
+            out.push(crashed_page(c, page, tab, gone));
         } else if overlay.unresponsive {
             out.push(unresponsive_dialog(c, page, tab));
         }
@@ -1136,7 +1146,7 @@ impl PaneOverlays {
                 ));
             }
         }
-        out.extend(pane_marks(c, page, tab, overlay, Some(stage)));
+        out.extend(pane_marks_layer(c, page, tab, overlay, stage));
         out
     }
 
@@ -1257,8 +1267,39 @@ fn pane_corners(div: gpui::Div, c: &Chrome) -> gpui::Div {
     }
 }
 
-fn crashed_page(c: &Chrome, page: Rect, tab: &TabId) -> AnyElement {
+fn crashed_page(c: &Chrome, page: Rect, tab: &TabId, gone: PageGone) -> AnyElement {
     let p = c.p;
+    let (selector, title, body, retry) = match gone {
+        PageGone::LaunchFailed { can_restart } => (
+            "sad-tab-launch-failed",
+            crate::i18n::t("Ardia couldn't open this page"),
+            if can_restart {
+                crate::i18n::t("Restarting Ardia usually fixes this.")
+            } else {
+                crate::i18n::t("Quitting and reopening Ardia usually fixes this.")
+            },
+            PushButton::new("sad-tab-try-again", "Try Again", p),
+        ),
+        PageGone::Crashed => (
+            "sad-tab",
+            crate::i18n::t("This tab needs to reload"),
+            crate::i18n::t("Something went wrong with this tab. Reloading often fixes it."),
+            PushButton::new("sad-tab-reload", "Reload", p),
+        ),
+    };
+    let retry = retry.on_click(
+        c.emit
+            .click(Msg::PaneOverlay(PaneOverlayMsg::Reload(tab.clone()))),
+    );
+    let actions = if gone == (PageGone::LaunchFailed { can_restart: true }) {
+        let restart = PushButton::new("sad-tab-restart", "Restart Ardia", p)
+            .kind(ButtonKind::Primary)
+            .on_click(c.emit.click(Msg::PaneOverlay(PaneOverlayMsg::RestartArdia)));
+        let row = div().flex().flex_wrap().justify_center().gap(px(space::M));
+        row.child(retry).child(restart).into_any_element()
+    } else {
+        retry.kind(ButtonKind::Primary).into_any_element()
+    };
     pane_corners(
         div()
             .place_at(page)
@@ -1270,7 +1311,7 @@ fn crashed_page(c: &Chrome, page: Rect, tab: &TabId) -> AnyElement {
             .p(px(space::XXXL)),
         c,
     )
-    .debug_selector(|| "sad-tab".into())
+    .debug_selector(move || selector.into())
     .child(
         div()
             .w(px(44.0))
@@ -1286,7 +1327,7 @@ fn crashed_page(c: &Chrome, page: Rect, tab: &TabId) -> AnyElement {
             .apply(div())
             .mb(px(space::S))
             .text_color(p.text)
-            .child(crate::i18n::t("This tab needs to reload")),
+            .child(title),
     )
     .child(
         div()
@@ -1295,18 +1336,9 @@ fn crashed_page(c: &Chrome, page: Rect, tab: &TabId) -> AnyElement {
             .text_size(px(crate::primitives::tokens::type_size::body()))
             .text_center()
             .text_color(p.text_secondary)
-            .child(crate::i18n::t(
-                "Something went wrong with this tab. Reloading often fixes it.",
-            )),
+            .child(body),
     )
-    .child(
-        PushButton::new("sad-tab-reload", "Reload", p)
-            .kind(ButtonKind::Primary)
-            .on_click(
-                c.emit
-                    .click(Msg::PaneOverlay(PaneOverlayMsg::Reload(tab.clone()))),
-            ),
-    )
+    .child(actions)
     .into_any_element()
 }
 
@@ -1348,7 +1380,7 @@ fn handoff_card(
     page: Rect,
     tab: &TabId,
     card: &HandoffCard,
-    stage: Option<&crate::window::overlay_stage::OverlayStage>,
+    stage: &crate::window::overlay_stage::OverlayStage,
 ) -> AnyElement {
     let p = c.p;
     let answer = |done: bool| {
@@ -1371,7 +1403,7 @@ fn handoff_card(
     ));
     let key = crate::window::overlay_stage::StageKey::Handoff(tab.clone());
     let rect = handoff_rect(c.layout, page, card, None);
-    let top = rect.y + stage.map_or(0.0, |stage| stage.shift(&key));
+    let top = rect.y + stage.shift(&key);
     let panel = p
         .sheet_panel("handoff-card", radius::sheet())
         .debug_selector(|| "handoff-card".into())
@@ -1448,9 +1480,10 @@ fn handoff_card(
                         .child(div().debug_selector(|| "handoff-done".into()).child(done)),
                 ),
         )
-        .children(
-            stage.map(|_| crate::window::overlay_stage::measure(c.window.id.as_str(), key.clone())),
-        );
+        .child(crate::window::overlay_stage::measure(
+            c.window.id.as_str(),
+            key,
+        ));
     stage_appear(panel, format!("handoff-appear:{}", card.id), top)
 }
 
@@ -1459,7 +1492,7 @@ fn handoff_pill(
     page: Rect,
     tab: &TabId,
     card: &HandoffCard,
-    stage: Option<&crate::window::overlay_stage::OverlayStage>,
+    stage: &crate::window::overlay_stage::OverlayStage,
 ) -> AnyElement {
     let p = c.p;
     let answer = |done: bool| {
@@ -1477,7 +1510,7 @@ fn handoff_pill(
         .on_click(c.emit.click(answer(true)));
     let key = crate::window::overlay_stage::StageKey::Handoff(tab.clone());
     let rect = handoff_rect(c.layout, page, card, None);
-    let top = rect.y + stage.map_or(0.0, |stage| stage.shift(&key));
+    let top = rect.y + stage.shift(&key);
     let pill = p
         .control_panel("handoff-pill", capsule(CONTROL_PILL_HEIGHT))
         .debug_selector(|| "handoff-pill".into())
@@ -1522,12 +1555,30 @@ fn handoff_pill(
     stage_appear(pill, format!("handoff-appear:{}", card.id), top)
 }
 
-pub fn pane_marks(
+pub fn pane_marks_layer(
     c: &Chrome,
     page: Rect,
     tab: &TabId,
     overlay: &PageOverlay,
-    stage: Option<&crate::window::overlay_stage::OverlayStage>,
+    stage: &crate::window::overlay_stage::OverlayStage,
+) -> Option<AnyElement> {
+    let marks = pane_marks(c, page, tab, overlay, stage);
+    (!marks.is_empty()).then(|| {
+        div()
+            .id(SharedString::from(format!("pane-marks:{tab}")))
+            .absolute()
+            .inset_0()
+            .children(marks)
+            .into_any_element()
+    })
+}
+
+fn pane_marks(
+    c: &Chrome,
+    page: Rect,
+    tab: &TabId,
+    overlay: &PageOverlay,
+    stage: &crate::window::overlay_stage::OverlayStage,
 ) -> Vec<AnyElement> {
     let mut out = Vec::new();
     if overlay.agent {
@@ -2636,6 +2687,25 @@ mod tests {
             placed_in: overlays.placement,
         });
         overlays
+    }
+
+    #[test]
+    fn history_loses_its_owner_once_and_never_reopens_on_return() {
+        let layout = layout_of(EffectiveLayout::Sidebar, 1.0, 0.0);
+        let owner = TabId::from("tab");
+        let other = TabId::from("other");
+        for mut path in 0..81 {
+            let mut overlays = opened_in(HistoryPlacement::of(&layout));
+            let mut open = true;
+            for _ in 0..4 {
+                let active = [None, Some(&owner), Some(&other)][path % 3];
+                path /= 3;
+                let lost = active != Some(&owner);
+                assert_eq!(overlays.close_history_of(active), open && lost);
+                open &= !lost;
+                assert_eq!(overlays.history_open(), open);
+            }
+        }
     }
 
     #[test]

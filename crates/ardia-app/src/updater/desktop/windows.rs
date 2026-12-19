@@ -15,7 +15,7 @@ use super::{
 use crate::coordinator::AppCoordinator;
 use crate::net::Transport;
 use crate::updater::{self, Updater};
-use crate::updater_progress::DesktopLabels;
+use crate::updater_progress::desktop::DesktopLabels;
 use crate::windows_updates::{self as updates, Backend, Install, Offer, Ready, Session};
 
 pub(crate) const INSTALL_FAILED_KEY: &str = "ACUpdateInstallFailedBuild";
@@ -143,6 +143,8 @@ pub(crate) fn deliver(
         install_after,
     );
 }
+
+pub(super) use WindowsDriver as ActiveDriver;
 
 pub(crate) struct WindowsDriver;
 

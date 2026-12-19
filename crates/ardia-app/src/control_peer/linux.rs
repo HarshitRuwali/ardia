@@ -362,3 +362,11 @@ pub fn resolve_self() -> ControlPeer {
         ..ControlPeer::unknown(std::process::id() as i32)
     }
 }
+
+pub fn signed_for_distribution() -> bool {
+    false
+}
+
+#[cfg(test)]
+#[path = "tests/linux.rs"]
+pub(crate) mod linux_tests;
