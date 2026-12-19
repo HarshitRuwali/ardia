@@ -26,7 +26,6 @@ export const CODE_BOX = { x: 241, y: 259, width: 188, height: 188 };
 export const OWNER_CHECK = /\[sync\] device owner check[^\n]*/g;
 export const ENGINE_ANSWER = /the engine answered (\w+)/;
 const WAIT_MS = 30_000;
-export const AFTER_WRONG_PASSWORD_MS = 5_000;
 
 export function parseArgs(argv) {
   const options = { app: null, pkg: null, out: null, noSandbox: false };
@@ -117,20 +116,24 @@ async function until(deadline, probe, alive) {
 export async function runCheck(options, env = process.env) {
   mkdirSync(options.out, { recursive: true });
   const scratch = mkdtempSync(join(tmpdir(), "ardia-reauth-"));
-  const dataDir = join(scratch, "data");
   const results = [];
   const login = env[LOGIN_PASSWORD_ENV] ?? "";
   delete process.env[LOGIN_PASSWORD_ENV];
   let family = null;
   let client = null;
   let output = "";
+  let launches = 0;
   let shots = 0;
   let finished = null;
-  const finish = () => (finished ??= (async () => {
+  const stop = async () => {
     client?.close();
+    client = null;
     await family?.stop();
-    writeFileSync(join(options.out, "ardia.log"), output, "utf8");
-    if (existsSync(join(dataDir, "logs"))) cpSync(join(dataDir, "logs"), join(options.out, "scratch-data-logs"), { recursive: true });
+    family = null;
+    if (launches) writeFileSync(join(options.out, `ardia-${launches}.log`), output, "utf8");
+  };
+  const finish = () => (finished ??= (async () => {
+    await stop();
     rmSync(scratch, { recursive: true, force: true });
     const ok = !results.some((line) => line.startsWith("FAIL"));
     writeFileSync(join(options.out, "reauth-check.md"), ["### Linux reauth check (no polkit)", "```", ...results, "```", ""].join("\n"), "utf8");
@@ -148,83 +151,93 @@ export async function runCheck(options, env = process.env) {
     if (!CHKPWD_PATHS.some((path) => existsSync(path))) throw new Error(`no unix_chkpwd at ${CHKPWD_PATHS.join(", ")}, so Ardia has no login-password dialog to test`);
     const layout = options.pkg ? unpackPackage(options.pkg, scratch) : resolveAppLayout(options.app);
     checkLayout(layout);
-    mkdirSync(dataDir, { mode: 0o700 });
-    seedSession(dataDir);
-    const marker = randomUUID();
     const args = ["--no-onboarding", "--ozone-platform=x11", ...(options.noSandbox ? ["--no-sandbox"] : [])];
-    const plan = launchPlan({ launcher: layout.launcher, args, scratch, dataDir, marker, keyring: randomBytes(16).toString("hex"), base: env });
-    for (const dir of [plan.env.HOME, plan.env.XDG_RUNTIME_DIR]) mkdirSync(dir, { mode: 0o700 });
-    const proc = spawn(plan.command, plan.args, { cwd: layout.runtime, env: plan.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    family = watchProcessFamily(proc.pid, { marker });
-    let exited = null;
-    proc.on("exit", (code, signal) => (exited = `code=${code}, signal=${signal}`));
-    proc.on("error", (error) => (exited = `${plan.command} didn't start: ${error.message}`));
-    for (const stream of [proc.stdout, proc.stderr]) stream.on("data", (chunk) => (output += chunk));
-    const alive = () => {
-      if (exited) throw new Error(`Ardia exited (${exited})`);
-    };
-    let id = 0;
-    const call = (method, params = {}) => client.request(++id, method, params);
-    const starting = (method, params) => call(method, params).catch((error) => (isTransientStartupTimeout(error) ? null : Promise.reject(error)));
-    client = await until(Date.now() + 90_000, () => tryConnectUnix(join(dataDir, SOCKET_NAME)).catch(() => null), alive);
-    if (!client) throw new Error(`Ardia opened no ${SOCKET_NAME} within 90 s`);
-    const hello = await until(Date.now() + WAIT_MS, () => starting("hello", { protocol: CONTROL_PROTOCOL }), alive);
-    if (!hello || !(await until(Date.now() + WAIT_MS, async () => statusReady(await starting("status")), alive))) throw new Error("Ardia answered no hello or started no window");
-    const display = xDisplayOf(markedEnvirons(marker), { DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY });
-    if (!display) throw new Error("found no X display for Ardia");
-    results.push(`PASS  Ardia ${hello.version} (${layout.format}) started with the system bus unreachable`);
 
-    const capture = (label) => {
-      const image = captureX11Frame(display, join(scratch, "frame.ppm"));
-      writeFileSync(join(options.out, `${String(++shots).padStart(2, "0")}-${label}.png`), encodePng(image));
-      return image;
-    };
-    const click = ([x, y]) => call("input", { window: "settings", actions: [{ type: "click", x, y }] });
-    const dialog = () => viewableWindow(xwininfo(display, ["-name", CONFIRM_TITLE]));
-    const checks = () => output.match(OWNER_CHECK) ?? [];
-    const answers = () => checks().map((line) => ENGINE_ANSWER.exec(line)?.[1]).filter(Boolean);
-    const type = (text) => [...text].forEach((key) => keysX11(display, key));
-    const drawn = (label) => {
-      const origin = settingsOrigin(xwininfo(display, ["-root", "-tree"]));
-      if (!origin) throw new Error("the Settings window is gone");
-      return codeDrawn(capture(label), origin);
+    const launch = async () => {
+      await stop();
+      launches += 1;
+      output = "";
+      const dir = join(scratch, `launch-${launches}`);
+      const dataDir = join(dir, "data");
+      mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      seedSession(dataDir);
+      const marker = randomUUID();
+      const plan = launchPlan({ launcher: layout.launcher, args, scratch: dir, dataDir, marker, keyring: randomBytes(16).toString("hex"), base: env });
+      for (const path of [plan.env.HOME, plan.env.XDG_RUNTIME_DIR]) mkdirSync(path, { mode: 0o700 });
+      const proc = spawn(plan.command, plan.args, { cwd: layout.runtime, env: plan.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      family = watchProcessFamily(proc.pid, { marker });
+      let exited = null;
+      proc.on("exit", (code, signal) => (exited = `code=${code}, signal=${signal}`));
+      proc.on("error", (error) => (exited = `${plan.command} didn't start: ${error.message}`));
+      for (const stream of [proc.stdout, proc.stderr]) stream.on("data", (chunk) => (output += chunk));
+      const alive = () => {
+        if (exited) throw new Error(`Ardia exited (${exited})`);
+      };
+      let id = 0;
+      const call = (method, params = {}) => client.request(++id, method, params);
+      const starting = (method, params) => call(method, params).catch((error) => (isTransientStartupTimeout(error) ? null : Promise.reject(error)));
+      client = await until(Date.now() + 90_000, () => tryConnectUnix(join(dataDir, SOCKET_NAME)).catch(() => null), alive);
+      if (!client) throw new Error(`Ardia opened no ${SOCKET_NAME} within 90 s`);
+      const hello = await until(Date.now() + WAIT_MS, () => starting("hello", { protocol: CONTROL_PROTOCOL }), alive);
+      if (!hello || !(await until(Date.now() + WAIT_MS, async () => statusReady(await starting("status")), alive))) throw new Error("Ardia answered no hello or started no window");
+      const display = xDisplayOf(markedEnvirons(marker), { DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY });
+      if (!display) throw new Error("found no X display for Ardia");
+      results.push(`PASS  launch ${launches}: Ardia ${hello.version} (${layout.format}) started with the system bus unreachable`);
+
+      const capture = (label) => {
+        const image = captureX11Frame(display, join(scratch, "frame.ppm"));
+        writeFileSync(join(options.out, `${String(++shots).padStart(2, "0")}-${label}.png`), encodePng(image));
+        return image;
+      };
+      const click = ([x, y]) => call("input", { window: "settings", actions: [{ type: "click", x, y }] });
+      const dialog = () => viewableWindow(xwininfo(display, ["-name", CONFIRM_TITLE]));
+      const checks = () => output.match(OWNER_CHECK) ?? [];
+      const answers = () => checks().map((line) => ENGINE_ANSWER.exec(line)?.[1]).filter(Boolean);
+      const type = (text) => [...text].forEach((key) => keysX11(display, key));
+      const drawn = (label) => {
+        const origin = settingsOrigin(xwininfo(display, ["-root", "-tree"]));
+        if (!origin) throw new Error("the Settings window is gone");
+        return codeDrawn(capture(label), origin);
+      };
+
+      await call("open_url", { url: "ardia://settings/general" });
+      if (!(await until(Date.now() + WAIT_MS, () => settingsOrigin(xwininfo(display, ["-root", "-tree"])), alive))) throw new Error("Settings didn't open");
+      await sleep(1000);
+      await click(SETTINGS_SPOTS.search);
+      await call("input", { window: "settings", actions: [{ type: "text", text: "sync" }] });
+      await sleep(600);
+      await click(SETTINGS_SPOTS.firstResult);
+      await sleep(1200);
+      capture("sync-row");
+      await click(SETTINGS_SPOTS.turnOn);
+      if (!(await until(Date.now() + WAIT_MS, async () => (await call("sync.status")).enabled === true, alive))) throw new Error("Turn On didn't turn Sync on (see the sync-row capture)");
+      results.push("PASS  Settings › General › Sync turned Sync on");
+      await sleep(800);
+      await click(SETTINGS_SPOTS.kitClose);
+      await sleep(800);
+      await click(SETTINGS_SPOTS.connect);
+      await sleep(1200);
+
+      const ask = async (label) => {
+        const before = checks().length;
+        const answered = answers().length;
+        await click(SETTINGS_SPOTS.showCode);
+        const window = await until(Date.now() + WAIT_MS, () => dialog() ?? (checks().length > before ? "answered" : null), alive);
+        capture(`${label}-asked`);
+        if (!window || window === "answered") throw new Error(noWindow(checks().slice(before)));
+        clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
+        return { answered, window };
+      };
+      const settle = async (answered, label, want) => {
+        if (!(await until(Date.now() + WAIT_MS, () => !dialog() && answers().length > answered, alive))) throw new Error(`${label}: "${CONFIRM_TITLE}" stayed open or the app logged no answer`);
+        const answer = answers()[answered];
+        const code = await until(Date.now() + (want === "Granted" ? WAIT_MS : 600), () => drawn(`${label}-after`), alive);
+        if (answer !== want || code !== (want === "Granted")) throw new Error(`${label}: the engine answered ${answer} and the code was ${code ? "" : "not "}drawn`);
+      };
+      return { display, alive, call, capture, dialog, answers, type, ask, settle };
     };
 
-    await call("open_url", { url: "ardia://settings/general" });
-    if (!(await until(Date.now() + WAIT_MS, () => settingsOrigin(xwininfo(display, ["-root", "-tree"])), alive))) throw new Error("Settings didn't open");
-    await sleep(1000);
-    await click(SETTINGS_SPOTS.search);
-    await call("input", { window: "settings", actions: [{ type: "text", text: "sync" }] });
-    await sleep(600);
-    await click(SETTINGS_SPOTS.firstResult);
-    await sleep(1200);
-    capture("sync-row");
-    await click(SETTINGS_SPOTS.turnOn);
-    if (!(await until(Date.now() + WAIT_MS, async () => (await call("sync.status")).enabled === true, alive))) throw new Error("Turn On didn't turn Sync on (see 01-sync-row.png)");
-    results.push("PASS  Settings › General › Sync turned Sync on");
-    await sleep(800);
-    await click(SETTINGS_SPOTS.kitClose);
-    await sleep(800);
-    await click(SETTINGS_SPOTS.connect);
-    await sleep(1200);
-
-    const ask = async (label) => {
-      const before = checks().length;
-      const answered = answers().length;
-      await click(SETTINGS_SPOTS.showCode);
-      const window = await until(Date.now() + WAIT_MS, () => dialog() ?? (checks().length > before ? "answered" : null), alive);
-      capture(`${label}-asked`);
-      if (!window || window === "answered") throw new Error(noWindow(checks().slice(before)));
-      clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
-      return { answered, window };
-    };
-    const settle = async (answered, label, want) => {
-      if (!(await until(Date.now() + WAIT_MS, () => !dialog() && answers().length > answered, alive))) throw new Error(`${label}: "${CONFIRM_TITLE}" stayed open or the app logged no answer`);
-      const answer = answers()[answered];
-      const code = await until(Date.now() + (want === "Granted" ? WAIT_MS : 600), () => drawn(`${label}-after`), alive);
-      if (answer !== want || code !== (want === "Granted")) throw new Error(`${label}: the engine answered ${answer} and the code was ${code ? "" : "not "}drawn`);
-    };
-
+    let { display, alive, call, capture, dialog, answers, type, ask, settle } = await launch();
     let { answered, window } = await ask("cancel");
     clickX11(display, { x: window.x + Math.round(window.width * CANCEL_AT.x), y: window.y + Math.round(window.height * CANCEL_AT.y) }, 1);
     await settle(answered, "cancel", "Denied");
@@ -246,7 +259,8 @@ export async function runCheck(options, env = process.env) {
     results.push(`PASS  wrong-password: typing drew ${typed} pixels in the field, Enter made the window ask again, Escape then answered Denied, no code drawn`);
 
     if (login) {
-      await sleep(AFTER_WRONG_PASSWORD_MS);
+      await call("quit");
+      ({ display, call, type, ask, settle } = await launch());
       ({ answered } = await ask("login-password"));
       type(login);
       keysX11(display, "Return");

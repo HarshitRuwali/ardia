@@ -321,8 +321,8 @@ missing socket, turns Sync on through Settings search and opens Connect Another 
 "Confirm It's You" (`xwininfo -name`) three times: its Cancel button must log the engine's `Denied` and leave the
 code's box dark; a wrong password must make it ask again in a new window, then Escape must log `Denied`; and with `ARDIA_LOGIN_PASSWORD`, the
 password must log `Granted` and draw the code. CI gives its throwaway runner user a random password for that last case
-(`chpasswd`); never set it for a real account, since it is typed for real. Without it the case reports `SKIP`. It waits 5 s after the wrong-password case first: a reauth
-started within about a second of a wrong password and Cancel is dropped (#12259).
+(`chpasswd`); never set it for a real account, since it is typed for real. Without it the case reports `SKIP`. That case runs in a second launch with its own profile: after a wrong password, a
+later reauth in the same launch can lose its answer (#12259).
 
 A Show Code that opens no window fails, saying whether the owner check answered without asking (the app asking
 polkit alone, or an engine that can't show the dialog: #10233) or never ran (the click missed because the Settings
