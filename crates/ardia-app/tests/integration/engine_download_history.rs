@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 use crate::common::Harness;
 
+const STATES: [&str; 3] = ["finished", "cancelled", "failed"];
+
 fn guid(n: u32) -> String {
     format!("3f2504e0-4f89-41d3-9a0c-{n:012x}")
 }
@@ -20,7 +22,7 @@ fn guid(n: u32) -> String {
 fn row(n: u32) -> Value {
     json!({
         "id": guid(n), "url": format!("https://files.example/{n}.bin"), "filename": format!("{n}.bin"),
-        "path": format!("/home/me/Downloads/{n}.bin"), "state": ["finished", "cancelled", "failed"][n as usize % 3],
+        "path": format!("/home/me/Downloads/{n}.bin"), "state": STATES[n as usize % 3],
         "received": 1024.0, "total": 1024.0, "startTime": 1_795_614_276_481.391 + f64::from(n),
     })
 }
