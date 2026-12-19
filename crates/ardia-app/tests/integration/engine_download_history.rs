@@ -93,7 +93,7 @@ fn relist_after_lost_events(h: &Harness) {
 fn a_saved_list_never_doubles_its_downloads_or_brings_back_removed_ones_from_the_engine() {
     let dir = tempfile::tempdir().expect("dir");
     let history = Arc::new(Mutex::new((0..6).map(row).collect::<Vec<_>>()));
-    let kept: Vec<Value> = history.lock()[3..5].to_vec();
+    let kept: Vec<Value> = history.lock()[3..5].iter().rev().cloned().collect();
     std::fs::write(
         dir.path().join("downloads.json"),
         json!({ "version": 3, "downloads": kept }).to_string(),
