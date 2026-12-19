@@ -295,8 +295,6 @@ out="${out:-$repo/target/gpui-app}"
 out="${out%/}"
 app="$out/Ardia.app"
 staging_root=""
-swap_lock="$out/.ardia-app-swap"
-holding_swap=0
 framework_name="Chromium Framework.framework"
 engine_cpu="$(mac_engine_cpu "${arch:-arm64}")"
 default_framework="$HOME/chromium-build/chromium_git/chromium/src/out/Release_GN_$engine_cpu/$framework_name"
@@ -538,9 +536,6 @@ cleanup() {
   if [[ -n "$staging_root" && -d "$staging_root" ]]; then
     rm -rf "$staging_root"
   fi
-  if [[ $holding_swap -eq 1 ]]; then
-    rmdir "$swap_lock" 2>/dev/null || true
-  fi
 }
 trap cleanup EXIT
 
@@ -563,6 +558,13 @@ wait_or_prepare() {
 
 if [[ $skip_build -eq 0 ]]; then
   say "building ardia-app ($profile${rust_target:+, $rust_target})"
+  . "$repo/scripts/lib/cargo-path.sh"
+  ardia_cargo_on_path cargo rustup
+  if [[ $dry -eq 0 ]] && command -v rustup >/dev/null; then
+    ardia_use_rustup_toolchain "$repo" || fail "rustup couldn't name the cargo of the toolchain rust-toolchain.toml pins"
+  elif [[ $dry -eq 0 && -n "$rust_target" ]]; then
+    fail "rustup is required to add $rust_target and build with the toolchain rust-toolchain.toml pins (https://rustup.rs)"
+  fi
   if [[ -n "$rust_target" ]] && command -v rustup >/dev/null; then
     installed_targets="$(cd "$repo" && rustup target list --installed 2>/dev/null || true)"
     if [[ $dry -eq 1 ]] || ! grep -qx "$rust_target" <<<"$installed_targets"; then
@@ -622,14 +624,18 @@ if [[ $dry -eq 0 && $dev_fast -eq 0 ]]; then
   fi
 fi
 
-take_swap_lock() {
-  local tries=0
-  until mkdir "$swap_lock" 2>/dev/null; do
-    tries=$((tries + 1))
-    [[ $tries -lt 600 ]] || fail "another build has held $swap_lock for a minute; remove it if no build is running"
-    sleep 0.1
-  done
-  holding_swap=1
+swap_lock_for() {
+  local canonical="$1"
+  [[ -d "$canonical" ]] && canonical="$(cd "$canonical" && pwd -P)"
+  printf '/tmp/ardia-app-swap-%s.lockf' "$(printf '%s' "$canonical" | shasum -a 256 | cut -c1-16)"
+}
+
+swap_in_app() {
+  local status=0 swap_lock
+  swap_lock="$(swap_lock_for "$out")"
+  run lockf -s -k -t 60 "$swap_lock" /bin/sh -c 'rm -rf "$1" && mv "$2" "$1"' swap-in-app "$app" "$staging" || status=$?
+  [[ $status -ne 75 ]] || fail "another build has been replacing $app for a minute under $swap_lock; let it finish, then run again"
+  [[ $status -eq 0 ]] || fail "could not replace $app with $staging (exit $status)"
 }
 
 say "assembling $app"
@@ -789,14 +795,6 @@ else
   run codesign --verify --deep --strict "$staging"
 fi
 
-if [[ $dry -eq 1 ]]; then
-  run mkdir "$swap_lock"
-else
-  take_swap_lock
-fi
-run rm -rf "$app"
-run mv "$staging" "$app"
-run rmdir "$swap_lock"
-holding_swap=0
+swap_in_app
 run rmdir "$staging_root"
 say "ready: $app"
