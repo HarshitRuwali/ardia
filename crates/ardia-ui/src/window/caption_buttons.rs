@@ -2594,7 +2594,10 @@ mod tests {
                 let (rails, side) = layout.reserve_docks_and_side_panels(docks, side_room);
                 let case = format!("{kind:?}, docks {docks:?}, side room {side_room}");
                 let corner = layout.caption_corner.expect("a corner");
-                assert!((corner[0] - layout.card.right()).abs() < 0.01, "{case}: {corner:?}");
+                assert!(
+                    (corner[0] - layout.card.right()).abs() < 0.01,
+                    "{case}: {corner:?}"
+                );
                 assert!(
                     ((corner[1] - layout.card.y) - (rest[1] - bare.card.y)).abs() < 0.01,
                     "{case}: the corner stays on the toolbar row: {corner:?}"

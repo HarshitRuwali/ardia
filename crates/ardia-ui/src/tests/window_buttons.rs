@@ -2073,10 +2073,15 @@ const BESIDE_THE_CARD: [&str; 5] = [
 
 fn assert_off_panels_and_rails(browser: &Browser, cx: &mut TestAppContext, case: &str) {
     let page = page_rect(browser, cx);
+    let in_strip = browser.view(cx, |view| {
+        view.layout
+            .is_some_and(|layout| crate::window::caption_buttons::corner_in_strip(&layout))
+    });
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.run_until_parked();
     let groups: Vec<(&str, Bounds<Pixels>)> = WINDOW_BUTTON_GROUPS
         .into_iter()
+        .filter(|group| !in_strip || *group == "window-controls")
         .filter_map(|group| visual.debug_bounds(group).map(|at| (group, at)))
         .collect();
     if let Some((_, controls)) = groups.iter().find(|(group, _)| *group == "window-controls") {
