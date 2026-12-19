@@ -607,10 +607,10 @@ function notABuildReader(path) {
   return (
     path.startsWith('engine/engine-key.') ||
     path === declarationsPath ||
-    path.endsWith('.md') ||
+    /\.mdx?$/.test(path) ||
     /^(spec|docs)\//.test(path) ||
     path.split('/').slice(0, -1).includes('tests') ||
-    /\.test\.[cm]?[jt]s$|_test\.py$|^test_/.test(name)
+    /\.test\.\w+$|_test\.\w+$|^test_/.test(name)
   )
 }
 
@@ -628,7 +628,7 @@ async function keyInputsNoBuildNames(root) {
       }
     }),
   )
-  const named = (name) => new RegExp(`(?<![\\w.@+-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w@+-]|\\.\\w)`)
+  const named = (name) => new RegExp(`(?<![\\w.@+-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[\\s"'\`)\\]},;:|&>]|\\.(?:$|[\\s"'\`)\\]}]))`, 'm')
   const unnamed = new Map([...hashedBy.keys()].map((path) => [path, named(path.split('/').at(-1))]))
   for (const reader of tracked) {
     if (unnamed.size === 0) break
@@ -1022,7 +1022,10 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       write('engine/patches/build/01-sync.sh', 'python3 "$(dirname "$0")/chromium-pin.py"\n')
       write('engine/patches/build/chromium-pin.py', 'pin\n')
       write('engine/patches/build/pin.py', 'a dev-only pin check\n')
-      write('engine/patches/build/02-gn-args.sh', 'cp "$(dirname "$0")/pin.py.bak" .\nrun chromium-pin.py.\n')
+      write('engine/patches/build/02-gn-args.sh', 'cp "$(dirname "$0")/pin.py.bak" pin.py~ pin.py.-backup .\nrun chromium-pin.py.\n')
+      write('scripts/engine/new-allowlist.test.py', 'open("engine/new-allowlist.json")\n')
+      write('scripts/engine/new-allowlist.test.sh', 'cat engine/new-allowlist.json\n')
+      write('apps/docs/docs/ops.mdx', 'The allowlist is `engine/new-allowlist.json`.\n')
       write('engine/patches/build/tools/check-symbols.py', 'a dev-only symbol check\n')
       const dropped = await flaggedNow()
       assert.ok(dropped.includes(`${allowlist} (linux, macos)`), dropped.join('\n'))
