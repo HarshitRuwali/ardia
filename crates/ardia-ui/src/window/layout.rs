@@ -174,7 +174,7 @@ impl ChromeLayout {
             inner_w,
             (card.h - top - bottom).max(0.0),
         );
-        if let Some(corner) = self.caption_corner.as_mut() {
+        if let Some(corner) = self.caption_corner.as_mut().filter(|at| at[1] >= card.y) {
             corner[0] = (corner[0] - (card.right() - self.card.right()))
                 .max(crate::window::caption_buttons::corner_floor());
             corner[1] += top;
