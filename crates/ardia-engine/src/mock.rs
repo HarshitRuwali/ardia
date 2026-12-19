@@ -5,6 +5,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 mod capture_fixtures;
+mod extension_tabs;
 mod navigation;
 mod services;
 
@@ -514,11 +515,6 @@ impl MockBrowserEngine {
         *self.evaluator.write() = Some(Arc::new(evaluator));
     }
 
-    pub fn set_presents_extension_windows(&self, presents: bool) {
-        self.presents_extension_windows
-            .store(presents, std::sync::atomic::Ordering::Relaxed);
-    }
-
     pub fn set_native_display_picker(&self, enabled: bool) {
         self.state.lock().native_display_picker = enabled;
     }
@@ -894,30 +890,6 @@ impl MockBrowserEngine {
 
     pub fn emit(&self, event: EngineEvent) {
         self.bus.publish(event);
-    }
-
-    pub fn offer_tab(&self, offer: TabOffer, profile: EngineProfileId) {
-        self.state
-            .lock()
-            .offers
-            .insert(offer.id.clone(), (offer.clone(), profile));
-        self.bus.publish(EngineEvent::TabOffered { offer });
-    }
-
-    pub fn simulate_extension_tab(
-        &self,
-        window: EngineWindowId,
-        profile: EngineProfileId,
-        url: &str,
-    ) -> EngineResult<EngineTabId> {
-        let mut events = Vec::new();
-        let tab = {
-            let mut state = self.state.lock();
-            state.window(window)?;
-            state.add_tab(window, url, profile, false, &mut events)
-        };
-        self.publish_all(events);
-        Ok(tab)
     }
 
     pub fn simulate_link_tab(
