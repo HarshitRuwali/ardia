@@ -21,8 +21,9 @@ which it leaves as they were. It hashes what `scripts/windows/engine/key-inputs.
 patches it applies, in order (the lines of `engine/patches/series` for every platform or naming `win`, then
 `series-win`'s own; a commit from before platform sets, whose `key-inputs.json` still tags `mac` and whose `series-win`
 skips and takes, is keyed as it was then), `engine/chromium/src`, `engine/patches/build` and `series.py`, the ArdiaCore headers and launch
-switches it copies, the offline game, `scripts/windows/engine` (less `check_inputs.py`, `*_test.py` and
-`prebuilt.json`), the app's `EngineApi.h` and the files the resource lists brand with. A Linux-only line, the Linux
+switches it copies, the offline game, `scripts/windows/engine` (less `check_inputs.py` and its `accepted-*.txt`,
+`syntax_check.py`, `*_test.py` and `prebuilt.json`, which no build step reads), the app's `EngineApi.h` and the files
+the resource lists brand with, less what `engine/engine-key.test-paths` lists for every key. A Linux-only line, the Linux
 layer or the rest of `engine/ardiacore` leaves it alone. The resource lists themselves are required and can't be
 excluded. `check_inputs.py` proves the declaration covers the build by watching it. Under an audit hook that records
 every repository file opened, folder listed and path handed to a subprocess, in a scratch tree it removes afterwards,
