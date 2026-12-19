@@ -247,3 +247,54 @@ fn the_inspector_window_closes_without_leaving_a_highlight_behind(cx: &mut TestA
     assert_eq!(cx.read(|_| chrome_slots::highlighted()), None);
     cx.update(|cx| assert!(handle.dispose(cx)));
 }
+
+fn title_layout(
+    cx: &mut TestAppContext,
+    platform: ardia_state::shortcuts::Platform,
+) -> (Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>) {
+    crate::window::caption_buttons::draw_as(Some(platform));
+    let (_fake, _view, mut visual, handle) = open(cx);
+    let title = bounds(&mut visual, "inspector-title");
+    let titlebar = bounds(&mut visual, "inspector-titlebar");
+    let body = bounds(&mut visual, "inspector-body");
+    cx.update(|cx| assert!(handle.dispose(cx)));
+    crate::window::caption_buttons::draw_as(None);
+    (title, titlebar, body)
+}
+
+#[gpui::test]
+fn on_mac_the_title_clears_the_traffic_lights_and_shares_their_row(cx: &mut TestAppContext) {
+    use crate::primitives::theme_bridge::{TRAFFIC_LIGHT_BUTTON, traffic_light_origin};
+    use crate::window::caption_buttons::LIGHT_PITCH;
+    use ardia_theme::layout::lights::SETTINGS_CENTER;
+
+    let (title, titlebar, body) = title_layout(cx, ardia_state::shortcuts::Platform::Mac);
+    let lights = traffic_light_origin(SETTINGS_CENTER);
+    let lights_right = lights.x + gpui::px(2.0 * LIGHT_PITCH + TRAFFIC_LIGHT_BUTTON);
+    let lights_middle = lights.y + gpui::px(TRAFFIC_LIGHT_BUTTON / 2.0);
+    assert!(
+        title.left() > lights_right,
+        "title starts at {:?}, lights end at {lights_right:?}",
+        title.left()
+    );
+    assert!(
+        (titlebar.center().y - lights_middle).abs() <= gpui::px(1.0),
+        "titlebar row centered at {:?}, lights at {lights_middle:?}",
+        titlebar.center().y
+    );
+    assert!(body.top() >= titlebar.bottom());
+}
+
+#[gpui::test]
+fn without_traffic_lights_the_title_keeps_the_content_margin(cx: &mut TestAppContext) {
+    use crate::primitives::tokens::space;
+
+    for platform in [
+        ardia_state::shortcuts::Platform::Linux,
+        ardia_state::shortcuts::Platform::Windows,
+    ] {
+        let (title, titlebar, body) = title_layout(cx, platform);
+        assert_eq!(title.left(), gpui::px(space::XL), "{platform:?}");
+        assert!(body.top() >= titlebar.bottom(), "{platform:?}");
+    }
+}

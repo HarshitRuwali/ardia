@@ -404,13 +404,21 @@ impl Render for PluginInspectorView {
         let banner = self.snapshot.safe_mode.clone();
         let latched = self.snapshot.latched || banner.is_some();
         let header = div()
+            .debug_selector(|| "inspector-titlebar".into())
+            .flex_none()
+            .h(px(crate::settings::TITLEBAR))
+            .pl(px(title_inset()))
+            .pr(px(space::XL))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(space::M))
             .child(
                 div()
+                    .debug_selector(|| "inspector-title".into())
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(crate::primitives::tokens::type_size::title()))
                     .text_color(p.text)
                     .child(crate::i18n::t("Plugin Inspector")),
@@ -464,16 +472,17 @@ impl Render for PluginInspectorView {
             .map(|section| plugin_card(section, p, cx))
             .collect();
         let empty = cards.is_empty();
-        div()
+        let body = div()
             .id("plugin-inspector")
-            .size_full()
+            .debug_selector(|| "inspector-body".into())
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(px(space::ML))
-            .p(px(space::XL))
-            .bg(p.panel)
+            .px(px(space::XL))
+            .pb(px(space::XL))
             .overflow_y_scroll()
-            .child(header)
             .children(self.inspection.picking.then(|| {
                 line(
                     "Click a control in a regular browser window to inspect its slot.",
@@ -549,6 +558,27 @@ impl Render for PluginInspectorView {
                 )
             }))
             .children(empty.then(|| line("No Plugins v3 plugins are installed.", p.text_secondary)))
-            .children(cards)
+            .children(cards);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.panel)
+            .child(header)
+            .child(body)
+    }
+}
+
+pub fn title_inset() -> f32 {
+    match crate::window::caption_buttons::platform() {
+        ardia_state::shortcuts::Platform::Mac => {
+            crate::primitives::theme_bridge::mac_traffic_lights_end(
+                ardia_theme::layout::lights::SETTINGS_CENTER[0],
+                space::L,
+            )
+        }
+        ardia_state::shortcuts::Platform::Linux | ardia_state::shortcuts::Platform::Windows => {
+            space::XL
+        }
     }
 }
