@@ -7,7 +7,7 @@ use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
 
 use super::support::{AnyWindow, Browser, OpenWindow};
 use crate::UiHost;
-use crate::window::caption_buttons::draw_as;
+use crate::window::caption_buttons::{corner_in_strip, draw_as};
 
 const LIGHT: f32 = 14.0;
 const LIGHT_PITCH: f32 = 23.0;
@@ -2073,10 +2073,7 @@ const BESIDE_THE_CARD: [&str; 5] = [
 
 fn assert_off_panels_and_rails(browser: &Browser, cx: &mut TestAppContext, case: &str) {
     let page = page_rect(browser, cx);
-    let in_strip = browser.view(cx, |view| {
-        view.layout
-            .is_some_and(|layout| crate::window::caption_buttons::corner_in_strip(&layout))
-    });
+    let in_strip = browser.view(cx, |view| view.layout.is_some_and(|l| corner_in_strip(&l)));
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.run_until_parked();
     let groups: Vec<(&str, Bounds<Pixels>)> = WINDOW_BUTTON_GROUPS
