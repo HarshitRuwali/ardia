@@ -41,7 +41,8 @@ points at. The key covers the toolchain's recipe (`toolchain.sh`, `env.sh`), not
 toolchain itself: the Visual Studio tools and Windows SDK it downloads from Microsoft can change under the same
 recipe, so two builds under one key can still differ in the compiler they used. `prebuilt.json` pins it as `key` beside `source`, the commit the engine was built
 from (the release source archive still follows `source`); `prebuilt_test.py` checks that `key` is the Windows key of
-`source`. A new engine release sets both: `source` to the commit built and `key` to
+`source`, and that `source` is the one pinned where HEAD meets the base branch and in HEAD's parents, or a commit after them,
+so a stale or mis-merged pull request, or a push, can't move the pin back. A new engine release sets both: `source` to the commit built and `key` to
 `engine/engine-key.sh --platform win <source>`. HEAD's key differing from the pinned one means the prebuilt is older
 than this tree's Windows inputs.
 
