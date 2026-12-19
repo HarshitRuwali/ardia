@@ -178,10 +178,29 @@ test("every engine mute report reaches the tab's mute mirror, asleep or not, and
   const noted = onAudio.indexOf("self.note_engine_mute(tab, muted);");
   assert.ok(noted >= 0 && noted < onAudio.indexOf("engine_media_tab("), "a media gate must not drop the engine's mute report");
   const resync = block(pump, /pub\(crate\) fn resync\(&self\) \{([\s\S]*?)\n    \}/, "resync");
-  assert.match(resync, /let Ok\(info\) = engine\.tab_info\(engine_tab\)[\s\S]*?self\.note_engine_mute\(engine_tab, info\.muted\);/);
+  assert.match(resync, /let Ok\(info\) = engine\.tab_info\(engine_tab\)[\s\S]*?self\.note_engine_mute\(engine_tab, \*muted\);/);
   assert.match(production(read(`${app}/coordinator/dispatch.rs`)), /Action::SetMuted \{ tab, \.\. \} => self\.send_mute_again\(tab\),/);
   const mute = block(production(read(`${app}/control_apply.rs`)), /fn mute\(&self, op: &Op, muted: bool\)[^{]+\{([\s\S]*?)\n    \}/, "tab.mute");
   assert.doesNotMatch(mute, /t\.muted != muted\)\s*\{\s*self\.act\(Action::SetMuted/, "repeating a mute must reach the engine");
+});
+
+test("the overflow resync names every TabInfo field and re-reads each engine value Ardia mirrors", () => {
+  const types = read("crates/ardia-engine/src/types.rs");
+  const struct = block(types, /pub struct TabInfo \{([\s\S]*?)\n\}/, "TabInfo");
+  const fields = [...struct.matchAll(/^\s*pub (\w+):/gm)].map((m) => m[1]);
+  assert.ok(fields.length > 20, "cannot read the TabInfo fields");
+  const pump = production(read(`${app}/events_pump.rs`));
+  const resync = block(pump, /pub\(crate\) fn resync\(&self\) \{([\s\S]*?)\n    \}/, "resync");
+  const pattern = block(resync, /let TabInfo \{([\s\S]*?)\} = &info;/, "the resync's TabInfo pattern");
+  assert.doesNotMatch(pattern, /\.\./, "a rest pattern would let a new engine field skip the resync");
+  const named = [...pattern.matchAll(/(\w+)(?::\s*_)?,/g)].map((m) => m[1]);
+  assert.deepEqual([...named].sort(), [...fields].sort());
+  assert.match(resync, /self\.note_engine_zoom\(\s*engine_tab,\s*\*zoom_factor,\s*crate::engine_zoom::ZoomReport::Resync,?\s*\)/);
+  assert.match(resync, /theme_color: engine_tints\s*\.then\(/);
+  assert.match(pump, /EngineEvent::ZoomChanged \{ tab, zoom \} => \{\s*self\.note_engine_zoom\(tab, zoom, crate::engine_zoom::ZoomReport::Event\);/);
+  const reconcile = production(read(`${app}/reconcile.rs`));
+  assert.match(reconcile, /ardia_state::zoom::to_send\(listed\.zoom, applied\.zoom\)/);
+  assert.doesNotMatch(reconcile, /\.zoom\)\.abs\(\) > 1e-6/, "a NaN record must not stop Ardia resending its zoom");
 });
 
 test("the pinned tab PiP badge raises its own window without activating the tab", () => {
@@ -216,6 +235,31 @@ test("every macOS glass view is built with adaptive appearance off", () => {
   assert.ok(constructor, "liquid_glass::new_glass_view builds every NSGlassEffectView");
   assert.match(constructor.body, /\bdisable_adaptive_appearance\s*\(\s*&view\s*\)/);
   assert.match(read("scripts/lint-patterns.sh"), /^gpui_rules='[^'\n]*\bglass-view-outside-constructor\b/m);
+});
+
+function rawEngineGlass(code) {
+  let rest = code;
+  for (const helper of code.matchAll(/\bNewGlassView\s*\([^)]*\)\s*\{/g)) {
+    const open = helper.index + helper[0].length - 1;
+    const close = closingBrace(code, open);
+    rest = rest.slice(0, open) + rest.slice(open, close + 1).replace(/[^\n]/g, " ") + rest.slice(close + 1);
+  }
+  const checks = /NSClassFromString\(\s*@"NSGlassEffectView"\s*\)\s*[!=]=\s*nil|isKindOfClass:\s*NSClassFromString\(\s*@"NSGlassEffectView"\s*\)/g;
+  return rest.replace(checks, "").split("\n").map((line) => line.trim()).filter((line) => /\bNSGlassEffectView\b/.test(line));
+}
+
+test("every engine NSGlassEffectView is built by NewGlassView with adaptive appearance off (#12023)", () => {
+  const sources = files("engine", (path) => /\.(?:mm|m|h|cc|swift|patch)$/.test(path));
+  assert.ok(sources.length > 500, "cannot read the engine sources");
+  const offenders = sources.flatMap((path) => rawEngineGlass(withoutComments(read(path))).map((line) => `${path}: ${line}`));
+  assert.deepEqual(offenders, [], "build engine glass with NewGlassView in ac_pip_glass_controls_mac.mm so adaptive appearance is off; a re-pinned PiP overlay re-dirties layout 475 times in-pass across 8 switches with it on, 5 with it off");
+  const controls = withoutComments(read("engine/chromium/src/chrome/browser/ardia/pip/ac_pip_glass_controls_mac.mm"));
+  assert.match(controls, /\bconstexpr NSInteger kAdaptiveAppearanceOff = 1;/);
+  assert.match(controls, /\bvoid DisableAdaptiveAppearance\(NSView\* view\) \{\s*SEL setter = NSSelectorFromString\(@"set_adaptiveAppearance:"\);\s*if \(\[view respondsToSelector:setter\]\) \{[^}]*objc_msgSend\)\(\s*view, setter, kAdaptiveAppearanceOff\);/);
+  assert.match(controls, /\bNSView\* NewGlassView\(NSRect frame\) \{[^}]*\bDisableAdaptiveAppearance\(view\);\s*return view;\s*\}/);
+  assert.deepEqual(rawEngineGlass('NSView* MakeMaterial() {\n  NSView* glass = [[NSClassFromString(@"NSGlassEffectView") alloc]\n      initWithFrame:NSZeroRect];\n}'), ['NSView* glass = [[NSClassFromString(@"NSGlassEffectView") alloc]']);
+  assert.deepEqual(rawEngineGlass('Class glass = NSClassFromString(@"NSGlassEffectView");\nid view = [NSGlassEffectView new];'), ['Class glass = NSClassFromString(@"NSGlassEffectView");', "id view = [NSGlassEffectView new];"]);
+  assert.deepEqual(rawEngineGlass('NSView* NewGlassView(NSRect frame) {\n  NSView* view = [[NSClassFromString(@"NSGlassEffectView") alloc] initWithFrame:frame];\n  if (frame.size.width) { DisableAdaptiveAppearance(view); }\n  return view;\n}\nBOOL GlassAvailable() { return NSClassFromString(@"NSGlassEffectView") != nil; }\nBOOL IsGlass(NSView* v) { return [v isKindOfClass:NSClassFromString(@"NSGlassEffectView")]; }'), []);
 });
 
 test("macOS glass appearance pins wait until AppKit's layout and display passes end", () => {
@@ -324,6 +368,10 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.match(draw, /if draws_into_link_drawable\s*&& !chrome_transaction\s*&& composited_groups::moves_groups/);
   assert.match(draw, /let present = \|\| self\.present_and_place\([\s\S]*?if uses_chrome_surfaces \{\s*liquid_glass::with_disabled_actions\(present\)/);
   assert.doesNotMatch(draw, /native_views::apply_layout/, "a parked or skipped drawable cannot advance the native panel");
+  assert.match(draw, /if this\.keeps_drawables_parked\(\) \{\s*this\.unpresented_frames = 0;\s*self\.place_native_views_unseen\(this, scene\);\s*return false;\s*\}/, "an unseen parked window (ARDIA_BACKGROUND=1, occluded) still sizes its pages: they otherwise stay 0x0 forever (#12123)");
+  const unseen = body(`${mac}.rs`, "place_native_views_unseen");
+  assert.match(unseen, /let places_every_view = this\.deferred_presents\.holds_layouts\(\);\s*let native_view_layout = native_views::plan_layout\(&this, scene, places_every_view, &\[\]\);\s*let native_view_layout = this\.deferred_presents\.supersede_all\(native_view_layout\);[\s\S]*?native_views::scene_drawn\(&mut this, scene\);\s*drop\(this\);\s*native_views::apply_layout\(&self\.0, native_view_layout\);/, "a parked window places every page with the layouts its frames left behind");
+  assert.doesNotMatch(unseen, /traffic_light/, "window buttons still move only with a presented frame");
   const present = body(`${mac}.rs`, "present_and_place");
   assert.match(present, /if this\.renderer\.presents_with_transaction\(\) \|\| this\.renderer\.uses_chrome_surfaces\(\) \{\s*let interval = this\.cached_refresh_interval\(\);\s*this\.renderer\.set_display_refresh_interval\(interval\)/, "bound chrome must follow the display even after an explicit transaction ends");
   assert.match(present, /if drew \{[\s\S]*?take_deferred_present\(\)[\s\S]*?push\(present, native_view_layout\)[\s\S]*?return true;[\s\S]*?native_views::apply_layout/);
@@ -334,7 +382,10 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(delivery("present_ready_frame"), /\bpresent_ready\(/, "GPU notifications cannot present midway through a run-loop turn");
   assert.match(delivery("schedule_ready"), /if delivery\.observing_commit[\s\S]*?schedule_before_ca_commit\(window_state, present_before_waiting\)/);
   assert.match(body(`${mac}.rs`, "schedule_before_ca_commit"), /kCFRunLoopBeforeWaiting,\s*0,\s*BEFORE_CA_COMMIT_ORDER/);
-  assert.match(delivery("present_ready"), /needs_replacement\(\)[\s\S]*?!lock\.keeps_drawables_parked\(\)[\s\S]*?lock\.commit_request\.request\(\)[\s\S]*?schedule_commit_display\(window_state\)/);
+  assert.match(delivery("present_ready"), /needs_replacement\(\)\s*&& !lock\.closed\.load\(std::sync::atomic::Ordering::Acquire\)\s*&& lock\.commit_request\.request\(\)\s*\{\s*drop\(lock\);\s*super::schedule_commit_display\(window_state\)/, "a layout a frame left behind asks for its replacement draw even while parked, which places it unseen (#12123)");
+  const nothingReady = delivery("present_ready").match(/take_ready\(\) else \{([\s\S]*?)return;\s*\};/);
+  assert.ok(nothingReady, "present_ready handles a run-loop turn with no ready frame");
+  assert.doesNotMatch(nothingReady[1], /keeps_drawables_parked/, "parking must not strand a layout waiting for its replacement draw");
   assert.match(delivery("present_ready"), /take_ready\(\)[\s\S]*?set_presents_with_transaction\(true\)[\s\S]*?with_disabled_actions\(\|\| \{\s*present\.present\(\);\s*native_views::apply_layout\(window_state, layout\)/);
   const metal = "third_party/gpui/gpui_apple/src/metal_renderer.rs";
   assert.match(body(metal, "transaction_enabled"), /self\.presents_with_transaction \|\| self\.chrome_transaction/);
@@ -954,6 +1005,16 @@ test("a pending WebKit navigation waits for the request before sampling the docu
   const upload = functionBody(source, "uploads_reach_the_page");
   assert.match(upload, /\bwait\([^;]*\bserver\s*\.\s*pending\b[^;]*;[^]*?\bpage::committed_document\(tab\)[^]*?\bpage::stop\(tab\)/,
     "wait for the held request because isLoading can be true before it reaches the server");
+});
+
+test("a new WebKit page sends its first request, restored or not, only through the content-rules gate", () => {
+  const source = maskLiterals(withoutComments(read("crates/ardia-webkit/src/page/macos/lifecycle.rs")));
+  const open = functionBody(source, "open");
+  assert.ok(open, "page open is missing");
+  assert.match(open, /\bbegin_first_load\s*\([^;]*\bcontent_rules::when_ready\s*\(/,
+    "queue the first load behind content_rules::when_ready");
+  const direct = open.match(/\b(?:start_loading|apply_history|restore_history)\s*\(|setInteractionState|loadRequest|loadFileURL/);
+  assert.ok(!direct, `open loads before the content rules attach: ${direct?.[0]}`);
 });
 
 const engine = "crates/ardia-engine/src";
@@ -2228,6 +2289,44 @@ function macForkLines(source) {
     .map(({ index }) => code.slice(0, index).split("\n").length);
 }
 
+function mountedPaths(sourcePath, source) {
+  const base = posix.dirname(sourcePath);
+  return matches(withoutComments(source), /#\s*\[\s*(?:cfg_attr\s*\([^,\]]*,\s*)?path\s*=\s*"([^"]+)"\s*\)?\s*\]/g)
+    .map((rel) => posix.normalize(posix.join(base, rel)));
+}
+
+function nonMacPlatformFiles(allFiles, readSource) {
+  const lib = withoutComments(readSource(`${app}/lib.rs`));
+  if (!/#\s*\[\s*cfg_attr\s*\(\s*target_os\s*=\s*"macos"\s*,\s*path\s*=\s*"platform\/macos\.rs"\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+platform\s*;/.test(lib)) {
+    return new Set();
+  }
+  const nonMacEntry = new Set([
+    `${app}/platform/mod.rs`,
+    `${app}/platform/linux.rs`,
+    `${app}/platform/windows.rs`,
+    `${app}/platform/backend.rs`,
+  ]);
+  const candidates = new Set();
+  for (const entry of nonMacEntry) {
+    if (!allFiles.includes(entry)) continue;
+    candidates.add(entry);
+    for (const target of mountedPaths(entry, readSource(entry))) candidates.add(target);
+  }
+  for (const path of allFiles) {
+    if (nonMacEntry.has(path)) continue;
+    const source = withoutComments(readSource(path));
+    for (const target of mountedPaths(path, source)) candidates.delete(target);
+    const dir = path.endsWith("/mod.rs") || path.endsWith("/lib.rs")
+      ? posix.dirname(path)
+      : path.slice(0, -3);
+    for (const name of matches(source, /\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g)) {
+      candidates.delete(`${dir}/${name}.rs`);
+      candidates.delete(`${dir}/${name}/mod.rs`);
+    }
+  }
+  return candidates;
+}
+
 test("the macOS fork guard only exempts the gated block", () => {
   const hook = "unsafe { command.pre_exec(setup); }";
   assert.deepEqual(macForkLines(`#[cfg(target_os = "linux")]\n${hook}\n${hook}`), [3]);
@@ -2235,10 +2334,26 @@ test("the macOS fork guard only exempts the gated block", () => {
   assert.deepEqual(macForkLines(`#[cfg(test)] mod tests { ${hook} }\nfn live() { libc::fork(); }`), [2]);
   assert.deepEqual(macForkLines(`#[cfg(any(target_os = "linux", target_os = "macos"))]\n${hook}`), [2]);
   assert.deepEqual(macForkLines('let s = "cmd.pre_exec(f)";\ncmd\n .pre_exec (f);'), [3]);
+  const sample = new Map([
+    [`${app}/lib.rs`, '#[cfg_attr(target_os = "macos", path = "platform/macos.rs")]\nmod platform;'],
+    [`${app}/platform/mod.rs`, '#[path = "../x/posix.rs"]\nmod p;\n#[path = "../x/shared.rs"]\nmod s;'],
+    [`${app}/platform/linux.rs`, '#[path = "../x/linux.rs"]\nmod l;'],
+    [`${app}/platform/macos.rs`, '#[path = "../x/shared.rs"]\nmod s;'],
+    [`${app}/x/posix.rs`, hook],
+    [`${app}/x/linux.rs`, hook],
+    [`${app}/x/shared.rs`, hook],
+  ]);
+  const nonMac = nonMacPlatformFiles([...sample.keys()], (p) => sample.get(p));
+  assert.equal(nonMac.has(`${app}/x/posix.rs`), true);
+  assert.equal(nonMac.has(`${app}/x/linux.rs`), true);
+  assert.equal(nonMac.has(`${app}/x/shared.rs`), false);
 });
 
 test("macOS app spawns stay off fork and pre_exec in the Chromium process", () => {
-  const offenders = files(app, (path) => path.endsWith(".rs") && !path.endsWith("/tests.rs"))
+  const appFiles = files(app, (path) => path.endsWith(".rs") && !path.endsWith("/tests.rs"));
+  const nonMac = nonMacPlatformFiles(appFiles, read);
+  const offenders = appFiles
+    .filter((path) => !nonMac.has(path))
     .flatMap((path) => macForkLines(read(path)).map((line) => `${path}:${line}`));
   assert.deepEqual(offenders, [], "pre_exec forces fork in a multithreaded macOS process. Use posix_spawn-compatible commands");
 });
@@ -3740,7 +3855,22 @@ test("Unix pointer creation is exclusive and rollback verifies the displaced lin
   const swap = functionBody(maskLiterals(production(read(`${app}/plugins/os_fs/unix.rs`))), "replace_at");
   assert.match(swap, /\brename_excl_at\s*\(/);
   assert.doesNotMatch(swap, /\brename_at\s*\(/);
-  assert.match(swap, /\bexchange\([^)]*\)\s*&&\s*identity\(&staged\)\s*==\s*ours/);
+  assert.match(swap, /\bpublish_staged\([^)]*\)\s*==\s*Published::Exchanged\s*&&\s*identity\(&staged\)\s*==\s*ours/);
+  assert.match(swap, /Published::Replaced\s*=>\s*return\s+Swapped::Done/);
+});
+
+test("macOS publishes a live plugin pointer with one rename over it, never RENAME_SWAP", () => {
+  const publish = functionBody(maskLiterals(production(read(`${app}/plugins/os_fs/macos.rs`))), "publish_staged");
+  assert.match(publish, /\blibc::renameat\s*\(/);
+  assert.match(publish, /Published::Replaced/);
+  assert.doesNotMatch(publish, /RENAME_SWAP|Published::Exchanged/);
+});
+
+test("a confirmed download replacement renames over the live name and never leaves it missing", () => {
+  const place = functionBody(maskLiterals(production(read(`${webkit}/downloads/macos/destination.rs`))), "place_result");
+  assert.match(place, /\bstd::fs::rename\(file,\s*final_path\)/);
+  assert.match(place, /identity\(final_path\)\s*!=\s*replacing/);
+  assert.doesNotMatch(place, /RENAME_SWAP|renamex_np|renameatx_np|remove_file|unlink/);
 });
 
 test("the atomic replacement guard rejects both unlink and claim gaps", () => {
@@ -4209,7 +4339,7 @@ function checkRestartFlags(source) {
   assert.match(functionBody(file("linux_update_kind"), "finish_install"), /RelaunchTarget::new\([^;]*&attached\.relaunch_flags,?\s*\)/);
   const unix = file("relaunch/unix");
   assert.match(functionBody(unix, "open_args"), /args\.extend_from_slice\(&self\.flags\.0\)/);
-  assert.match(unix, /waiter\(lifeline,\s*&self\.program,\s*&self\.flags\.0\)/);
+  assert.match(file("relaunch/linux"), /waiter\(lifeline,\s*&self\.program,\s*&self\.flags\.0\)/);
   const windows = file("relaunch/windows");
   assert.match(functionBody(windows, "reopen_waiter"), /\.env\(\s*REOPEN_ARGS_ENV,\s*target\s*\.flags\s*\.0/);
   assert.match(windows, /\$arguments = \$env:ARDIA_REOPEN_ARGS;[\s\S]*\$start\.Arguments = \$arguments;/);
@@ -4225,7 +4355,7 @@ test("desktop restart preserves launch flags through each target and waiter", ()
     ["updater/desktop/mod", "config.relaunch_flags.clone()"],
     ["linux_update_kind", "&attached.relaunch_flags"],
     ["relaunch/unix", "args.extend_from_slice(&self.flags.0)"],
-    ["relaunch/unix", "waiter(lifeline, &self.program, &self.flags.0)"],
+    ["relaunch/linux", "waiter(lifeline, &self.program, &self.flags.0)"],
     ["relaunch/windows", "REOPEN_ARGS_ENV,"],
     ["relaunch/windows", "$start.Arguments = $arguments;"],
   ]) {
