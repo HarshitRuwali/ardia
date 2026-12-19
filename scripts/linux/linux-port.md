@@ -2147,8 +2147,9 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     `extensionWindowClosing` before a whole window closes. The registry turns the differences into Chrome's tab and
     window events in Firefox's order.
   - `tabs.move`, `windows.create`, `windows.update` (`focused`, `state`) and `windows.remove` come back to the app
-    as request events. Each call answers once a snapshot lists its id in `done`. A request the app refuses fails with
-    the app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
+    as request events. Each call answers once a snapshot lists its id in `done`, except `windows.remove`, which is
+    never listed there and answers once its window leaves the registry. A request the app refuses fails with the
+    app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
   - Bounds requests are refused. `tabs.update({active: true})` doesn't yet switch the app's tab.
   - A host without the `ArdiaShell.extensionWindows` capability gets no new traffic. Protocol: `spec/engine/api.md`.
 - **Install prompts.** These are never auto-accepted. They show in the window of the tab that asked and end with that
