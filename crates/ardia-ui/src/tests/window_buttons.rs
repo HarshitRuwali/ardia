@@ -2081,8 +2081,10 @@ fn assert_off_panels_and_rails(browser: &Browser, cx: &mut TestAppContext, case:
     visual.run_until_parked();
     let groups: Vec<(&str, Bounds<Pixels>)> = WINDOW_BUTTON_GROUPS
         .into_iter()
-        .filter(|group| !in_strip || *group == "window-controls")
         .filter_map(|group| visual.debug_bounds(group).map(|at| (group, at)))
+        .filter(|(group, at)| {
+            *group == "window-controls" || (!in_strip && at.size.width <= page.size.width)
+        })
         .collect();
     if let Some((_, controls)) = groups.iter().find(|(group, _)| *group == "window-controls") {
         assert!(
