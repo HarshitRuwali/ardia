@@ -20,11 +20,11 @@ pub(crate) fn follow_window_looks(coordinator: &AppCoordinator, cx: &mut App) {
             handle
                 .update(cx, |_, gpui_window, _| {
                     let look = if gpui_window.is_fullscreen() {
-                        ardia_engine::ExtensionWindowState::Fullscreen
+                        ardia_engine::commands::ExtensionWindowState::Fullscreen
                     } else if gpui_window.is_maximized() {
-                        ardia_engine::ExtensionWindowState::Maximized
+                        ardia_engine::commands::ExtensionWindowState::Maximized
                     } else {
-                        ardia_engine::ExtensionWindowState::Normal
+                        ardia_engine::commands::ExtensionWindowState::Normal
                     };
                     (window, look)
                 })
@@ -34,8 +34,8 @@ pub(crate) fn follow_window_looks(coordinator: &AppCoordinator, cx: &mut App) {
     coordinator.follow_window_looks(looks);
 }
 
-fn apply_extension_look(window: &mut Window, look: ardia_engine::ExtensionWindowState) {
-    use ardia_engine::ExtensionWindowState as Look;
+fn apply_extension_look(window: &mut Window, look: ardia_engine::commands::ExtensionWindowState) {
+    use ardia_engine::commands::ExtensionWindowState as Look;
     match look {
         Look::Minimized => window.minimize_window(),
         Look::Fullscreen => {

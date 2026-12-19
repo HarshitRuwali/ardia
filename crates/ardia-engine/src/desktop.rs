@@ -38,9 +38,9 @@ use crate::engine_api::{
 
 #[cfg(windows)]
 use crate::windows as hidden_windows;
+mod extension_requests;
 #[cfg(not(windows))]
 mod hidden_windows;
-mod extension_requests;
 mod host_info;
 #[path = "desktop_ops.rs"]
 mod ops;
@@ -4022,7 +4022,7 @@ mod tests {
                 WindowCommand::ExtensionWindow {
                     tabs: vec![second, first],
                     focused: true,
-                    state: crate::ExtensionWindowState::Maximized,
+                    state: crate::commands::ExtensionWindowState::Maximized,
                     done: Vec::new(),
                     active: Some(second),
                 },
@@ -4034,7 +4034,7 @@ mod tests {
                 WindowCommand::ExtensionWindow {
                     tabs: vec![first],
                     focused: false,
-                    state: crate::ExtensionWindowState::Normal,
+                    state: crate::commands::ExtensionWindowState::Normal,
                     done: vec!["r1".into(), "r2".into()],
                     active: None,
                 },
@@ -4145,7 +4145,7 @@ mod tests {
                     tabs: Vec::new(),
                     urls: vec!["https://x.test/".into()],
                     focused: false,
-                    state: crate::ExtensionWindowState::Maximized,
+                    state: crate::commands::ExtensionWindowState::Maximized,
                     popup: true,
                     profile: Some(profile),
                     incognito: false,
@@ -4154,7 +4154,7 @@ mod tests {
                     request: "u1".into(),
                     window,
                     focused: None,
-                    state: Some(crate::ExtensionWindowState::Fullscreen),
+                    state: Some(crate::commands::ExtensionWindowState::Fullscreen),
                 },
                 ExtensionWindowRequest::Unresolvable {
                     request: "u2".into(),
@@ -4211,7 +4211,7 @@ mod tests {
                 WindowCommand::ExtensionWindow {
                     tabs: vec![tab],
                     focused: false,
-                    state: crate::ExtensionWindowState::Normal,
+                    state: crate::commands::ExtensionWindowState::Normal,
                     done: Vec::new(),
                     active: Some(tab),
                 },

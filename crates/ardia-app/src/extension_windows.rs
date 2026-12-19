@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ardia_engine::{
-    BrowserEngine, EngineTabId, EngineWindowId, ExtensionWindowState, WindowCommand,
-};
+use ardia_engine::commands::ExtensionWindowState;
+use ardia_engine::{BrowserEngine, EngineTabId, EngineWindowId, WindowCommand};
 use ardia_state::windows::BrowserWindow;
 use ardia_state::{BrowserState, TabId, WindowId};
 

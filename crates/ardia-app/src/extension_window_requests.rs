@@ -1,6 +1,5 @@
-use ardia_engine::{
-    EngineProfileId, EngineTabId, EngineWindowId, ExtensionWindowRequest, ExtensionWindowState,
-};
+use ardia_engine::commands::{ExtensionWindowRequest, ExtensionWindowState};
+use ardia_engine::{EngineProfileId, EngineTabId, EngineWindowId};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};

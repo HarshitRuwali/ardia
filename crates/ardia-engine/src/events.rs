@@ -1609,12 +1609,12 @@ mod tests {
     fn extension_window_requests_count_against_the_byte_budget() {
         let (bus, ev) = sub(EventBus::with_limits(10, 1024));
         bus.publish(E::ExtensionWindowRequest(
-            crate::ExtensionWindowRequest::CreateWindow {
+            crate::commands::ExtensionWindowRequest::CreateWindow {
                 request: "c1".into(),
                 tabs: Vec::new(),
                 urls: vec![format!("https://a.test/{}", "x".repeat(16 * 1024))],
                 focused: true,
-                state: crate::ExtensionWindowState::Normal,
+                state: crate::commands::ExtensionWindowState::Normal,
                 popup: false,
                 profile: None,
                 incognito: false,

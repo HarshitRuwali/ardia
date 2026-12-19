@@ -51,19 +51,6 @@ enum OfferPrivacy {
 }
 
 impl AppCoordinator {
-    pub(crate) fn on_engine_tab_inserted(
-        &self,
-        window: ardia_engine::EngineWindowId,
-        tab: ardia_engine::EngineTabId,
-        opener: Option<ardia_engine::EngineTabId>,
-        disposition: &str,
-    ) {
-        self.note_page_of_waiting_window(window, tab);
-        self.finish_adopting_offer(tab, true);
-        self.on_tab_inserted(window, tab, opener, disposition);
-        self.place_adopted_extension_tab(tab);
-    }
-
     pub(crate) fn finish_adopting_offer(&self, tab: ardia_engine::EngineTabId, inserted: bool) {
         let (adopted, new_tab_page) = {
             let mut bridge = self.bridge.lock();
