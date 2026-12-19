@@ -2384,7 +2384,7 @@ export async function runSmoke(options) {
 
     seedSession(dataDir);
     server = await startSmokeServer();
-    if (options.extension !== false && (sway || options.menu)) probeDir = writeProbeExtension(mkdtempSync(join(tmpdir(), "ardia-smoke-probe-")));
+    if (sway || options.menu) probeDir = writeProbeExtension(mkdtempSync(join(tmpdir(), "ardia-smoke-probe-")));
 
     const cdpPort = options.features ? await freePort() : null;
     const baseEnv = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", [RUN_MARKER]: randomUUID() };

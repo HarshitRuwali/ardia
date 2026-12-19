@@ -508,8 +508,8 @@ function typingDoneClock(dir) {
   return () => (existsSync(typed) ? Number.MAX_SAFE_INTEGER : 0);
 }
 
-function waylandOptions(dir, out, procRoot, { sway = fakeSway(dir), swaymsg = fakeSwaymsg(dir), grim = fakeGrim(dir), wtype = fakeWtype(dir), frameTimeoutMs = 2_000, stageTimeoutMs = 2_000, grainTimeoutMs = null, keyboardClock = undefined, chromeClock = undefined, extension = false } = {}) {
-  return { extension, keyboardClock, chromeClock, app: join(dir, "app"), pkg: null, out, expectedVersion: null, timeoutSeconds: 15, requireUbo: false, layoutOnly: false, xvfb: true, wayland: true, noSandbox: false, sway, swaymsg, grim, wtype, procRoot, frameTimeoutMs, ...(stageTimeoutMs === null ? {} : { stageTimeoutMs }), ...(grainTimeoutMs === null ? {} : { grainTimeoutMs }) };
+function waylandOptions(dir, out, procRoot, { sway = fakeSway(dir), swaymsg = fakeSwaymsg(dir), grim = fakeGrim(dir), wtype = fakeWtype(dir), frameTimeoutMs = 2_000, stageTimeoutMs = 2_000, grainTimeoutMs = null, keyboardClock = undefined, chromeClock = undefined } = {}) {
+  return { keyboardClock, chromeClock, app: join(dir, "app"), pkg: null, out, expectedVersion: null, timeoutSeconds: 15, requireUbo: false, layoutOnly: false, xvfb: true, wayland: true, noSandbox: false, sway, swaymsg, grim, wtype, procRoot, frameTimeoutMs, ...(stageTimeoutMs === null ? {} : { stageTimeoutMs }), ...(grainTimeoutMs === null ? {} : { grainTimeoutMs }) };
 }
 
 function withEnv(t, values) {

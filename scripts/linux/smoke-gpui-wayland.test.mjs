@@ -390,7 +390,7 @@ test("the Wayland smoke runs Ardia on sway with no X display, sees its page draw
   const out = join(dir, "out");
   const procRoot = join(dir, "proc");
   const runtime = waylandApp(dir, procRoot);
-  const options = waylandOptions(dir, out, procRoot, { stageTimeoutMs: null, extension: true });
+  const options = waylandOptions(dir, out, procRoot, { stageTimeoutMs: null });
   assert.equal("stageTimeoutMs" in options, false, "this run keeps the smoke's own stage deadlines");
 
   await assert.rejects(runSmoke(options), /has no libwayland-client\.so\.0, so this engine can't run pages natively on Wayland/);
@@ -471,7 +471,7 @@ describe("isolated wayland smoke scenarios", { concurrency: 2 }, () => {
 test("a Wayland click on an extension in the page menu that opens no popup fails the smoke (#8400)", async (t) => {
   const { dir } = await failingWaylandSmoke(t, (dir) => {
     writeFileSync(join(dir, "extension-behaviour.json"), JSON.stringify({ opensPopup: false }));
-    return { extension: true };
+    return {};
   }, /extension: clicking the probe at \(1008,308\) in the page menu opened no popup on Wayland: none of the popup's rgb\(0, 255, 255\) is on screen \(wayland-extension-popup\.png, #8400\)/);
   assert.equal(readFileSync(join(dir, "wayland.log"), "utf8").trim().split("\n").filter((line) => line === "destroy virtual pointer").length, 2, "the extension stage lets the seat's pointer go even when it fails");
 });
