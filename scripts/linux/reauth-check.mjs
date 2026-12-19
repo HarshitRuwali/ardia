@@ -26,6 +26,7 @@ export const CODE_BOX = { x: 241, y: 259, width: 188, height: 188 };
 export const OWNER_CHECK = /\[sync\] device owner check[^\n]*/g;
 export const ENGINE_ANSWER = /the engine answered (\w+)/;
 const WAIT_MS = 30_000;
+export const AFTER_WRONG_PASSWORD_MS = 5_000;
 
 export function parseArgs(argv) {
   const options = { app: null, pkg: null, out: null, noSandbox: false };
@@ -245,6 +246,7 @@ export async function runCheck(options, env = process.env) {
     results.push(`PASS  wrong-password: typing drew ${typed} pixels in the field, Enter made the window ask again, Escape then answered Denied, no code drawn`);
 
     if (login) {
+      await sleep(AFTER_WRONG_PASSWORD_MS);
       ({ answered } = await ask("login-password"));
       type(login);
       keysX11(display, "Return");
