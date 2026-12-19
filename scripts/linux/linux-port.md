@@ -2462,6 +2462,11 @@ It works as on the Mac ([cli.md](../../spec/cli.md), [automation.md](../../spec/
   without a crash (`DumpWithoutCrashing`) is skipped. Nothing else from the dump leaves the shell: it holds stack
   memory, which can hold page content. The shared client sends it under the same consent as the Mac (sharing on only);
   the browser binary is stripped, so its frames are offsets, named later against the engine's symbols by build ID.
+- **Page process exits.** The desktop engine reports a page process that ended as Chromium's `TerminationStatus` code
+  (the `crashed` tab event's `status`), and the app names it as macOS does (`crates/ardia-engine/src/desktop/renderer_gone.rs`),
+  so `page_process_gone`'s `reason` and the launch-failed state match the Mac. The engine sends no exit code, so
+  `exit_code` is 0. On X11 a crashed page shows Chromium's own sad tab in the page window, above Ardia's card, and a
+  page that failed to launch shows an empty page.
 - **One owner for the choice.** A window that isn't the telemetry owner (Settings, a second browser window) doesn't
   write `telemetry.json`. Turning sharing on or off, dismissing the new-tab question, starting or stopping a report's
   14-day watch and making the first anonymous ID are `choice` requests the owner runs (`telemetryChoice.ts`,
