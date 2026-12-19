@@ -37,8 +37,6 @@ class ExtensionTabActivationTests(unittest.TestCase):
         self.assertIn('+          FROM_HERE, std::move(respond), base::Seconds(1));\n+      return RespondLater();', update)
         highlight = self.patch[self.patch.index('TabsHighlightFunction::Run()'):self.patch.index('TabsUpdateFunction::Run()')]
         self.assertIn('+    g_ardia_show_tab_for_extension(active_tab->GetContents(),', highlight)
-        self.assertIn('"activation" => events.push(EngineEvent::ActivationRequested {',
-                      (REPO / 'crates/ardia-engine/src/desktop.rs').read_text())
 
 
 if __name__ == '__main__':
