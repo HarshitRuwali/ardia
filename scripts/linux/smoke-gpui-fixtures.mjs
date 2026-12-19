@@ -157,7 +157,7 @@ function extensionDraw(state, fill, now, ui, behaviour) {
   if (state.menu) [[ui.menu, ui.colours.menu], [ui.icon, ui.colours.icon]].forEach(([box, colour]) => fill(box, colour));
   if (!state.popup) return;
   const loaded = now - state.popup.opened >= (behaviour.loadMs ?? 0);
-  fill(!loaded ? { ...ui.popup, width: 160, height: 120 } : behaviour.outsidePage ? ui.outside : ui.popup, !loaded ? ui.colours.loading : state.popup.clicks ? ui.colours.clicked : ui.colours.popup);
+  fill(!loaded ? { ...ui.popup, width: 160, height: 120 } : behaviour.outsidePage ? ui.outside : { ...ui.popup, ...behaviour.cardSize }, !loaded ? ui.colours.loading : state.popup.clicks ? ui.colours.clicked : ui.colours.popup);
 }
 
 function extensionUiScript(dir) {
