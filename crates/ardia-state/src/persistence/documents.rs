@@ -745,6 +745,35 @@ mod tests {
     }
 
     #[test]
+    fn engine_history_marks_round_trip_and_older_lists_count_as_legacy() {
+        let (_t, data) = dir();
+        assert!(
+            !load_downloads(&data).0.engine_history_legacy(),
+            "no list: the whole history comes"
+        );
+        data.write_atomic(DOWNLOADS, br#"{"version": 3, "downloads": []}"#)
+            .unwrap();
+        let (mut list, _) = load_downloads(&data);
+        assert!(
+            list.engine_history_legacy(),
+            "a list saved before marks existed"
+        );
+        list.note_engine_listed("/p/Chromium/Default", 12.5);
+        save_downloads(&data, &list).unwrap();
+        let saved = data
+            .read_json(DOWNLOADS, Limits::DOCUMENT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (&saved["engineListed"], &saved["engineHistoryLegacy"]),
+            (&json!({ "Default": 12.5 }), &json!(true))
+        );
+        save_downloads(&data, &crate::downloads::DownloadList::default()).unwrap();
+        let (fresh, _) = load_downloads(&data);
+        assert!(!fresh.engine_history_legacy() && fresh.engine_listed().is_empty());
+    }
+
+    #[test]
     fn downloads_in_the_wrong_shape_count_as_refused() {
         let (_t, data) = dir();
         for shape in [

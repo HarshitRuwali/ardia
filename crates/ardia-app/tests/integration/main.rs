@@ -12,6 +12,7 @@ mod download_watch;
 mod drain;
 mod drain_store_stuck;
 mod engine_bridge_visibility;
+mod engine_download_history;
 mod engine_made_windows;
 mod extension_groups;
 mod fixed_bugs_app_props;

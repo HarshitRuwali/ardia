@@ -301,16 +301,36 @@ impl AppCoordinator {
             match answer {
                 Ok(answer) => {
                     let after = me.store().snapshot().downloads.clone();
-                    for item in listed_items(&answer).into_iter().rev() {
+                    let items = listed_items(&answer);
+                    let through = listed_through(&items);
+                    let (mut added, mut hidden) = (0, 0);
+                    for item in items.into_iter().rev() {
                         if !std::sync::Arc::ptr_eq(&before, &after)
                             && changed_during_list(&before, &after, &item.id)
                         {
                             continue;
                         }
-                        if first || relisted_still_applies(&me.store().snapshot().downloads, &item)
-                        {
-                            me.engine_download_listed(Some(dir.clone()), item);
+                        let shown = me.store().snapshot().downloads.clone();
+                        let download = state_download(Some(dir.clone()), &item);
+                        if !shown.adopts_from_engine(&download) {
+                            hidden += 1;
+                            continue;
                         }
+                        if !first && !relisted_still_applies(&shown, &item) {
+                            continue;
+                        }
+                        if shown.get(&item.id).is_none() {
+                            added += 1;
+                        }
+                        me.engine_download_listed(Some(dir.clone()), item);
+                    }
+                    ardia_telemetry::counts::add("downloads_listed_from_engine_history", added);
+                    ardia_telemetry::counts::add("downloads_hidden_from_engine_history", hidden);
+                    if let Some(through) = through {
+                        me.dispatch_quietly(Action::NoteEngineDownloadsListed {
+                            profile: dir,
+                            through,
+                        });
                     }
                 }
                 Err(problem) => {
@@ -328,6 +348,15 @@ impl AppCoordinator {
             }
         });
     }
+}
+
+pub fn listed_through(items: &[DownloadItem]) -> Option<f64> {
+    items
+        .iter()
+        .filter(|item| !item.off_the_record && item.state != "downloading")
+        .map(|item| item.start_time)
+        .filter(|start| start.is_finite() && *start > 0.0)
+        .reduce(f64::max)
 }
 
 fn changed_during_list(before: &DownloadList, after: &DownloadList, id: &str) -> bool {
@@ -568,6 +597,22 @@ mod tests {
         assert!(changed_during_list(&before, &after, "one"));
         assert!(changed_during_list(&before, &after, "two"));
         assert!(!changed_during_list(&before, &after, "three"));
+    }
+
+    #[test]
+    fn only_rows_that_ended_mark_how_far_the_engine_was_listed() {
+        let items = listed_items(&json!({ "downloads": [
+            { "id": "live", "state": "downloading", "startTime": 900.0 },
+            { "id": "done", "state": "finished", "startTime": 500.0 },
+            { "id": "gone", "state": "cancelled", "startTime": 700.0 },
+            { "id": "private", "state": "failed", "startTime": 800.0, "offTheRecord": true },
+        ] }));
+        assert_eq!(listed_through(&items), Some(700.0));
+        assert_eq!(
+            listed_through(&items[..1]),
+            None,
+            "an answer before the history loads holds only live rows"
+        );
     }
 
     #[test]

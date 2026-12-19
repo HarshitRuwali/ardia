@@ -585,6 +585,10 @@ pub enum Action {
     RemoveDownload {
         id: String,
     },
+    NoteEngineDownloadsListed {
+        profile: String,
+        through: f64,
+    },
     ClearDownloads {
         window: Option<WindowId>,
     },

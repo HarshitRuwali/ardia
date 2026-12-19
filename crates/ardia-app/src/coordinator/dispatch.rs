@@ -45,6 +45,7 @@ impl AppCoordinator {
             Ok(outcome) => {
                 self.prune_reloads();
                 self.cancel_ended_downloads(&outcome);
+                self.remove_engine_downloads(&outcome);
                 self.retire_unloaded(&closing.unloaded);
                 self.follow_through(intent, &outcome);
                 Some(outcome)
@@ -175,6 +176,7 @@ impl AppCoordinator {
             self.clear_profile_failures(&profile);
         }
         self.cancel_ended_downloads(&outcome);
+        self.remove_engine_downloads(&outcome);
         for (field, by) in counted.into_iter().chain(outcome.counts.iter().copied()) {
             ardia_telemetry::counts::add(field, by);
         }

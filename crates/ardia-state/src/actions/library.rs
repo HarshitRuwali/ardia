@@ -33,10 +33,34 @@ impl Tx<'_> {
     }
 
     pub(super) fn remove_download(&mut self, id: String) -> Result<(), ActionError> {
-        if Arc::make_mut(&mut self.s.downloads).remove(&id) {
+        let Some(row) = self.s.downloads.get(&id).cloned() else {
+            return Ok(());
+        };
+        Arc::make_mut(&mut self.s.downloads).remove(&id);
+        self.note_removed_downloads(vec![row]);
+        Ok(())
+    }
+
+    pub(super) fn note_engine_downloads_listed(
+        &mut self,
+        profile: &str,
+        through: f64,
+    ) -> Result<(), ActionError> {
+        if self.s.downloads.moves_engine_mark(profile, through) {
+            Arc::make_mut(&mut self.s.downloads).note_engine_listed(profile, through);
             self.out.changes.note(Topics::DOWNLOADS, false);
         }
         Ok(())
+    }
+
+    fn note_removed_downloads(&mut self, removed: Vec<Download>) {
+        if removed.is_empty() {
+            return;
+        }
+        self.out.changes.note(Topics::DOWNLOADS, false);
+        self.out
+            .removed_downloads
+            .extend(removed.into_iter().filter(|d| !d.is_private()));
     }
 
     pub(super) fn clear_downloads(&mut self, window: Option<WindowId>) -> Result<(), ActionError> {
@@ -52,11 +76,18 @@ impl Tx<'_> {
             })
             .map(|d| d.id.clone())
             .collect();
-        let cleared =
+        let cleared: Vec<Download> = self
+            .s
+            .downloads
+            .items()
+            .iter()
+            .filter(|d| !d.is_active() && shown.contains(&d.id))
+            .cloned()
+            .collect();
+        if !cleared.is_empty() {
             Arc::make_mut(&mut self.s.downloads).clear_inactive_where(|d| shown.contains(&d.id));
-        if cleared > 0 {
-            self.out.changes.note(Topics::DOWNLOADS, false);
         }
+        self.note_removed_downloads(cleared);
         Ok(())
     }
 

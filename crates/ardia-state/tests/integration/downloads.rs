@@ -489,3 +489,55 @@ fn prefixed_profile_data_id_still_shows_its_downloads() {
         "closing Profile 's private session must clear only its own downloads and preserve Profile Profile 's private downloads"
     );
 }
+
+#[test]
+fn removing_or_clearing_hands_back_the_rows_for_the_engine_to_forget() {
+    let (mut w, work, _a, _b) = two_profiles();
+    let engine_work = w.state.engine_profile(&work);
+    open(&mut w, WindowKind::Incognito, &work);
+    for (id, private, state) in [
+        ("kept", None, "downloading"),
+        ("one", None, "finished"),
+        ("two", None, "failed"),
+        ("hidden", Some(true), "finished"),
+    ] {
+        upsert(&mut w, download(id, Some(&engine_work), private, state));
+    }
+    let gone = |outcome: ardia_state::actions::Outcome| -> Vec<String> {
+        outcome
+            .removed_downloads
+            .iter()
+            .map(|d| d.id.to_string())
+            .collect()
+    };
+    let untouched = w.state.downloads.clone();
+    assert!(
+        gone(w.act(Action::RemoveDownload {
+            id: "missing".into()
+        }))
+        .is_empty()
+    );
+    assert!(std::sync::Arc::ptr_eq(&untouched, &w.state.downloads));
+    assert_eq!(
+        gone(w.act(Action::RemoveDownload { id: "one".into() })),
+        ["one"]
+    );
+    assert_eq!(
+        gone(w.act(Action::ClearDownloads { window: None })),
+        ["two"],
+        "never a private or running row"
+    );
+    assert!(gone(w.act(Action::ClearDownloads { window: None })).is_empty());
+    let mark = |w: &mut World, through| {
+        w.act(Action::NoteEngineDownloadsListed {
+            profile: "/d/Default".into(),
+            through,
+        })
+    };
+    assert!(!mark(&mut w, 20.0).changes.is_empty());
+    assert!(mark(&mut w, 20.0).changes.is_empty() && mark(&mut w, 10.0).changes.is_empty());
+    assert_eq!(
+        w.state.downloads.engine_listed().get("Default"),
+        Some(&20.0)
+    );
+}

@@ -5,7 +5,7 @@ use crate::state::BrowserState;
 use crate::windows::WindowKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 #[cfg(unix)]
@@ -297,7 +297,10 @@ fn saved_profile_folder(profile: &str) -> Option<String> {
 }
 
 fn download_profile_folder(download: &Download) -> String {
-    let raw = download.profile.as_deref().unwrap_or("");
+    profile_folder_of(download.profile.as_deref().unwrap_or(""))
+}
+
+pub fn profile_folder_of(raw: &str) -> String {
     let trimmed = raw.trim_end_matches(['/', '\\']);
     let folder = trimmed
         .rsplit_once(['/', '\\'])
@@ -414,11 +417,22 @@ pub struct DownloadList {
     items: Vec<Arc<Download>>,
     ended: HashSet<DownloadId>,
     removed: HashSet<DownloadId>,
+    pub(crate) engine_listed: BTreeMap<String, f64>,
+    pub(crate) engine_history_legacy: bool,
+}
+
+pub fn is_engine_download_id(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 impl DownloadList {
     pub fn from_saved(rows: Vec<Download>) -> Self {
         let mut seen = std::collections::HashSet::new();
+        let mut kept_ids = HashSet::new();
         let items = rows
             .into_iter()
             .filter(|d| !d.is_private())
@@ -435,7 +449,9 @@ impl DownloadList {
             })
             .enumerate()
             .map(|(i, mut d)| {
-                d.id = DownloadId::from(format!("saved-{i}"));
+                if !is_engine_download_id(d.id.as_str()) || !kept_ids.insert(d.id.clone()) {
+                    d.id = DownloadId::from(format!("saved-{i}"));
+                }
                 if d.state == DownloadState::Downloading {
                     d.state = DownloadState::Failed;
                     d.failure_reason = None;
@@ -446,8 +462,50 @@ impl DownloadList {
             .collect();
         DownloadList {
             items,
-            ended: HashSet::new(),
-            removed: HashSet::new(),
+            ..DownloadList::default()
+        }
+    }
+
+    pub fn engine_listed(&self) -> &BTreeMap<String, f64> {
+        &self.engine_listed
+    }
+
+    pub fn engine_history_legacy(&self) -> bool {
+        self.engine_history_legacy
+    }
+
+    pub fn adopts_from_engine(&self, download: &Download) -> bool {
+        let id = download.id.as_str();
+        if self.get(id).is_some() {
+            return true;
+        }
+        if self.was_removed(id) || self.has_ended(id) {
+            return false;
+        }
+        if download.is_private() || download.is_active() {
+            return true;
+        }
+        let Some(start) = finite_start(download) else {
+            return true;
+        };
+        match self.engine_listed.get(&download_profile_folder(download)) {
+            Some(through) => start > *through,
+            None => !self.engine_history_legacy,
+        }
+    }
+
+    pub fn moves_engine_mark(&self, profile: &str, through: f64) -> bool {
+        through.is_finite()
+            && self
+                .engine_listed
+                .get(&profile_folder_of(profile))
+                .is_none_or(|marked| through > *marked)
+    }
+
+    pub fn note_engine_listed(&mut self, profile: &str, through: f64) {
+        if self.moves_engine_mark(profile, through) {
+            self.engine_listed
+                .insert(profile_folder_of(profile), through);
         }
     }
 
@@ -879,6 +937,106 @@ mod tests {
         assert_eq!(ids(&list), ["a", "b"]);
         list.upsert(row("a", Some(500.0)));
         assert_eq!(ids(&list), ["b", "a"]);
+    }
+
+    const G1: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    const G2: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3302";
+    const DEFAULT: &str = "/home/me/.config/ardia/Chromium/Default";
+
+    fn engine_row(id: &str, profile: &str, n: u32) -> Download {
+        let mut d: Download = serde_json::from_value(real_row()).unwrap();
+        d.id = DownloadId::new(id);
+        d.profile = Some(profile.to_owned());
+        d.start_time = Some(1_000.0 + f64::from(n));
+        d.url = format!("https://x.example/{n}.bin");
+        d
+    }
+
+    #[test]
+    fn saved_rows_keep_their_engine_ids_and_rename_the_rest() {
+        let ids = [G1, "not-an-engine-id", G1, "saved-9"];
+        let list = DownloadList::from_saved(
+            ids.iter()
+                .zip(0..)
+                .map(|(id, n)| engine_row(id, DEFAULT, n))
+                .collect(),
+        );
+        let ids: Vec<&str> = list.items().iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, [G1, "saved-1", "saved-2", "saved-3"]);
+        assert!(is_engine_download_id(&G1.to_uppercase()));
+        for id in [
+            "",
+            "3f2504e0-4f89-41d3-9a0c-0305e82c330",
+            "3f2504e0x4f89-41d3-9a0c-0305e82c3301",
+            "3f2504e0-4f89-41d3-9a0c-0305e82c330g",
+        ] {
+            assert!(!is_engine_download_id(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn engine_history_is_adopted_by_its_profile_mark_or_the_legacy_flag() {
+        let work = "/home/me/.config/ardia/Chromium/Profile 2";
+        let fresh = DownloadList::default();
+        assert!(
+            fresh.adopts_from_engine(&engine_row(G1, DEFAULT, 1)),
+            "with no saved list every row comes"
+        );
+        let mut legacy = DownloadList::from_saved(vec![engine_row(G2, DEFAULT, 2)]);
+        legacy.engine_history_legacy = true;
+        assert!(
+            !legacy.adopts_from_engine(&engine_row(G1, DEFAULT, 1)),
+            "a list saved before marks hides what it lacks"
+        );
+        assert!(
+            legacy.adopts_from_engine(&engine_row(G2, DEFAULT, 2)),
+            "a row it holds still updates"
+        );
+        let mut private = engine_row(G1, DEFAULT, 1);
+        private.off_the_record = Some(true);
+        assert!(
+            legacy.adopts_from_engine(&private),
+            "a private session's row is never history"
+        );
+        let mut running = engine_row(G1, DEFAULT, 1);
+        running.state = DownloadState::Downloading;
+        assert!(
+            legacy.adopts_from_engine(&running),
+            "a running download was never removed"
+        );
+        let mut unstarted = engine_row(G1, DEFAULT, 1);
+        unstarted.start_time = None;
+        assert!(
+            legacy.adopts_from_engine(&unstarted),
+            "a row without a start time can't be placed by a mark"
+        );
+        legacy.note_engine_listed(&format!("{DEFAULT}/"), 1_005.0);
+        assert!(
+            !legacy.moves_engine_mark("Default", 1_005.0)
+                && !legacy.moves_engine_mark("", f64::NAN)
+        );
+        assert!(
+            !legacy.adopts_from_engine(&engine_row(G1, DEFAULT, 5)),
+            "at the mark it was already listed"
+        );
+        assert!(
+            legacy.adopts_from_engine(&engine_row(G1, DEFAULT, 6)),
+            "after the mark it was missed"
+        );
+        assert!(
+            !legacy.adopts_from_engine(&engine_row(G1, work, 9)),
+            "an unmarked legacy profile still hides"
+        );
+        assert!(legacy.remove(G2));
+        assert!(
+            !legacy.adopts_from_engine(&engine_row(G2, DEFAULT, 7)),
+            "a removed row never comes back"
+        );
+        legacy.end(DownloadId::new(G1));
+        assert!(
+            !legacy.adopts_from_engine(&engine_row(G1, DEFAULT, 8)),
+            "nor an ended one"
+        );
     }
 }
 
