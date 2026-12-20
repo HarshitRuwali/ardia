@@ -47,6 +47,7 @@ mod rearrange;
 mod reduce;
 mod reopen;
 mod settings_ops;
+mod shown_counts;
 mod shared_ungroup;
 mod split_ops;
 mod split_origins;
@@ -62,6 +63,7 @@ mod window_placement;
 use crate::omnibox::url::same_page;
 pub use action::{Action, GroupPatch, GroupPlace, NewTab, PageUpdate, ProfileLane, ProfilePatch};
 use changes::push_unique;
+use shown_counts::shown_change_counts;
 pub(crate) use changes::settle_cast_popovers;
 pub use changes::{ChangeSet, DownloadChange, Topics};
 pub use group_moves::can_move_group;
@@ -1172,41 +1174,6 @@ impl BrowserState {
         debug_assert_eq!(next.frozen_count, next.actual_frozen_count());
         out
     }
-}
-
-fn peeks_shown_again(next: &BrowserState, prev: &BrowserState) -> u64 {
-    if Arc::ptr_eq(&next.windows, &prev.windows) {
-        return 0;
-    }
-    next.windows
-        .keys()
-        .filter(|id| {
-            let Some(peek) = next.shown_peek(id.as_str()) else {
-                return false;
-            };
-            let held = prev
-                .windows
-                .get(*id)
-                .and_then(|w| w.chrome.peek.as_ref())
-                .is_some_and(|was| was.tab_id == peek.tab_id);
-            held && prev.shown_peek(id.as_str()).map(|p| &p.tab_id) != Some(&peek.tab_id)
-        })
-        .count() as u64
-}
-
-fn shown_change_counts(next: &BrowserState, prev: &BrowserState) -> Vec<(&'static str, u64)> {
-    let kept = if Arc::ptr_eq(&next.groups, &prev.groups) {
-        0
-    } else {
-        crate::shown_tabs::kept_tabs_added(&next.groups, &prev.groups)
-    };
-    [
-        ("group_tabs_kept", kept),
-        ("peeks_shown_again", peeks_shown_again(next, prev)),
-    ]
-    .into_iter()
-    .filter(|(_, by)| *by > 0)
-    .collect()
 }
 
 fn push_unique_tracked<T: Eq + std::hash::Hash + Clone>(
