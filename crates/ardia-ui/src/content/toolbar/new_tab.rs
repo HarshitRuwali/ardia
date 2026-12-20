@@ -30,12 +30,19 @@ impl NewTabTrail {
             },
             ..self
         };
+        let floor = if self.incognito_cue {
+            FIELD_MIN_WIDTH
+        } else if later > 0.0 {
+            FIELD_MIN_WIDTH / 2.0
+        } else {
+            f32::NEG_INFINITY
+        };
         for trail in [self, without_bookmarks] {
             if !trail.shown() {
                 continue;
             }
             let planned = plan(trail);
-            if !trail.incognito_cue || planned.field_width - later >= FIELD_MIN_WIDTH {
+            if planned.field_width - later >= floor {
                 return planned;
             }
         }

@@ -2478,6 +2478,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_tab_drops_its_menus_before_they_hide_a_pending_update() {
+        use crate::sidebar::EmptyFieldButtons;
+        use crate::sidebar::update_button::{GAP, HEIGHT};
+        let regular = NewTabTrail {
+            menus: EmptyFieldButtons {
+                bookmarks: true,
+                extensions: true,
+            },
+            incognito_cue: false,
+        };
+        let icon = HEIGHT + GAP;
+        let label = icon + 40.0;
+        let fits = |plan: &ToolbarPlan| toolbar_update_fit(plan.field_width, label, icon).is_some();
+        for row in [&toolbar::REGULAR, &toolbar::COMPACT] {
+            for width in 300..=1400 {
+                let width = width as f32;
+                for actions in [0, 1, 5] {
+                    let planned = |trail| plan(row, width, 10.0, true, false, actions, trail);
+                    let main = planned(NewTabTrail::default());
+                    let fitted = regular.fitted(icon, planned);
+                    assert!(
+                        !fits(&main) || fits(&fitted),
+                        "{width} pt, {actions} pinned"
+                    );
+                    if actions < 5 && width >= 900.0 {
+                        assert!(
+                            fitted.items.bookmarks && fitted.items.overflow,
+                            "{width} pt"
+                        );
+                    }
+                    let alone = regular.fitted(0.0, planned);
+                    assert_eq!(alone.items, planned(regular).items, "{width} pt, no update");
+                }
+            }
+        }
+        let codex = |trail| plan(&toolbar::REGULAR, 482.0, 10.0, true, false, 5, trail);
+        let fitted = regular.fitted(icon, codex);
+        assert!(fits(&fitted), "482 pt, five pinned: {}", fitted.field_width);
+        assert!(fitted.items.overflow, "the Extensions menu stays");
+    }
+
+    #[test]
     fn a_private_new_tab_drops_its_menus_before_later_buttons_squeeze_the_cue() {
         use crate::sidebar::EmptyFieldButtons;
         let private = NewTabTrail {
