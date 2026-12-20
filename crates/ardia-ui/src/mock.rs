@@ -2225,10 +2225,8 @@ impl UiHost for MockUiHost {
         self.record(HostCall::Unregister(window_id));
     }
 
-    fn window_activation_changed(&self, left_key: Option<&WindowId>) {
-        if let Some(window) = left_key {
-            self.record(HostCall::LeftKey(window.clone()));
-        }
+    fn note_window_left_key(&self, window_id: &WindowId) {
+        self.record(HostCall::LeftKey(window_id.clone()));
     }
 
     fn host_signal(&self) -> Option<&HostSignal> {
