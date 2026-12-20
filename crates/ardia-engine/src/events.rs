@@ -12,6 +12,7 @@ use serde_json::Value;
 use smallvec::SmallVec;
 
 use crate::LinkActivation;
+use crate::event_weight::{serialized_weight, value_weight};
 use crate::recent::Recent;
 #[path = "event_weight.rs"]
 mod event_weight;
@@ -221,6 +222,7 @@ pub enum EngineEvent {
     PreferredSizeChanged {
         tab: EngineTabId,
         size: Size,
+        content_scale: Option<f64>,
     },
     ResizeAcked {
         tab: EngineTabId,
@@ -315,7 +317,11 @@ pub enum EngineEvent {
         url: String,
     },
     DockReopen,
-    WindowRequested,
+    WindowRequested {
+        private: bool,
+        urls: Vec<String>,
+        activation: LinkActivation,
+    },
     MenuCommand {
         command: String,
         arg: Option<String>,
@@ -323,6 +329,7 @@ pub enum EngineEvent {
 }
 
 mod coalesce;
+mod loss;
 
 use coalesce::CoalesceKey;
 
@@ -422,23 +429,6 @@ impl EngineEvent {
             )
     }
 
-    pub fn settles_state(&self) -> bool {
-        match self {
-            EngineEvent::Service(service) => match service.topic_kind() {
-                ServiceTopic::CliControl
-                | ServiceTopic::ExtensionInstalled
-                | ServiceTopic::ExtensionInstallInvalidated => true,
-                ServiceTopic::CliDevTools => service.payload.get("closed").is_some(),
-                _ => service.is_tab_strip(),
-            },
-            EngineEvent::Download(DownloadEvent::Changed { item, .. }) => {
-                !DOWNLOAD_PROGRESS_STATES.contains(&item.state.as_str())
-            }
-            EngineEvent::Download(DownloadEvent::Removed { .. }) => true,
-            _ => false,
-        }
-    }
-
     pub fn prompt(&self) -> Option<PromptKey> {
         use EngineEvent::*;
         let named = |id: &str| (!id.is_empty()).then(|| id.to_owned());
@@ -487,6 +477,9 @@ impl EngineEvent {
             }
             Service(service) => service.topic.len() + value_weight(&service.payload),
             OpenUrls {
+                urls, activation, ..
+            }
+            | WindowRequested {
                 urls, activation, ..
             } => {
                 urls.iter().map(String::len).sum::<usize>()
@@ -757,9 +750,8 @@ struct QueueState {
     lost_scrolls: Recent<ViewToken, bool, SCROLL_HISTORY>,
     require_scroll_begin: bool,
     refused: VecDeque<(EngineEvent, EventStamp)>,
-    dropped: u64,
+    loss: loss::Loss,
     dropped_stamp: EventStamp,
-    resync: bool,
     capacity: usize,
     byte_budget: usize,
     finished: bool,
@@ -776,9 +768,8 @@ impl QueueState {
             lost_scrolls: Recent::default(),
             require_scroll_begin: false,
             refused: VecDeque::new(),
-            dropped: 0,
+            loss: loss::Loss::default(),
             dropped_stamp: None,
-            resync: false,
             capacity: limits.events.max(1),
             byte_budget: limits.bytes.max(1),
             finished,
@@ -816,7 +807,7 @@ impl QueueState {
                 .copied()
                 .unwrap_or(self.require_scroll_begin)
             {
-                self.dropped += 1;
+                self.loss.record(1, false);
                 self.dropped_stamp = stamp;
                 return;
             }
@@ -836,7 +827,7 @@ impl QueueState {
                     | EngineEvent::CastDialog { .. }
             );
         if over_bytes || (self.live >= self.capacity && droppable) {
-            self.dropped += 1;
+            self.loss.record(1, event.needs_service_snapshot());
             self.dropped_stamp = stamp.clone();
             if let EngineEvent::PageScroll { view, .. } = &event {
                 self.require_scroll_begin |= self.lost_scrolls.insert(*view, true).is_some();
@@ -848,7 +839,6 @@ impl QueueState {
             || self.bytes + weight > self.byte_budget.saturating_mul(HARD_LIMIT_FACTOR)
         {
             self.dropped_stamp = stamp.clone();
-            self.resync = true;
             let lost: Vec<(EngineEvent, EventStamp)> = self
                 .slots
                 .drain(..)
@@ -856,7 +846,7 @@ impl QueueState {
                 .map(|(lost, _, stamp)| (lost, stamp))
                 .chain(std::iter::once((event, stamp)))
                 .collect();
-            self.dropped += lost.len() as u64;
+            self.loss.record(lost.len() as u64, true);
             for (lost, stamp) in &lost {
                 if let EngineEvent::PageScroll { view, .. } = lost {
                     self.require_scroll_begin |= self.lost_scrolls.insert(*view, true).is_some();
@@ -885,7 +875,7 @@ impl QueueState {
             return;
         };
         if self.refused.len() >= REFUSAL_LIMIT && self.refused.pop_front().is_some() {
-            self.dropped += 1;
+            self.loss.record(1, false);
         }
         self.refused.push_back((refusal, stamp.clone()));
     }
@@ -907,9 +897,7 @@ impl QueueState {
     }
 
     fn pop_stamped(&mut self) -> Option<(EngineEvent, EventStamp)> {
-        if self.dropped > 0 {
-            let count = std::mem::take(&mut self.dropped);
-            let resync = std::mem::take(&mut self.resync);
+        if let Some((count, resync)) = self.loss.take() {
             let stamp = self.dropped_stamp.take();
             return Some((EngineEvent::EventsDropped { count, resync }, stamp));
         }
@@ -934,7 +922,7 @@ impl QueueState {
     }
 
     fn is_empty(&self) -> bool {
-        self.live == 0 && self.dropped == 0 && self.refused.is_empty()
+        self.live == 0 && !self.loss.pending() && self.refused.is_empty()
     }
 }
 
@@ -1266,8 +1254,9 @@ impl EventSubscription {
 
     pub fn drain(&self) -> Vec<EngineEvent> {
         let mut state = self.queue.state.lock();
-        let mut events =
-            Vec::with_capacity(state.live + state.refused.len() + usize::from(state.dropped > 0));
+        let mut events = Vec::with_capacity(
+            state.live + state.refused.len() + usize::from(state.loss.pending()),
+        );
         while let Some(event) = state.pop() {
             events.push(event);
         }
@@ -1276,8 +1265,9 @@ impl EventSubscription {
 
     pub fn drain_stamped(&self) -> Vec<(EngineEvent, EventStamp)> {
         let mut state = self.queue.state.lock();
-        let mut events =
-            Vec::with_capacity(state.live + state.refused.len() + usize::from(state.dropped > 0));
+        let mut events = Vec::with_capacity(
+            state.live + state.refused.len() + usize::from(state.loss.pending()),
+        );
         while let Some(stamped) = state.pop_stamped() {
             events.push(stamped);
         }
@@ -1290,7 +1280,7 @@ impl EventSubscription {
 
     pub fn pending(&self) -> usize {
         let state = self.queue.state.lock();
-        state.live + state.refused.len() + usize::from(state.dropped > 0)
+        state.live + state.refused.len() + usize::from(state.loss.pending())
     }
 
     pub fn set_wake_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
@@ -1624,6 +1614,40 @@ mod tests {
             ev.drain().as_slice(),
             [E::EventsDropped { count: 1, .. }]
         ));
+    }
+
+    #[test]
+    fn service_loss_requests_one_resnapshot_per_burst() {
+        for topic in [
+            "bookmarks.changed",
+            "history.changed",
+            "extensions.changed",
+            "extensions.action",
+            "extensions.grants",
+        ] {
+            for bytes in [32, DEFAULT_EVENT_BYTES] {
+                let (bus, ev) = sub(EventBus::with_limits(1, bytes));
+                for size in 1..=8 {
+                    if bytes == DEFAULT_EVENT_BYTES {
+                        bus.publish(close(1));
+                    }
+                    for _ in 0..size {
+                        bus.publish(svc(topic, json!({"value": "x".repeat(64)})));
+                    }
+                    bus.publish(page("noise", "x".repeat(64), "1"));
+                    let drained = ev.drain();
+                    assert_resync(&drained);
+                    assert_eq!(
+                        drained
+                            .iter()
+                            .filter(|e| matches!(e, E::EventsDropped { .. }))
+                            .count(),
+                        1
+                    );
+                    assert!(ev.drain().is_empty());
+                }
+            }
+        }
     }
 
     #[test]

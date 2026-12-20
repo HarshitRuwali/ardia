@@ -131,8 +131,6 @@ pub mod menu_tracking;
 pub mod middle_click_autoscroll;
 pub mod mouse_gestures;
 pub mod mouse_shortcuts;
-#[cfg(windows)]
-pub mod mouse_watch;
 #[cfg(unix)]
 pub use platform::messaging as native_messaging;
 pub mod native_popover;
@@ -143,6 +141,7 @@ pub mod new_tab_pages;
 pub mod notifications;
 pub mod ntp_extras;
 pub mod onboarding_doc;
+pub mod onboarding_launch;
 pub use ardia_import_readers::opened_file;
 mod mac_switcher_keys;
 pub use platform::os_secrets;
@@ -171,6 +170,7 @@ pub mod pip_telemetry;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod platform;
 pub mod plugins;
+pub mod pointer;
 pub mod pointer_hold;
 pub use platform::policy;
 pub mod popup_host;
@@ -266,5 +266,6 @@ pub mod window_frames;
 mod window_looks;
 pub mod window_occlusion;
 mod window_present;
+mod window_watch;
 pub use platform::window_roles;
 pub mod windows_updates;

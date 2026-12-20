@@ -63,6 +63,7 @@ use crate::window::switch_hold::{SwitchHold, WaitingFor};
 
 mod find_target;
 mod hot_reload;
+mod key_follow;
 mod menu_focus;
 mod overlay_catcher;
 mod overlay_claims;
@@ -445,6 +446,7 @@ impl BrowserWindowView {
                 this.sync_theme_key_look(window, cx)
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.host.window_activation_changed();
                 crate::keybindings::plugins::note_window_activation(
                     window.window_handle().window_id(),
                     window.is_window_active(),
@@ -473,6 +475,7 @@ impl BrowserWindowView {
                 this.restyle_on_activation(window, cx);
                 this.bar_key_changed(window, cx);
                 this.restore_focus_on_activation(window, cx);
+                this.follow_key_window(window, cx);
             }),
         ];
         subscriptions.push(recovery_interceptor(window, cx));
@@ -1020,6 +1023,9 @@ impl BrowserWindowView {
             || shown_before
                 .as_ref()
                 .is_none_or(|shown| !super::card_change::same_page_tabs(&self.state, &next, shown));
+        let start_changed = self
+            .panel
+            .start_rows_changed(&self.state.settings, &next.settings);
         let swipe_outlived = self.swipe.input_stale(&self.state, &next, &self.window_id);
         self.state = next;
         if swipe_outlived {
@@ -1186,6 +1192,9 @@ impl BrowserWindowView {
         if bar.open && (!self.panel.is_open() || self.last_bar.as_ref() != Some(&bar)) {
             self.last_bar = Some(bar.clone());
             self.prepare_panel(bar.initial_text, bar.new_tab, bar.placement, window, cx);
+        } else if bar.open && start_changed {
+            self.panel
+                .refresh_start_rows(&self.state, &self.window_id, cx);
         } else if !bar.open {
             self.last_bar = None;
             if self.panel.is_open() && !self.panel.is_hero() {
@@ -6598,7 +6607,14 @@ impl BrowserWindowView {
             .when_some(popup, |this, popup| {
                 let width = crate::scale::points(window.viewport_size().width);
                 this.child(
-                    deferred(extension_popup(&chrome, &popup, width, popup_body)).with_priority(2),
+                    deferred(extension_popup(
+                        &chrome,
+                        &popup,
+                        width,
+                        window.scale_factor(),
+                        popup_body,
+                    ))
+                    .with_priority(2),
                 )
             })
             .when(command_bar_open || catcher_occludes, |this| {
