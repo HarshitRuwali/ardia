@@ -176,15 +176,39 @@ impl AppCoordinator {
         if little && arriving {
             return Err("a Little Ardia window holds only its own tab".into());
         }
-        for tab in &tabs {
-            let index = index_before(&self.store().snapshot(), &window, tab, before.as_ref());
-            self.act_for_extension(Action::MoveTab {
-                tab: tab.clone(),
+        self.move_tabs_into(&window, &tabs, before)?;
+        self.note_extension_request_done(&window, request, None, false);
+        Ok(())
+    }
+
+    fn move_tabs_into(&self, window: &WindowId, tabs: &[TabId], before: Option<TabId>) -> Applied {
+        if tabs.is_empty() {
+            return Ok(());
+        }
+        let state = self.store().snapshot();
+        let mut sources: Vec<(WindowId, Vec<TabId>)> = Vec::new();
+        for tab in tabs {
+            let source = &state.tab(tab.as_str()).ok_or("no such tab")?.window_id;
+            if source == window {
+                continue;
+            }
+            match sources.iter_mut().find(|(from, _)| from == source) {
+                Some((_, arriving)) => arriving.push(tab.clone()),
+                None => sources.push((source.clone(), vec![tab.clone()])),
+            }
+        }
+        for (_, arriving) in sources {
+            self.act_for_extension(Action::MoveTabs {
+                tabs: arriving,
                 window: window.clone(),
-                index,
+                before: before.clone(),
             })?;
         }
-        self.note_extension_request_done(&window, request, None, false);
+        self.act_for_extension(Action::MoveTabs {
+            tabs: tabs.to_vec(),
+            window: window.clone(),
+            before,
+        })?;
         Ok(())
     }
 
@@ -252,18 +276,7 @@ impl AppCoordinator {
                 .window
                 .ok_or("no window opened")?;
             if torn.len() < tabs.len() {
-                for tab in tabs.iter().filter(|tab| !torn.contains(tab)) {
-                    self.act_for_extension(Action::MoveTab {
-                        tab: tab.clone(),
-                        window: window.clone(),
-                        index: usize::MAX,
-                    })?;
-                }
-                self.act_for_extension(Action::MoveTabs {
-                    tabs: tabs.clone(),
-                    window: window.clone(),
-                    before: None,
-                })?;
+                self.move_tabs_into(&window, &tabs, None)?;
                 self.act_for_extension(Action::ActivateTab {
                     tab: tabs[0].clone(),
                 })?;
@@ -336,13 +349,7 @@ impl AppCoordinator {
             .window(window.as_str())
             .map(|listed| listed.tab_ids.clone())
             .unwrap_or_default();
-        for tab in tabs {
-            self.act_for_extension(Action::MoveTab {
-                tab: tab.clone(),
-                window: window.clone(),
-                index: usize::MAX,
-            })?;
-        }
+        self.move_tabs_into(window, tabs, None)?;
         if !blank.is_empty() {
             self.act_for_extension(Action::CloseTabs {
                 tabs: blank,
