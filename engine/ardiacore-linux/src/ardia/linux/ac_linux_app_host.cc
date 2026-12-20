@@ -1355,6 +1355,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string profile_name;
     std::string owner_key;
     std::string shown;
+    uint64_t extension_tab_show = 0;
     FrameRect place;
     bool app_owned_placement = false;
     bool page_compositor_paused = false;
@@ -1667,6 +1668,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return ardia::desktop::DesktopHostCore::BrowserOf(contents);
   }
 
+  const std::string& ExtensionTabWanted(const HostedBrowser& hosted) const {
+    auto pending = extension_tab_shows_.find(hosted.extension_tab_show);
+    return pending == extension_tab_shows_.end() ? hosted.shown
+                                                 : pending->second.first;
+  }
+
   bool ShowTabForExtension(content::WebContents* contents,
                            base::OnceClosure shown) {
     AppTabObserver* observer =
@@ -1674,12 +1681,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
     Browser* browser = contents ? BrowserOf(contents) : nullptr;
     auto found = browser ? hosted_.find(browser) : hosted_.end();
     if (!observer || observer->key().empty() || found == hosted_.end() ||
-        found->second.shown == observer->key() || !ui_task_runner_) {
+        ExtensionTabWanted(found->second) == observer->key() ||
+        !ui_task_runner_) {
       return false;
     }
     const std::string key = observer->key();
     const uint64_t id = ++last_extension_tab_show_;
     extension_tab_shows_.emplace(id, std::make_pair(key, std::move(shown)));
+    found->second.extension_tab_show = id;
     Emit("bridge", base::DictValue()
                        .Set("event", "activation")
                        .Set("key", key)
