@@ -110,7 +110,8 @@ fn new_tab_items(
 
 pub(super) fn update_room(c: &Chrome, leading: bool) -> f32 {
     let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
-    if tabs_shown || !leading {
+    let update_hidden = tabs_shown && c.state.sidebar_shown(c.window.id.as_str());
+    if update_hidden || !leading {
         return 0.0;
     }
     crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Icon)
