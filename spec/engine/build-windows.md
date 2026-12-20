@@ -41,7 +41,11 @@ points at. The key covers the toolchain's recipe (`toolchain.sh`, `env.sh`), not
 toolchain itself: the Visual Studio tools and Windows SDK it downloads from Microsoft can change under the same
 recipe, so two builds under one key can still differ in the compiler they used. `prebuilt.json` pins it as `key` beside `source`, the commit the engine was built
 from (the release source archive still follows `source`); `prebuilt_test.py` checks that `key` is the Windows key of
-`source`. A new engine release sets both: `source` to the commit built and `key` to
+`source`, and that `source` is the one pinned where HEAD meets the base branch, in HEAD's parents and, on a push, at the commit
+the push replaced, or a commit after them, so a stale or mis-merged pull request that moves the pin back fails. On a push the check runs
+after the branch has moved, so it reports a rollback rather than preventing it, and only from a run that completes:
+a later push cancels an earlier push's run, and compares only against its own `before` commit. A
+pin whose `key` is HEAD's own Windows key passes either way, as `commit-tables.sh` pins a reused release by that rule. A new engine release sets both: `source` to the commit built and `key` to
 `engine/engine-key.sh --platform win <source>`. HEAD's key differing from the pinned one means the prebuilt is older
 than this tree's Windows inputs.
 
@@ -472,7 +476,7 @@ a Windows build needs.
 | `chromium-agent-tab-interceptors.patch` | applies | OS-neutral | Shared; hooks `BrowserWebContentsDelegate` and `WebContentsImpl::RunFileChooser` for `ac_cli_tab_interceptors.cc`, which Windows builds and registers in `ardia/win/main.cc` |
 | `chromium-lean-mode-loader-hook.patch` | applies | OS-neutral | Shared; hooks `ChromeContentBrowserClient::WillCreateURLLoaderFactory` for `kDocumentSubResource` so `ardia/win/main.cc` installs `ardia::MaybeProxyLeanURLLoaderFactory` for `Ardia.setLeanMode` |
 | `chromium-page-window-drag-listeners.patch` | left out (`mac`) | OS-neutral | The macOS GPUI shell uses this Blink listener check to classify blank page-header presses |
-| `chromium-ardia-container-partitions.patch` | applies | OS-neutral | Shared; Windows refuses container tabs (`Unsupported`), so no `ardia-container-*` partition exists there and every check this patch adds is false |
+| `chromium-ardia-container-partitions.patch` | applies | OS-neutral | Shared; the Windows host advertises `tabContainers` through the shared `BuildHostInfo` and opens, restores and duplicates tabs into `ardia-container-*` partitions through the shared desktop handler, as Linux does |
 | `chromium-adaptive-dark-web-content.patch` | applies | OS-neutral | Shared; `ac_adaptive_dark.cc` is a shared `chrome/browser/ardia` source Windows builds, and the app's `ac_adaptive_dark_set` engine service sets the hook there as on the Mac and Linux |
 | `chromium-hidden-document-pip-focus.patch` | applies | OS-neutral | The shared navigator shows Document Picture-in-Picture from hidden tabs without activating its window on Windows too (#9219). |
 | `chromium-extension-tab-opener.patch` | applies | OS-neutral | Windows reads the opener from the same strip at insertion. |

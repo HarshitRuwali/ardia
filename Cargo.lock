@@ -341,6 +341,7 @@ dependencies = [
  "windows-registry 0.6.1",
  "windows-sys 0.61.2",
  "x11rb",
+ "xkeysym",
  "zed-reqwest",
  "zeroize",
 ]
@@ -463,6 +464,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ardia-engine-ipc"
+version = "0.3.0"
+dependencies = [
+ "ardia-platform",
+ "libc",
+ "log",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ardia-ffi"
 version = "0.1.0"
 dependencies = [
@@ -471,6 +482,10 @@ dependencies = [
  "serde_json",
  "zeroize",
 ]
+
+[[package]]
+name = "ardia-flight-recorder"
+version = "0.3.0"
 
 [[package]]
 name = "ardia-fs"
@@ -558,6 +573,7 @@ dependencies = [
  "ardia-browsing-core",
  "ardia-content-rules",
  "ardia-ffi",
+ "ardia-flight-recorder",
  "ardia-import-ffi",
  "ardia-mobile-store",
  "ardia-mobile-sync",
@@ -617,6 +633,10 @@ name = "ardia-mobile-ux"
 version = "0.3.0"
 
 [[package]]
+name = "ardia-motion"
+version = "0.3.0"
+
+[[package]]
 name = "ardia-omnibox"
 version = "0.3.0"
 dependencies = [
@@ -646,6 +666,7 @@ dependencies = [
 name = "ardia-profile"
 version = "0.3.0"
 dependencies = [
+ "ardia-flight-recorder",
  "ardia-platform",
  "libc",
  "log",
@@ -726,6 +747,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ardia-storage"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "parking_lot",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ardia-sync"
 version = "0.3.0"
 dependencies = [
@@ -801,6 +835,7 @@ dependencies = [
 name = "ardia-telemetry"
 version = "0.3.0"
 dependencies = [
+ "ardia-fs",
  "ardia-platform",
  "futures",
  "libc",

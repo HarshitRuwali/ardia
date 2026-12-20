@@ -18,10 +18,21 @@ impl AppCoordinator {
         let Some(tab) = self.state_tab(engine_tab) else {
             return;
         };
-        self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
+        let window = self.window_of(&tab);
+        let switches = window.as_ref().is_some_and(|window| {
+            self.store.read(|state| {
+                state
+                    .active_tab(window.as_str())
+                    .is_none_or(|active| active.id != tab)
+            })
+        });
+        if reason == "page" && switches {
+            ardia_telemetry::counts::count("engine_page_activations");
+        }
+        self.dispatch_quietly(Action::ActivateTab { tab });
         if reason == EXTENSION_ACTIVATION {
             ardia_telemetry::counts::count("extension_tab_activations");
-        } else if let Some(window) = self.window_of(&tab) {
+        } else if let Some(window) = window {
             if !self.store.read(|state| focused_already(state, &window)) {
                 self.dispatch_quietly(Action::FocusWindow {
                     window: window.clone(),

@@ -28,6 +28,7 @@ use ardia_ui::host_data::HostTopics;
 mod activation;
 mod downloads;
 mod new_tab_home;
+mod recovery;
 
 use downloads::download_failure_reason;
 
@@ -691,10 +692,12 @@ impl AppCoordinator {
                     ..PageUpdate::default()
                 }
             }
-            EngineEvent::UrlChanged { url, .. } => PageUpdate {
-                url: Some(url.clone()),
-                ..PageUpdate::default()
-            },
+            EngineEvent::UrlChanged { tab, url } if !self.keeps_pin_address(*tab, url) => {
+                PageUpdate {
+                    url: Some(url.clone()),
+                    ..PageUpdate::default()
+                }
+            }
             EngineEvent::LoadingChanged { loading, .. } => PageUpdate {
                 loading: Some(*loading),
                 ..PageUpdate::default()
@@ -1009,18 +1012,7 @@ impl AppCoordinator {
             EngineEvent::WillShutDown => self.engine_will_shut_down(),
             EngineEvent::QuitCancelled => self.quit_cancelled_by_engine(),
             EngineEvent::EventsDropped { count, resync } => {
-                log::warn!("the engine dropped {count} events");
-                self.invalidate_autoplay();
-                if resync {
-                    self.resync();
-                }
-                self.invalidate_resize_acks_after_overflow(resync);
-                self.hidden_reconcile();
-                self.post(|coordinator| {
-                    crate::control_ops::devtools::reconcile(coordinator);
-                    coordinator.reconcile_control_status();
-                    coordinator.relist_engine_downloads();
-                });
+                self.recover_dropped_events(count, resync);
             }
             EngineEvent::WindowCreatedByEngine {
                 window,
@@ -1421,7 +1413,11 @@ impl AppCoordinator {
                 self.open_url_at(&url, crate::links::Batch::SINGLE);
             }
             EngineEvent::DockReopen => self.effect(ShellEffect::DockReopened),
-            EngineEvent::WindowRequested => self.open_relaunch_window(),
+            EngineEvent::WindowRequested {
+                private,
+                urls,
+                activation,
+            } => self.open_relaunch_window(private, &urls, activation),
             EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
             }
@@ -1513,7 +1509,7 @@ impl AppCoordinator {
                 }
                 ardia_engine::ServiceTopic::HistoryChanged => self.engine_history_changed(&service),
                 ardia_engine::ServiceTopic::BookmarksChanged => {
-                    self.engine_bookmarks_changed(&service)
+                    self.refresh_engine_bookmarks(Some(&service))
                 }
                 ardia_engine::ServiceTopic::CliControl => self.control_server_changed(&service),
                 ardia_engine::ServiceTopic::CliDevTools => {
@@ -2227,7 +2223,7 @@ impl AppCoordinator {
                     self.route_page_link(
                         tab,
                         &state_window,
-                        opener.as_ref(),
+                        opener.as_ref().map(|id| (id, container.as_ref())),
                         disposition,
                         &info.url,
                         None,

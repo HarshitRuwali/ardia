@@ -454,7 +454,11 @@ fn a_relaunch_in_the_same_pump_as_the_last_window_closing_opens_a_window(
     shell.quits_with_last_window = true;
 
     app.effect(ShellEffect::WindowsRanOut);
-    mock.emit(EngineEvent::WindowRequested);
+    mock.emit(EngineEvent::WindowRequested {
+        private: false,
+        urls: Vec::new(),
+        activation: Default::default(),
+    });
     cx.update(|cx| {
         let _ = shell.run_pump(cx);
     });
@@ -643,6 +647,73 @@ fn the_intro_handoff_never_activates_ardia_even_once_the_intro_has_closed(
         assert_eq!(cx.active_window(), Some(settings));
     });
     assert_eq!(cx.app_activations(), vec![true]);
+}
+
+#[gpui::test]
+fn the_intro_closing_while_active_hands_activation_to_onboarding_over_the_browser(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ardia_engine::{BrowserEngine, MockBrowserEngine};
+    use ardia_state::ids::IdGen;
+    use ardia_ui::UiHost;
+    use ardia_ui::host::UtilityWindowKind;
+    use std::sync::Arc;
+
+    struct Blank;
+    impl gpui::Render for Blank {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    for (was_active, background) in [(true, false), (false, false), (true, true)] {
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "intro-closed",
+        )));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(
+            store,
+            engine,
+            crate::CoordinatorConfig {
+                background,
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let onboarding: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        shell
+            .utility
+            .insert(UtilityWindowKind::Onboarding, onboarding);
+        app.intro_closed(was_active);
+        let effects = app.take_effects();
+        assert_eq!(
+            effects,
+            vec![crate::ShellEffect::IntroClosed { was_active }]
+        );
+        cx.update(|cx| {
+            browser
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+            for effect in effects {
+                shell.apply(effect, cx);
+            }
+            let expected = if was_active && !background {
+                onboarding
+            } else {
+                browser
+            };
+            assert_eq!(
+                cx.active_window(),
+                Some(expected),
+                "intro was active {was_active}, background {background}"
+            );
+        });
+    }
 }
 
 #[gpui::test]
