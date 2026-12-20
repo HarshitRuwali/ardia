@@ -162,6 +162,7 @@ pub mod password_app_pairing;
 mod password_saving_tests;
 pub mod path_picker;
 pub mod peek_links;
+mod pin_address;
 pub mod pin_handoff;
 pub mod pip_activation;
 pub mod pip_telemetry;
@@ -218,6 +219,7 @@ pub(crate) use ardia_fs::sparse_files;
 pub use platform::spawn;
 #[path = "spawn.rs"]
 mod spawn_shared;
+pub mod state_files;
 pub mod strip_follow;
 pub mod symbols;
 pub mod sync_engine;
