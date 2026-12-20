@@ -923,7 +923,7 @@ new file mode 100644
 index 0000000..3eb7c6d
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.cc
-@@ -0,0 +1,1453 @@
+@@ -0,0 +1,1456 @@
 +#include "chrome/browser/extensions/ardia_app_windows.h"
 +
 +#include <algorithm>
@@ -2076,6 +2076,26 @@ index 0000000..3eb7c6d
 +  return browser ? BrowserExtensionWindowController::From(browser) : nullptr;
 +}
 +
++bool UnhostedWindowFocused(ExtensionFunction* function) {
++  if (TheRegistry().AnyAppWindowFocused()) {
++    return false;
++  }
++  bool focused = false;
++  GlobalBrowserCollection::GetInstance()->ForEach(
++      [&](BrowserWindowInterface* browser) {
++        const bool hidden = g_ardia_hidden_from_extensions &&
++                            g_ardia_hidden_from_extensions(browser);
++        if (Hides(browser) || hidden || browser->IsDeleteScheduled()) {
++          return true;
++        }
++        focused =
++            browser->IsActive() && VisibleTo(function, browser->GetProfile());
++        return false;
++      },
++      BrowserCollection::Order::kActivation);
++  return focused;
++}
++
 +std::optional<int> CurrentWindowId(ExtensionFunction* function) {
 +  if (!Active() || !function) {
 +    return std::nullopt;
@@ -2102,32 +2122,15 @@ index 0000000..3eb7c6d
 +      }
 +    }
 +  }
++  if (UnhostedWindowFocused(function)) {
++    return std::nullopt;
++  }
 +  return TheRegistry().LastFocused(function);
 +}
 +
 +WindowController* CurrentAnchor(ExtensionFunction* function) {
 +  std::optional<int> id = CurrentWindowId(function);
 +  return id ? AnchorOf(*id) : nullptr;
-+}
-+
-+bool UnhostedWindowFocused(ExtensionFunction* function) {
-+  if (TheRegistry().AnyAppWindowFocused()) {
-+    return false;
-+  }
-+  bool focused = false;
-+  GlobalBrowserCollection::GetInstance()->ForEach(
-+      [&](BrowserWindowInterface* browser) {
-+        const bool hidden = g_ardia_hidden_from_extensions &&
-+                            g_ardia_hidden_from_extensions(browser);
-+        if (Hides(browser) || hidden || browser->IsDeleteScheduled()) {
-+          return true;
-+        }
-+        focused =
-+            browser->IsActive() && VisibleTo(function, browser->GetProfile());
-+        return false;
-+      },
-+      BrowserCollection::Order::kActivation);
-+  return focused;
 +}
 +
 +std::optional<int> LastFocusedWindowId(ExtensionFunction* function) {
