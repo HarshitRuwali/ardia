@@ -7,7 +7,7 @@ use crate::coordinator::{AppCoordinator, LeaveState, ShellEffect};
 
 impl AppCoordinator {
     pub(super) fn on_activation_requested(&self, engine_tab: EngineTabId, reason: &str) {
-        {
+        if reason != EXTENSION_ACTIVATION {
             let mut bridge = self.bridge.lock();
             if bridge.leave_states.get(&engine_tab) == Some(&LeaveState::Asking) {
                 bridge
