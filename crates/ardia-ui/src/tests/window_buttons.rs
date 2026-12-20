@@ -2125,6 +2125,7 @@ const WINDOW_BUTTON_GROUPS: [&str; 3] =
 fn linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail(cx: &mut TestAppContext) {
     use ardia_state::docks::DockEdge;
     let _linux = DrawnAsLinux::on();
+    let _clock = super::support::SteppedClock::start();
     let browser = Browser::open(cx);
     browser.new_tab(cx, "https://example.com/");
     with_a_native_page(&browser);
