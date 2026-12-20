@@ -19,6 +19,7 @@ pub mod downloads;
 pub mod duplicate_tabs;
 pub mod engines;
 pub mod extension_rules;
+pub mod group_carry;
 pub mod group_names;
 pub mod group_panel;
 pub mod group_unload;
@@ -71,6 +72,7 @@ pub mod tidy;
 pub mod tile_letters;
 pub mod unread;
 pub mod windows;
+pub mod zoom;
 
 pub use actions::{
     Action, ActionError, ChangeSet, GroupPatch, NewTab, Outcome, PageUpdate, ProfilePatch, Topics,
