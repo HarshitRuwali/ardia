@@ -218,7 +218,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn offers_global_shortcut(&self) -> bool {
-        crate::global_hotkey::WORKS_FROM_OTHER_APPS
+        crate::global_hotkey::works_from_other_apps()
     }
 
     fn webkit_passkey_access(&self) -> ardia_ui::settings::engines::PasskeyAccess {
@@ -240,6 +240,10 @@ impl UiHost for AppCoordinator {
     fn tracks_page_slots(&self) -> bool {
         self.engine()
             .is_some_and(|engine| engine.app_owns_windows())
+    }
+
+    fn page_views_never_attach(&self) -> bool {
+        self.tracks_page_slots() && !self.engine_serves_page_views()
     }
 
     fn page_slots(
