@@ -389,6 +389,7 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         self.assertNotIn("::warning::couldn't fetch", result.stdout)
 
     def test_a_rerun_with_the_same_rows_reuses_the_open_branch_instead_of_pushing_another(self):
+        write(self.state / "pulls.json", json.dumps({"engine-tables/45-1": [9]}))
         self.branch("engine-tables/45-1", [("linux-x64", LINUX), ("mac-arm64", MAC)])
         self.branch("engine-tables/44-1", [("linux-x64", LINUX), ("mac-arm64", MAC)])
         self.branch("engine-tables/43-1", [("mac-arm64", MAC)])
@@ -402,6 +403,45 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         self.assertEqual(self.closed(), ["43", "44"])
         self.assertTrue(all("Superseded by #45:" in call[call.index("--comment") + 1] for call in self.calls("issue", "close")))
         self.assertEqual(self.remote_branches(), ["engine-tables/45-1"])
+
+    def test_a_reused_branch_without_an_open_pull_request_gets_one(self):
+        write(self.state / "pulls.json", "{}")
+        self.branch("engine-tables/45-1", [("linux-x64", LINUX), ("mac-arm64", MAC)])
+        self.issues([issue(45, f"Prebuilt engine rows for linux-x64 {LINUX[:12]} mac-arm64 {MAC[:12]}", "45-1")])
+        result = self.run_tables(run="50-2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("reusing it", result.stdout)
+        self.assertEqual(self.calls("issue", "create"), [])
+        created = self.calls("pr", "create")
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0][created[0].index("--head") + 1], "engine-tables/45-1")
+        self.assertTrue(created[0][created[0].index("--body") + 1].startswith("Closes #45"))
+
+    def test_reusing_an_older_issue_still_closes_a_later_one_its_rows_cover(self):
+        write(self.state / "pulls.json", json.dumps({"engine-tables/40-1": [7], "engine-tables/41-1": [8]}))
+        self.branch("engine-tables/40-1", [("linux-x64", LINUX), ("mac-arm64", MAC)])
+        self.branch("engine-tables/41-1", [("mac-arm64", MAC)])
+        self.issues([issue(40, f"Prebuilt engine rows for linux-x64 {LINUX[:12]} mac-arm64 {MAC[:12]}", "40-1"),
+                     issue(41, f"Prebuilt engine rows for mac-arm64 {MAC[:12]}", "41-1")])
+        result = self.run_tables(run="50-2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("commit-tables: engine-tables/40-1 (#40) already adds these rows; reusing it", result.stdout)
+        self.assertEqual(self.closed(), ["41"])
+        self.assertEqual([call[2] for call in self.calls("pr", "close")], ["8"])
+        self.assertEqual(self.calls("pr", "create"), [])
+        self.assertEqual(self.remote_branches(), ["engine-tables/40-1"])
+
+    def test_a_bot_commit_that_appends_no_rows_keeps_its_branch(self):
+        write(self.state / "pulls.json", "{}")
+        work = self.tmp / "work"
+        self.branch("engine-tables/40-1", [("mac-arm64", OLD_MAC)])
+        self.git(work, "checkout", "-q", "-B", "engine-tables/41-1", "origin/main")
+        self.git(work, "update-index", "--chmod=+x", TABLES["mac-arm64"])
+        self.git(work, "commit", "-q", "-m", "mode only", env=BOT_GIT)
+        self.git(work, "push", "-q", "origin", "HEAD:refs/heads/engine-tables/41-1")
+        result = self.run_tables()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_branches(), ["engine-tables/41-1", "engine-tables/50-1"])
 
     def test_a_branch_that_moves_or_vanishes_after_it_is_judged_is_left_alone(self):
         write(self.state / "pulls.json", "{}")

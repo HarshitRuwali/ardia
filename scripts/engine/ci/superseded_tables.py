@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """The open "Prebuilt engine rows for ..." issues commit-tables.sh opened earlier that issue --new supersedes.
 
-  superseded_tables.py --issues <gh issue list json> --new <issue number> --repo <engine-tables checkout>
+  superseded_tables.py --issues <gh issue list json> --new <issue number> [--reused] --repo <engine-tables checkout>
   superseded_tables.py --issues <gh issue list json> --branches <tsv> --keep <file> --repo <engine-tables checkout> [--ref <commit>]
   superseded_tables.py --issues <gh issue list json> --named
 
 --repo is the checkout of --new's branch: main plus the rows --new adds. An earlier issue is superseded once every
 "<platform> <key:12>" its title names is either in --repo's table for that platform (on main, or added by --new's
 branch) or no longer --repo's engine key for that platform (engine/engine-key.sh), so closing it drops no row main
-still needs. An issue whose title can't be read, that github-actions didn't open, or numbered --new or later is kept.
+still needs. An issue whose title can't be read, that github-actions didn't open, or numbered --new or later is kept; with --reused, --new is an
+older issue this run reuses, so only --new itself is kept for its number.
 Prints <number><TAB><branch> per superseded issue, the branch being the engine-tables/<run> its body names, or empty.
 
 --branches (<branch><TAB><sha> lines, tips fetched with their parent and main's history back to it) prints those stale:
@@ -108,13 +109,14 @@ class Checkout:
             rows += [(platform, line.split("\t", 1)[0]) for line in after[len(before):]]
         if WINDOWS_PIN in changed:
             rows.append(("windows", json.loads(self.git("show", f"{tip}:{WINDOWS_PIN}")).get("key", "")))
-        return rows if all(isinstance(key, str) and KEY.fullmatch(key) for _, key in rows) else None
+        return rows if rows and all(isinstance(key, str) and KEY.fullmatch(key) for _, key in rows) else None
 
 
-def superseded(issues, new, checkout):
+def superseded(issues, new, checkout, reused=False):
     closing = []
     for issue in sorted(issues, key=lambda item: item["number"]):
-        if issue["number"] >= new or (issue.get("author") or {}).get("login") not in BOTS:
+        later = issue["number"] == new or (issue["number"] > new and not reused)
+        if later or (issue.get("author") or {}).get("login") not in BOTS:
             continue
         found = entries(issue.get("title", ""))
         if not found or not all(checkout.superseded(platform, key) for platform, key in found):
@@ -159,6 +161,7 @@ def main():
     p.add_argument("--branches")
     p.add_argument("--keep")
     p.add_argument("--named", action="store_true")
+    p.add_argument("--reused", action="store_true")
     p.add_argument("--repo")
     p.add_argument("--ref")
     a = p.parse_args()
@@ -173,7 +176,7 @@ def main():
         branches = [line.split("\t") for line in pathlib.Path(a.branches).read_text().splitlines() if line]
         found = stale_branches(branches, pathlib.Path(a.keep).read_text().split(), issues, Checkout(a.repo, a.ref))
     else:
-        found = superseded(issues, a.new, Checkout(a.repo))
+        found = superseded(issues, a.new, Checkout(a.repo), a.reused)
     for first, second in found:
         print(f"{first}\t{second}")
 

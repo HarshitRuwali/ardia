@@ -9,7 +9,7 @@
 # nothing. Once the new issue is open, each earlier open one superseded_tables.py finds superseded (every row it names
 # is on main, in the new branch, or no longer main's key) is closed with a pointer to the new issue, as is any open
 # pull request from its branch; an earlier issue still holding a row main needs stays open, and a failed close only warns.
-# A rerun whose tables match an open issue's branch reuses it. Last, each engine-tables/* branch superseded_tables.py
+# A rerun whose tables match an open issue's branch reuses it, opening its pull request if none is open. Last, each engine-tables/* branch superseded_tables.py
 # --branches judges stale is deleted unless it moved since. --prune sweeps alone against origin/main; --dry-run lists.
 #
 #   commit-tables.sh --rows-json <json of the jobs' outputs> --run <id> [--retries <n>]
@@ -184,7 +184,10 @@ note=""
 number=${issue##*/}
 pr_failed=0
 pr_err=$(mktemp)
-if [ -z "$twin" ] && ! gh pr create -R "$gh_repo" --head "$branch" --base main --title "Prebuilt engines: ${added[*]}" \
+pr_open=""
+[ -z "$twin" ] || pr_open=$(gh pr list -R "$gh_repo" --head "$branch" --state open --json number --jq '.[].number') ||
+  pr_open=unknown
+if [ -z "$pr_open" ] && ! gh pr create -R "$gh_repo" --head "$branch" --base main --title "Prebuilt engines: ${added[*]}" \
   --body "Closes #$number"$'\n\n'"Rows published by Engine CI run $run.$note" 2>"$pr_err"; then
   cat "$pr_err" >&2
   if grep -q 'not permitted to create or approve pull requests' "$pr_err"; then
@@ -200,7 +203,7 @@ close_superseded() {
   listing=$(mktemp)
   gh issue list -R "$gh_repo" --state open --search 'in:title "Prebuilt engine rows for" author:app/github-actions' \
     --limit 200 --json number,title,body,author >"$listing" || return 1
-  verdicts=$(python3 -I "$repo/scripts/engine/ci/superseded_tables.py" --issues "$listing" --new "$number" --repo "$repo") || return 1
+  verdicts=$(python3 -I "$repo/scripts/engine/ci/superseded_tables.py" --issues "$listing" --new "$number" ${twin:+--reused} --repo "$repo") || return 1
   rm -f "$listing"
   while IFS=$'\t' read -r old old_branch; do
     [ -n "$old" ] || continue
