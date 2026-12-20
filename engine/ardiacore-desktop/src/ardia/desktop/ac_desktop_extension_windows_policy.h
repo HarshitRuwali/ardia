@@ -26,6 +26,7 @@ struct HostedTab {
   int tab = kNoTab;
   uint64_t parent = 0;
   uint64_t profile = 0;
+  int before = kNoTab;
 };
 
 class Membership {
@@ -93,7 +94,9 @@ class Membership {
       if (tab.parent == 0 || done.contains(tab.tab)) {
         continue;
       }
-      placed[{tab.parent, tab.profile}].push_back(tab.tab);
+      std::vector<int>& window = placed[{tab.parent, tab.profile}];
+      window.insert(std::find(window.begin(), window.end(), tab.before),
+                    tab.tab);
     }
     for (const WindowKey& key : reserved_) {
       placed[key];

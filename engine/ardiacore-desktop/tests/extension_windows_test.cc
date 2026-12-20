@@ -53,6 +53,22 @@ void AListOrdersItsTabsAndNewTabsGoAfterIt() {
   EXPECT((placed == Placed{{{7, 1}, {30, 10, 45, 50}}}));
 }
 
+void ANewTabWaitingForTheAppLandsBeforeTheTabItWasPlacedBefore() {
+  Membership membership;
+  membership.SetList(7, {10, 20});
+  const Placed placed =
+      membership.Place({{.tab = 10, .parent = 7, .profile = 1},
+                        {.tab = 20, .parent = 7, .profile = 1},
+                        {.tab = 30, .parent = 7, .profile = 1, .before = 10},
+                        {.tab = 40, .parent = 7, .profile = 1, .before = 99}});
+  EXPECT((placed == Placed{{{7, 1}, {30, 10, 20, 40}}}));
+}
+
+void ACreatedTabTheAppHasNotSelectedYetIsActive() {
+  EXPECT(windows::ChooseActive({30, 10, 20}, {10}, 30) == 30);
+  EXPECT(windows::ChooseActive({10, 20}, {10}, 30) == 10);
+}
+
 void TheLastListNamingATabWinsOverItsParent() {
   Membership membership;
   membership.SetList(7, {10, 20});
@@ -372,6 +388,8 @@ void ABackgroundOpenerHostsANewTabOnlyInItsOwnWindow() {
 int main() {
   UnlistedTabsFollowTheirParentInCreationOrder();
   AListOrdersItsTabsAndNewTabsGoAfterIt();
+  ANewTabWaitingForTheAppLandsBeforeTheTabItWasPlacedBefore();
+  ACreatedTabTheAppHasNotSelectedYetIsActive();
   TheLastListNamingATabWinsOverItsParent();
   ProfilesSplitAnAppWindowKeepingTheListOrder();
   DuplicatesInAListCountOnce();
