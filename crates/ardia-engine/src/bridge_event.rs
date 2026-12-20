@@ -594,6 +594,12 @@ mod tests {
             assert!(
                 matches!(event, Some(EngineEvent::OpenUrls { activation, .. }) if activation == expected)
             );
+            let window = decoded(
+                json!({"event":"openWindow","private":true,"urls":["https://a/"],"activationToken":token,"focus":focus}),
+            );
+            assert!(
+                matches!(window, Some(EngineEvent::WindowRequested { activation, .. }) if activation == expected)
+            );
         }
     }
 
@@ -946,17 +952,12 @@ mod tests {
             decoded(json!({
                 "event": "openWindow",
                 "private": true,
-                "urls": ["https://a", 3, "https://b"],
-                "activationToken": "xdg-123"
+                "urls": ["https://a", 3, "https://b"]
             })),
             Some(EngineEvent::WindowRequested {
                 private: true,
                 urls: vec!["https://a".into(), "https://b".into()],
-                activation: if cfg!(target_os = "linux") {
-                    LinkActivation::Token("xdg-123".into())
-                } else {
-                    LinkActivation::Normal
-                }
+                activation: Default::default()
             })
         );
         assert_eq!(
