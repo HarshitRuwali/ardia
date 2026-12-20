@@ -238,13 +238,13 @@ void ShowDevTools(content::WebContents* contents, std::string_view panel) {
   if (!contents) {
     return;
   }
-  if (panel == "network") {
+  if (panel == "console" || panel == "network") {
     SelectDevToolsPanel(contents, panel);
+    panel = {};
   }
-  const int command_id = panel == "console"   ? IDC_DEV_TOOLS_CONSOLE
-                        : panel == "inspect" ? IDC_DEV_TOOLS_INSPECT
-                        : panel == "toggle"  ? IDC_DEV_TOOLS_TOGGLE
-                                              : 0;
+  const int command_id = panel == "inspect"  ? IDC_DEV_TOOLS_INSPECT
+                         : panel == "toggle" ? IDC_DEV_TOOLS_TOGGLE
+                                             : 0;
   if (command_id && ExecuteChromeCommand(contents, command_id)) {
     return;
   }

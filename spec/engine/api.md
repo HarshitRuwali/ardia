@@ -478,7 +478,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `evaluate` | `code` | `{result}`: the JSON text `code` hands to `post('result', json)` (`"null"` for a post that isn't text), run in the main frame's main world and awaited through DevTools `Runtime.evaluate` (a JSON-encoded string: `"42"`, `"\"hi\""`); `null` when the main frame isn't live, DevTools can't attach, the tab goes away, the code throws synchronously before it posts, or the text is over 4 MiB; code that never posts gets no reply until its page's context goes away | `evaluate_js` | Win, Linux |
 | `navigationEntries` | | `{entries}` | `navigation_entries` | Win |
 | `getSecurityInfo` | | `SecurityInfo` | `security_info` | Win |
-| `showDevTools` | `panel?`: `toggle`, `inspect` or `console` run Chrome's command; `network` selects that panel first, as macOS's `showDevToolsPanel:` does; anything else just shows DevTools | `{ok}` | `ShowDevTools`, `ShowDevToolsPanel` | Win |
+| `showDevTools` | `panel?`: `toggle` and `inspect` run Chrome's command; `console` and `network` select that panel and show DevTools without closing it, as macOS's `showDevToolsPanel:` does; anything else just shows DevTools | `{ok}` | `ShowDevTools`, `ShowDevToolsPanel` | Win |
 | `openBlockedPopup` | `id, always` | `{ok}` | `OpenBlockedPopup` | Win |
 | `discard` | `unload` | `{outcome}` | `TabAction::Discard`, `UnloadKeepingHistory` | Win |
 | `sleepIfHidden` | `seconds` | `{keptBy}` | `sleep_if_hidden` | Win |
