@@ -1848,7 +1848,7 @@ mod tests {
 
         #[gpui::test]
         fn devtools_tool_follows_the_panel_the_engine_reports(cx: &mut gpui::TestAppContext) {
-            use ardia_engine::{EngineEvent, TabCommand, mock::MockCall};
+            use ardia_engine::{BrowserEngine, EngineEvent, TabCommand, mock::MockCall};
             use ardia_ui::DevToolsTool::{Console, Network};
 
             let _scope = crate::control_scope::ControlScope::isolated();
