@@ -30,9 +30,13 @@ done
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
 fetch_branches() {
-  local depth=()
+  local depth=() oldest
   [ "$(git -C "$repo" rev-parse --is-shallow-repository)" = false ] || depth=(--depth=2)
-  git -C "$repo" fetch -q --prune "${depth[@]}" origin '+refs/heads/engine-tables/*:refs/remotes/origin/engine-tables/*'
+  git -C "$repo" fetch -q --prune ${depth[@]+"${depth[@]}"} origin '+refs/heads/engine-tables/*:refs/remotes/origin/engine-tables/*' || return
+  [ ${#depth[@]} -gt 0 ] || return 0
+  oldest=$(git -C "$repo" for-each-ref --format='%(refname)' refs/remotes/origin/engine-tables/ |
+    while read -r ref; do git -C "$repo" log -1 --format=%ct "$ref^" 2>/dev/null || true; done | sort -n | head -1)
+  [ -z "$oldest" ] || git -C "$repo" fetch -q --shallow-since="@$((oldest - 86400))" origin main || return
 }
 prune_branches() {
   local work name tip flag ref summary remaining leases=() refspecs=() deleted=0 verb=deleted

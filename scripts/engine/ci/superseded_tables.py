@@ -11,9 +11,10 @@ branch) or no longer --repo's engine key for that platform (engine/engine-key.sh
 still needs. An issue whose title can't be read, that github-actions didn't open, or numbered --new or later is kept.
 Prints <number><TAB><branch> per superseded issue, the branch being the engine-tables/<run> its body names, or empty.
 
---branches (<branch><TAB><sha> lines, tips fetched with their parent) prints those stale: named in neither --keep nor an
---issues body, the tip one github-actions commit that only appends rows to the tables or repins prebuilt.json, and every
-row it adds superseded as above, judged at --ref when given, or held by a branch an --issues body names. --named prints <number><TAB><branch> per issue naming one, newest first.
+--branches (<branch><TAB><sha> lines, tips fetched with their parent and main's history back to it) prints those stale:
+named in neither --keep nor an --issues body, the branch one github-actions commit past main (--ref, or HEAD) that only
+appends rows to the tables or repins prebuilt.json, and every row it adds superseded as above, judged at --ref when
+given, or held by a branch an --issues body names. A branch with any other commit main lacks is kept. --named prints <number><TAB><branch> per issue naming one, newest first.
 """
 
 import argparse
@@ -87,6 +88,11 @@ class Checkout:
 
     def appended_rows(self, tip):
         if self.git("log", "-1", "--format=%ae %ce", tip).split() != [BOT_EMAIL, BOT_EMAIL]:
+            return None
+        if len(self.git("rev-list", "--parents", "-n", "1", tip).split()) != 2:
+            return None
+        if subprocess.run(["git", "-C", self.repo, "merge-base", "--is-ancestor", f"{tip}^", self.ref or "HEAD"],
+                          capture_output=True).returncode != 0:
             return None
         changed = set(self.git("diff", "--name-only", f"{tip}^", tip).split())
         if not changed or not changed <= set(TABLES.values()) | {WINDOWS_PIN}:

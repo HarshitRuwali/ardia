@@ -187,12 +187,12 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         return subprocess.Popen([(clone or self.clone) / "scripts/engine/ci/commit-tables.sh", "--prune", *flags], env=self.env(),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def branch(self, name, rows=(), pin=None, extra=None, author=BOT_GIT):
+    def branch(self, name, rows=(), pin=None, extra=None, author=BOT_GIT, on="origin/main"):
         work = self.tmp / "work"
         if not work.exists():
             self.git(self.tmp, "clone", "-q", self.origin.as_uri(), work)
         self.git(work, "fetch", "-q", "origin", "main")
-        self.git(work, "checkout", "-q", "-B", name, "origin/main")
+        self.git(work, "checkout", "-q", "-B", name, on)
         for platform, key in rows:
             with open(work / TABLES[platform], "a") as table:
                 table.write(f"{key}\tengine-{key[:12]}\t{SHA}\n")
@@ -325,6 +325,27 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         self.assertIn("commit-tables: deleted 7 of 17 engine-tables branches", result.stdout)
         self.assertEqual(self.remote_branches(), [f"engine-tables/{name}" for name in
                                                   ("42-1", "45-1", "47-1", "47-2", "47-3", "48-1", "49-1", "49-3", "49-4", "49-7", "50-1")])
+
+    def test_a_branch_with_any_commit_main_lacks_below_its_bot_tip_is_kept(self):
+        write(self.state / "pulls.json", "{}")
+        fix = self.branch("engine-tables/46-1", extra="engine/fix.txt", author={})
+        self.branch("engine-tables/46-1", [("mac-arm64", OLD_MAC)], on=fix)
+        needed = self.branch("engine-tables/47-1", [("linux-arm64", LINUX)])
+        self.branch("engine-tables/47-1", [("mac-arm64", OLD_MAC)], on=needed)
+        merged = self.branch("engine-tables/48-1", [("mac-arm64", OLD_MAC)])
+        self.git(self.tmp / "work", "checkout", "-q", "-B", "engine-tables/48-1", "origin/main")
+        self.git(self.tmp / "work", "merge", "-q", "--no-ff", "-m", "merge", merged, env=BOT_GIT)
+        self.git(self.tmp / "work", "push", "-q", "-f", "origin", "HEAD:refs/heads/engine-tables/48-1")
+        self.branch("engine-tables/49-1", [("mac-arm64", OLD_MAC)])
+        write(self.origin / TABLES["mac-x64"], f"{MAC}\tengine-{MAC[:12]}\t{SHA}\n", 0o644)
+        self.git(self.origin, "commit", "-q", "-am", "Land mac-x64")
+        result = self.run_tables()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("commit-tables: deleted 1 of 4 engine-tables branches", result.stdout)
+        self.assertEqual(self.remote_branches(), [f"engine-tables/{name}" for name in ("46-1", "47-1", "48-1", "50-1")])
+        out, err = (dry := self.prune("--dry-run")).communicate(timeout=60)
+        self.assertEqual(dry.returncode, 0, err)
+        self.assertIn("commit-tables: would delete 0 of 4 engine-tables branches", out)
 
     def test_a_rerun_with_the_same_rows_reuses_the_open_branch_instead_of_pushing_another(self):
         self.branch("engine-tables/45-1", [("linux-x64", LINUX), ("mac-arm64", MAC)])
