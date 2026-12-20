@@ -737,6 +737,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopWatchingBrowsers() {
+    extension_tab_wanted_.clear();
     for (auto& [id, waiting] : std::exchange(extension_tab_shows_, {})) {
       if (waiting.second) {
         std::move(waiting.second).Run();
@@ -1355,7 +1356,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string profile_name;
     std::string owner_key;
     std::string shown;
-    uint64_t extension_tab_show = 0;
     FrameRect place;
     bool app_owned_placement = false;
     bool page_compositor_paused = false;
@@ -1669,7 +1669,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   const std::string& ExtensionTabWanted(const HostedBrowser& hosted) const {
-    auto pending = extension_tab_shows_.find(hosted.extension_tab_show);
+    auto latest = extension_tab_wanted_.find(hosted.parent);
+    auto pending = latest == extension_tab_wanted_.end()
+                       ? extension_tab_shows_.end()
+                       : extension_tab_shows_.find(latest->second);
     return pending == extension_tab_shows_.end() ? hosted.shown
                                                  : pending->second.first;
   }
@@ -1681,18 +1684,23 @@ class LinuxAppHost : public BrowserCollectionObserver,
     Browser* browser = contents ? BrowserOf(contents) : nullptr;
     auto found = browser ? hosted_.find(browser) : hosted_.end();
     if (!observer || observer->key().empty() || found == hosted_.end() ||
-        ExtensionTabWanted(found->second) == observer->key() ||
         !ui_task_runner_) {
       return false;
     }
     const std::string key = observer->key();
+    const bool pending = ExtensionTabWanted(found->second) == key;
+    if (pending && found->second.shown == key) {
+      return false;
+    }
     const uint64_t id = ++last_extension_tab_show_;
     extension_tab_shows_.emplace(id, std::make_pair(key, std::move(shown)));
-    found->second.extension_tab_show = id;
-    Emit("bridge", base::DictValue()
-                       .Set("event", "activation")
-                       .Set("key", key)
-                       .Set("reason", "extension"));
+    extension_tab_wanted_[found->second.parent] = id;
+    if (!pending) {
+      Emit("bridge", base::DictValue()
+                         .Set("event", "activation")
+                         .Set("key", key)
+                         .Set("reason", "extension"));
+    }
     ui_task_runner_->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&LinuxAppHost::ExpireExtensionTabShow,
@@ -3438,6 +3446,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::map<uint64_t, std::pair<std::string, base::OnceClosure>>
       extension_tab_shows_;
   uint64_t last_extension_tab_show_ = 0;
+  std::map<uint64_t, uint64_t> extension_tab_wanted_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_observation_{this};
   base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};

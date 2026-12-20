@@ -58,33 +58,29 @@ WANTED = r"""
 namespace base { struct OnceClosure {}; }
 struct HostedBrowser {
   std::string shown;
-  uint64_t extension_tab_show = 0;
+  uint64_t parent = 0;
 };
 struct Host {
   std::map<uint64_t, std::pair<std::string, base::OnceClosure>> extension_tab_shows_;
+  std::map<uint64_t, uint64_t> extension_tab_wanted_;
 WANTED_METHOD
 };
 int main() {
   Host host;
-  HostedBrowser window{"A", 0};
-  assert(host.ExtensionTabWanted(window) == "A");
+  HostedBrowser shown{"A", 7};
+  HostedBrowser beside{"", 7};
+  HostedBrowser elsewhere{"C", 9};
+  assert(host.ExtensionTabWanted(shown) == "A");
   host.extension_tab_shows_.emplace(1, std::make_pair(std::string("B"), base::OnceClosure()));
-  window.extension_tab_show = 1;
-  assert(host.ExtensionTabWanted(window) == "B");
-  assert(host.ExtensionTabWanted(window) != "A");
+  host.extension_tab_wanted_[7] = 1;
+  assert(host.ExtensionTabWanted(shown) == "B");
+  assert(host.ExtensionTabWanted(beside) == "B");
+  assert(host.ExtensionTabWanted(elsewhere) == "C");
   host.extension_tab_shows_.emplace(2, std::make_pair(std::string("A"), base::OnceClosure()));
-  window.extension_tab_show = 2;
-  assert(host.ExtensionTabWanted(window) == "A");
-  host.extension_tab_shows_.erase(2);
-  host.extension_tab_shows_.erase(1);
-  assert(host.ExtensionTabWanted(window) == "A");
-  window.shown = "B";
-  assert(host.ExtensionTabWanted(window) == "B");
-  HostedBrowser other{"C", 1};
-  host.extension_tab_shows_.emplace(1, std::make_pair(std::string("B"), base::OnceClosure()));
-  assert(host.ExtensionTabWanted(other) == "B");
-  host.extension_tab_shows_.erase(1);
-  assert(host.ExtensionTabWanted(other) == "C");
+  host.extension_tab_wanted_[7] = 2;
+  assert(host.ExtensionTabWanted(beside) == "A");
+  host.extension_tab_shows_.clear();
+  assert(host.ExtensionTabWanted(shown) == "A" && host.ExtensionTabWanted(beside).empty());
   std::puts("ok");
 }
 """
@@ -106,9 +102,10 @@ class ExtensionTabActivationTests(unittest.TestCase):
 
     def test_a_tab_off_screen_asks_the_app_and_answers_once_shown(self):
         request = body(self.host, '  bool ShowTabForExtension(', '  void ExpireExtensionTabShow(')
-        self.assertIn('ExtensionTabWanted(found->second) == observer->key() ||\n        !ui_task_runner_) {\n      return false;', request)
-        self.assertIn('extension_tab_shows_.emplace(id, std::make_pair(key, std::move(shown)));\n    found->second.extension_tab_show = id;', request)
-        self.assertIn('.Set("event", "activation")\n                       .Set("key", key)\n                       .Set("reason", "extension"));', request)
+        self.assertIn('const bool pending = ExtensionTabWanted(found->second) == key;', request)
+        self.assertIn('if (pending && found->second.shown == key) {\n      return false;', request)
+        self.assertLess(request.index('extension_tab_wanted_[found->second.parent] = id;'), request.index('if (!pending) {'))
+        self.assertIn('if (!pending) {\n      Emit("bridge", base::DictValue()\n                         .Set("event", "activation")\n                         .Set("key", key)\n                         .Set("reason", "extension"));', request)
         self.assertIn('&LinuxAppHost::ExpireExtensionTabShow,\n                       weak_factory_.GetWeakPtr(), id),', request)
         show = body(self.host, '  base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {', '  base::DictValue CloseTab(')
         self.assertTrue(show.rstrip().endswith('FinishExtensionTabShows(key);\n    return OkDict();\n  }'))
