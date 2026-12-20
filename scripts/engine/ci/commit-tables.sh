@@ -30,7 +30,13 @@ done
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
 fetch_branches() {
-  local depth=() oldest
+  local depth=() oldest listed
+  listed=$(git -C "$repo" ls-remote origin 'refs/heads/engine-tables/*') || return
+  if [ -z "$listed" ]; then
+    git -C "$repo" for-each-ref --format='delete %(refname)' refs/remotes/origin/engine-tables/ |
+      git -C "$repo" update-ref --stdin || return
+    return 0
+  fi
   [ "$(git -C "$repo" rev-parse --is-shallow-repository)" = false ] || depth=(--depth=2)
   git -C "$repo" fetch -q --prune ${depth[@]+"${depth[@]}"} origin '+refs/heads/engine-tables/*:refs/remotes/origin/engine-tables/*' || return
   [ ${#depth[@]} -gt 0 ] || return 0
@@ -42,7 +48,8 @@ prune_branches() {
   local work name tip flag ref summary remaining leases=() refspecs=() deleted=0 verb=deleted
   [ -z "$dry_run" ] || verb="would delete"
   work=$(mktemp -d)
-  git -C "$repo" for-each-ref --format='%(refname:lstrip=3)%09%(objectname)' refs/remotes/origin/engine-tables/ >"$work/branches"
+  git -C "$repo" for-each-ref --format='%(refname:lstrip=3)%09%(objectname)' refs/remotes/origin/engine-tables/ >"$work/branches" ||
+    { rm -rf "$work"; return 1; }
   gh pr list -R "$gh_repo" --state open --limit 10000 --json headRefName --jq '.[].headRefName' >"$work/keep" &&
     gh issue list -R "$gh_repo" --state open --limit 10000 --json number,body >"$work/issues" &&
     python3 -I "$repo/scripts/engine/ci/superseded_tables.py" --issues "$work/issues" --branches "$work/branches" \

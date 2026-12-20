@@ -12,7 +12,7 @@ still needs. An issue whose title can't be read, that github-actions didn't open
 Prints <number><TAB><branch> per superseded issue, the branch being the engine-tables/<run> its body names, or empty.
 
 --branches (<branch><TAB><sha> lines, tips fetched with their parent and main's history back to it) prints those stale:
-named in neither --keep nor an --issues body, the branch one github-actions commit past main (--ref, or HEAD) that only
+named in full in neither --keep nor an --issues body, the branch one github-actions commit past main (--ref, or HEAD) that only
 appends rows to the tables or repins prebuilt.json, and every row it adds superseded as above, judged at --ref when
 given, or held by a branch an --issues body names. A branch with any other commit main lacks is kept. --named prints <number><TAB><branch> per issue naming one, newest first.
 """
@@ -83,7 +83,7 @@ class Checkout:
     def branch_rows(self, tip):
         try:
             return self.appended_rows(tip)
-        except (subprocess.CalledProcessError, ValueError, AttributeError):
+        except (subprocess.CalledProcessError, ValueError, AttributeError, TypeError):
             return None
 
     def appended_rows(self, tip):
@@ -108,7 +108,7 @@ class Checkout:
             rows += [(platform, line.split("\t", 1)[0]) for line in after[len(before):]]
         if WINDOWS_PIN in changed:
             rows.append(("windows", json.loads(self.git("show", f"{tip}:{WINDOWS_PIN}")).get("key", "")))
-        return rows if all(KEY.fullmatch(key) for _, key in rows) else None
+        return rows if all(isinstance(key, str) and KEY.fullmatch(key) for _, key in rows) else None
 
 
 def superseded(issues, new, checkout):
@@ -133,8 +133,14 @@ def named_branches(issues):
     return named
 
 
+def named_in(name, bodies):
+    whole = re.compile(rf"(?<![\w/-]){re.escape(name)}(?![\w/-])")
+    return any(whole.search(body) for body in bodies)
+
+
 def stale_branches(branches, keep, issues, checkout):
-    named = {name for item in issues for name in BRANCH.findall(item.get("body") or "")}
+    bodies = [item.get("body") or "" for item in issues]
+    named = {name for name, _ in branches if named_in(name, bodies)}
     held = {row for name, tip in branches if name in named for row in checkout.branch_rows(tip) or []}
     stale = []
     for name, tip in branches:

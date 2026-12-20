@@ -239,7 +239,7 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         self.assertEqual([call[2] for call in self.calls("pr", "close")], ["7"])
         self.assertNotIn("--delete-branch", self.calls("pr", "close")[0])
         self.assertIn("Superseded by #50.", self.calls("pr", "close")[0])
-        listing = self.calls("issue", "list")[0]
+        listing = next(call for call in self.calls("issue", "list") if "number,title,body,author" in call)
         self.assertIn('in:title "Prebuilt engine rows for" author:app/github-actions', listing)
         self.assertLess(self.calls().index(self.calls("issue", "create")[0]), self.calls().index(listing))
 
@@ -346,6 +346,47 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         out, err = (dry := self.prune("--dry-run")).communicate(timeout=60)
         self.assertEqual(dry.returncode, 0, err)
         self.assertIn("commit-tables: would delete 0 of 4 engine-tables branches", out)
+
+    def test_a_branch_an_open_issue_names_in_full_is_kept_whatever_its_suffix(self):
+        write(self.state / "pulls.json", "{}")
+        self.issues([{**issue(43, "Keep the backup"), "body": "Kept on engine-tables/40-1-backup until the fix lands."}])
+        for name in ("40-1-backup", "40-1", "41-1-backup"):
+            self.branch(f"engine-tables/{name}", [("mac-arm64", OLD_MAC)])
+        result = self.run_tables()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_branches(), ["engine-tables/40-1-backup", "engine-tables/50-1"])
+
+    def test_a_branch_whose_windows_pin_has_no_string_key_is_kept_and_the_sweep_goes_on(self):
+        write(self.state / "pulls.json", "{}")
+        self.branch("engine-tables/40-1", [("mac-arm64", OLD_MAC)])
+        for name, key in (("41-1", None), ("42-1", 7)):
+            self.branch(f"engine-tables/{name}", [("mac-arm64", OLD_MAC)])
+            work = self.tmp / "work"
+            write(work / "scripts/windows/engine/prebuilt.json", json.dumps({"key": key}))
+            self.git(work, "commit", "-q", "--amend", "-am", name, env=BOT_GIT)
+            self.git(work, "push", "-q", "-f", "origin", f"HEAD:refs/heads/engine-tables/{name}")
+        result = self.run_tables()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("::warning::", result.stdout)
+        self.assertIn("commit-tables: deleted engine-tables/40-1 (", result.stdout)
+        self.assertEqual(self.remote_branches(), ["engine-tables/41-1", "engine-tables/42-1", "engine-tables/50-1"])
+
+    def test_no_engine_tables_branches_is_an_empty_sweep_not_a_failed_one(self):
+        write(self.state / "pulls.json", "{}")
+        out, err = (empty := self.prune()).communicate(timeout=60)
+        self.assertEqual(empty.returncode, 0, err)
+        self.assertIn("commit-tables: deleted 0 of 0 engine-tables branches", out)
+        self.branch("engine-tables/40-1", [("mac-arm64", OLD_MAC)])
+        out, err = (last := self.prune()).communicate(timeout=60)
+        self.assertEqual(last.returncode, 0, err)
+        self.assertIn("commit-tables: deleted 1 of 1 engine-tables branches", out)
+        out, err = (after := self.prune()).communicate(timeout=60)
+        self.assertEqual(after.returncode, 0, err)
+        self.assertIn("commit-tables: deleted 0 of 0 engine-tables branches", out)
+        self.assertEqual(self.git(self.clone, "for-each-ref", "refs/remotes/origin/engine-tables/"), "")
+        result = self.run_tables()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("::warning::couldn't fetch", result.stdout)
 
     def test_a_rerun_with_the_same_rows_reuses_the_open_branch_instead_of_pushing_another(self):
         self.branch("engine-tables/45-1", [("linux-x64", LINUX), ("mac-arm64", MAC)])
