@@ -436,7 +436,9 @@ impl AppCoordinator {
         let Some(mut bridge) = self.bridge.try_lock() else {
             return false;
         };
-        let hold = bridge.linux_page_holds.take(event.modifiers);
+        let hold = bridge
+            .linux_page_holds
+            .take(window.clone(), event.modifiers);
         drop(bridge);
         ardia_telemetry::counts::count(match reach {
             PageKeyReach::Reserved => "linux_page_shortcuts_taken",

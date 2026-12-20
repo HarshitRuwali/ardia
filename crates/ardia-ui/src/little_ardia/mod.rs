@@ -179,6 +179,7 @@ impl LittleArdiaWindowView {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.host.note_window_left_key(&this.window_id);
                     this.abandon_history_swipe(cx);
                     this.close_menus_left_open(cx);
                 }

@@ -168,6 +168,7 @@ pub enum HostCall {
     CloseWindow(WindowId),
     Register(WindowId),
     Unregister(WindowId),
+    LeftKey(WindowId),
     PinExtension {
         window: WindowId,
         extension: String,
@@ -2264,6 +2265,10 @@ impl UiHost for MockUiHost {
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
         self.record(HostCall::Unregister(window_id));
+    }
+
+    fn note_window_left_key(&self, window_id: &WindowId) {
+        self.record(HostCall::LeftKey(window_id.clone()));
     }
 
     fn host_signal(&self) -> Option<&HostSignal> {

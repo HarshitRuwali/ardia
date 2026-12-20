@@ -1,30 +1,40 @@
 use std::collections::BTreeMap;
 
 use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+use ardia_state::WindowId;
 use gpui::{Action, AnyWindowHandle, App};
 
 #[derive(Debug, Default)]
 pub struct PageHolds {
     next: u64,
-    held: BTreeMap<u64, Modifiers>,
+    held: BTreeMap<u64, (WindowId, Modifiers)>,
     active: Option<u64>,
 }
 
 impl PageHolds {
-    pub fn take(&mut self, modifiers: Modifiers) -> u64 {
+    pub fn take(&mut self, window: WindowId, modifiers: Modifiers) -> u64 {
         self.next += 1;
-        self.held.insert(self.next, modifiers.chord());
+        self.held.insert(self.next, (window, modifiers.chord()));
         self.next
     }
 
     pub fn release(&mut self, released: Modifiers) {
-        for held in self.held.values_mut() {
+        for (_, held) in self.held.values_mut() {
             *held = Modifiers(held.0 & !released.0);
         }
     }
 
+    pub fn left_key(&mut self, window: &WindowId) -> bool {
+        let mut dropped = false;
+        for (_, held) in self.held.values_mut().filter(|(owner, _)| owner == window) {
+            dropped |= *held != Modifiers::NONE;
+            *held = Modifiers::NONE;
+        }
+        dropped
+    }
+
     pub fn activate(&mut self, hold: u64, window_active: bool) {
-        if let Some(held) = self.held.get_mut(&hold) {
+        if let Some((_, held)) = self.held.get_mut(&hold) {
             if !window_active {
                 *held = Modifiers::NONE;
             }
@@ -40,7 +50,7 @@ impl PageHolds {
     }
 
     pub fn active(&self) -> Option<Modifiers> {
-        self.held.get(&self.active?).copied()
+        self.held.get(&self.active?).map(|(_, held)| *held)
     }
 }
 
@@ -292,7 +302,7 @@ mod tests {
     #[test]
     fn control_let_go_before_the_queued_action_runs_reads_as_released() {
         let mut holds = PageHolds::default();
-        let hold = holds.take(Modifiers::CONTROL);
+        let hold = holds.take(main_window(), Modifiers::CONTROL);
         assert_eq!(holds.active(), None);
         holds.release(Modifiers::CONTROL);
         holds.activate(hold, true);
@@ -304,8 +314,8 @@ mod tests {
     #[test]
     fn back_to_back_page_shortcuts_keep_their_own_modifiers() {
         let mut holds = PageHolds::default();
-        let switcher = holds.take(Modifiers::CONTROL);
-        let profile = holds.take(Modifiers::CONTROL | Modifiers::OPTION);
+        let switcher = holds.take(main_window(), Modifiers::CONTROL);
+        let profile = holds.take(main_window(), Modifiers::CONTROL | Modifiers::OPTION);
         assert_ne!(switcher, profile);
         holds.activate(switcher, true);
         assert_eq!(holds.active(), Some(Modifiers::CONTROL));
@@ -324,10 +334,41 @@ mod tests {
         assert_eq!(holds.active(), None, "a finished hold never comes back");
     }
 
+    fn main_window() -> WindowId {
+        WindowId::new("main")
+    }
+
+    #[test]
+    fn a_window_that_left_key_and_came_back_before_the_action_runs_holds_no_keys() {
+        let mut holds = PageHolds::default();
+        let hold = holds.take(main_window(), Modifiers::CONTROL);
+        assert!(holds.left_key(&main_window()));
+        assert!(!holds.left_key(&main_window()), "nothing is left to drop");
+        holds.activate(hold, true);
+        assert_eq!(
+            holds.active(),
+            Some(Modifiers::NONE),
+            "Control may have been let go in another app while the window was away"
+        );
+    }
+
+    #[test]
+    fn another_window_leaving_key_keeps_this_windows_keys() {
+        let mut holds = PageHolds::default();
+        let hold = holds.take(main_window(), Modifiers::CONTROL);
+        let other = holds.take(WindowId::new("other"), Modifiers::CONTROL);
+        assert!(holds.left_key(&WindowId::new("other")));
+        holds.activate(hold, true);
+        assert_eq!(holds.active(), Some(Modifiers::CONTROL));
+        holds.finish(hold);
+        holds.activate(other, true);
+        assert_eq!(holds.active(), Some(Modifiers::NONE));
+    }
+
     #[test]
     fn a_window_that_lost_focus_before_the_action_runs_holds_no_keys() {
         let mut holds = PageHolds::default();
-        let hold = holds.take(Modifiers::CONTROL);
+        let hold = holds.take(main_window(), Modifiers::CONTROL);
         holds.activate(hold, false);
         assert_eq!(holds.active(), Some(Modifiers::NONE));
     }
@@ -392,11 +433,11 @@ mod tests {
     #[gpui::test]
     fn the_hold_lasts_until_gpui_has_run_the_deferred_action(cx: &mut gpui::TestAppContext) {
         let (window, holds, seen) = probe_window(cx);
-        let first = holds.borrow_mut().take(Modifiers::CONTROL);
+        let first = holds.borrow_mut().take(main_window(), Modifiers::CONTROL);
         holds.borrow_mut().release(Modifiers::CONTROL);
         let second = holds
             .borrow_mut()
-            .take(Modifiers::CONTROL | Modifiers::SHIFT);
+            .take(main_window(), Modifiers::CONTROL | Modifiers::SHIFT);
         cx.update(|cx| {
             dispatch_page_shortcut(window, Box::new(Probe), cx, stepper(&holds, first));
             dispatch_page_shortcut(window, Box::new(Probe), cx, stepper(&holds, second));
@@ -416,7 +457,7 @@ mod tests {
     #[gpui::test]
     fn an_inactive_window_runs_the_action_with_no_keys_held(cx: &mut gpui::TestAppContext) {
         let (window, holds, seen) = probe_window(cx);
-        let hold = holds.borrow_mut().take(Modifiers::CONTROL);
+        let hold = holds.borrow_mut().take(main_window(), Modifiers::CONTROL);
         gpui::VisualTestContext::from_window(window, cx).deactivate_window();
         let active = cx
             .update_window(window, |_, window, _| window.is_window_active())
