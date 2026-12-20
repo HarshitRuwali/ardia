@@ -133,9 +133,11 @@ class HandOffTests(unittest.TestCase):
         self.assertIn('+#if BUILDFLAG(IS_LINUX)\n+      pid = SocketPeerPid(socket.fd());\n #endif\n       break;\n', patch)
         self.assertEqual(patch.count('+      if (!kill_unresponsive || !KillProcessByLockPath(false, pid))\n'), 1)
         self.assertEqual(patch.count('+    if (!kill_unresponsive || !KillProcessByLockPath(true, pid))\n'), 2)
-        self.assertIn('-  int pid;\n+  int pid = -1;\n   ParseProcessSingletonLock(lock_path_, &hostname, &pid);\n \n'
+        self.assertIn('+bool ProcessSingleton::KillProcessByLockPath(bool is_connected_to_socket,\n'
+                      '+                                             int expected_pid) {\n   std::string hostname;\n'
+                      '-  int pid;\n+  int pid = -1;\n   ParseProcessSingletonLock(lock_path_, &hostname, &pid);\n \n'
                       '+  if (expected_pid > 0 && hostname == net::GetHostName() &&\n+      pid != expected_pid) {\n'
-                      '+    return true;\n+  }\n', patch)
+                      '+    return true;\n+  }\n+\n   if (!hostname.empty() && hostname != net::GetHostName() &&\n', patch)
         changed = [line for line in patch.splitlines() if line[:1] in '+-' and line[:3] not in ('+++', '---')]
         self.assertFalse([line for line in changed if 'IsChromeProcess' in line or 'kBrowserProcessExecutableName' in line])
 
