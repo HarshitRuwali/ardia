@@ -129,7 +129,10 @@ class HandOffTests(unittest.TestCase):
         launch = series.index('chromium chromium-linux-launch-config.patch linux')
         self.assertEqual(series[launch + 1], 'chromium chromium-linux-process-singleton-kill.patch linux')
         patch = (PATCHES / 'chromium-linux-process-singleton-kill.patch').read_text()
-        self.assertIn('+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) < 0 ||\n', patch)
+        self.assertIn('+#if BUILDFLAG(IS_LINUX)\n+pid_t SocketPeerPid(int fd) {\n+  struct ucred peer = {};\n'
+                      '+  socklen_t length = sizeof(peer);\n'
+                      '+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) < 0 ||\n'
+                      '+      length != sizeof(peer)) {\n+    return 0;\n+  }\n+  return peer.pid;\n+}\n+#endif\n', patch)
         self.assertIn('+#if BUILDFLAG(IS_LINUX)\n+      pid = SocketPeerPid(socket.fd());\n #endif\n       break;\n', patch)
         self.assertEqual(patch.count('+      if (!kill_unresponsive || !KillProcessByLockPath(false, pid))\n'), 1)
         self.assertEqual(patch.count('+    if (!kill_unresponsive || !KillProcessByLockPath(true, pid))\n'), 2)
