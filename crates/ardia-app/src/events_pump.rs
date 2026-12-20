@@ -2511,9 +2511,6 @@ impl AppCoordinator {
     }
 
     fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {
-        if self.side().is_none() {
-            return self.settle_late_link(tab);
-        }
         let wait = self.clock().sleep("ardia-link-wait", LINK_URL_WAIT);
         let me = self.weak();
         let token = crate::counted::token();
