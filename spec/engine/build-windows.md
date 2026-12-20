@@ -47,13 +47,16 @@ engine release sets both: `source` to the commit built and `key` to `engine/engi
 new test path moves `key` and keeps the release; a change to `key-inputs.json` moves HEAD's key but never the pin's,
 since that file is itself a Windows input. HEAD's key differing from the pinned one means the prebuilt is older than
 this tree's Windows inputs. The key `prebuilt_test.py` expects is `source`'s tree with this checkout's test paths put
-in, keyed as a tree:
+in, keyed as a tree. The subshell drops its scratch index on exit, so the shell it runs in keeps its own index:
 
 ```sh
-export GIT_INDEX_FILE=$(mktemp -u)
-git read-tree <source>
-git update-index --add --cacheinfo 100644,$(git hash-object -w engine/engine-key.test-paths),engine/engine-key.test-paths
-engine/engine-key.sh --platform win "$(git write-tree)"
+(
+  export GIT_INDEX_FILE=$(mktemp -u)
+  trap 'rm -f "$GIT_INDEX_FILE"' EXIT
+  git read-tree <source>
+  git update-index --add --cacheinfo 100644,$(git hash-object -w engine/engine-key.test-paths),engine/engine-key.test-paths
+  engine/engine-key.sh --platform win "$(git write-tree)"
+)
 ```
 
 **State on 2026-11-10/11 (MacBook Pro, M5 Pro, 24 GB).** Proven: the toolchain zip is accepted by the cross build,
