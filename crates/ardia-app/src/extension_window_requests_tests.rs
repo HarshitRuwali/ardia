@@ -762,6 +762,68 @@ fn an_incognito_create_naming_its_own_profile_opens_an_incognito_window() {
 }
 
 #[test]
+fn a_remove_naming_another_alias_of_the_same_private_profile_closes_the_window() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, first) = world(true);
+    let private = app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: Some("https://private.test/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    settle(&app);
+    let private_ew = app.engine_window(&private).unwrap();
+    let held = app
+        .engine_profile_of(&tab_ids(&app, &private)[0])
+        .expect("the private window's profile");
+    let owner = app.profile_owner(held).expect("a known owner").owner;
+    assert!(owner.is_private());
+    let alias = EngineProfileId::from_raw(held.get() + 1_000).unwrap();
+    let regular_alias = EngineProfileId::from_raw(held.get() + 2_000).unwrap();
+    {
+        let mut bridge = app.bridge.lock();
+        bridge.profiles.note_owner(alias, owner.clone());
+        bridge.profiles.note_owner(
+            regular_alias,
+            crate::maps::ProfileOwner::Regular(owner.original().clone()),
+        );
+    }
+    let since = engine.calls().len();
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::RemoveWindow {
+            request: "r1".into(),
+            window: private_ew,
+            profile: Some(regular_alias),
+        },
+    );
+    assert!(app.store().snapshot().window(private.as_str()).is_some());
+    assert_eq!(
+        failures_since(&engine, since),
+        vec![(
+            "r1".to_owned(),
+            "that window also holds another profile's tabs".to_owned()
+        )]
+    );
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::RemoveWindow {
+            request: "r2".into(),
+            window: private_ew,
+            profile: Some(alias),
+        },
+    );
+    assert!(app.store().snapshot().window(private.as_str()).is_none());
+    assert!(app.store().snapshot().window(first.as_str()).is_some());
+}
+
+#[test]
 fn a_new_window_never_opens_for_a_tab_that_cant_leave_its_own() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
