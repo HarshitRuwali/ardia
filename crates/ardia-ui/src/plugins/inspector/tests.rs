@@ -312,9 +312,7 @@ fn without_traffic_lights_the_title_keeps_the_content_margin(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn the_traffic_lights_follow_an_interface_scale_change_in_the_open_window(
-    cx: &mut TestAppContext,
-) {
+fn the_traffic_lights_follow_an_interface_scale_change_in_the_open_window(cx: &mut TestAppContext) {
     use crate::primitives::theme_bridge::traffic_light_origin;
     use ardia_theme::layout::lights::SETTINGS_CENTER;
 
@@ -334,7 +332,7 @@ fn the_traffic_lights_follow_an_interface_scale_change_in_the_open_window(
 
     assert_ne!(at_one, at_one_and_a_half);
     assert_eq!(placed, Some(at_one_and_a_half));
-    let lights_middle = at_one_and_a_half.y
-        + gpui::px(crate::primitives::theme_bridge::TRAFFIC_LIGHT_BUTTON / 2.0);
+    let lights_middle =
+        at_one_and_a_half.y + gpui::px(crate::primitives::theme_bridge::TRAFFIC_LIGHT_BUTTON / 2.0);
     assert!((titlebar.center().y - lights_middle).abs() <= gpui::px(1.0));
 }
