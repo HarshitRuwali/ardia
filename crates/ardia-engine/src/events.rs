@@ -14,10 +14,7 @@ use smallvec::SmallVec;
 use crate::LinkActivation;
 use crate::event_weight::{serialized_weight, value_weight};
 use crate::recent::Recent;
-#[path = "event_weight.rs"]
-mod event_weight;
 use crate::types::*;
-use event_weight::{serialized_weight, value_weight};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
