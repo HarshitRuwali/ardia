@@ -100,10 +100,12 @@ impl AppCoordinator {
         &self,
         tab: &TabId,
         key: &TabId,
+        generation: u64,
         engine: &Arc<dyn BrowserEngine>,
     ) -> bool {
+        let current = self.bridge.lock().runtime(tab).engine.pending_restore == Some(generation);
         let state = self.store().snapshot();
-        let listed = state.tab(tab.as_str());
+        let listed = state.tab(tab.as_str()).filter(|_| current);
         listed.is_some_and(|listed| self.restore_saved_history(listed, key, engine))
     }
 

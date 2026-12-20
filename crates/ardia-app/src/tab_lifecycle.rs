@@ -3375,8 +3375,7 @@ pub(crate) mod tests {
             Ok(generation.clone())
         });
         let window = world.app.store().snapshot().tabs[&tab].window_id.clone();
-        let tabs = vec![tab];
-        let last_closes_window = false;
+        let (tabs, last_closes_window) = (vec![tab], false);
         world.app.dispatch_quietly(Action::CloseTabs {
             tabs,
             last_closes_window,

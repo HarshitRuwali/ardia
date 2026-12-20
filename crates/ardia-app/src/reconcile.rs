@@ -2385,7 +2385,7 @@ impl AppCoordinator {
                 return;
             };
             let taken = crate::saved_history::history_taken(saved.as_ref());
-            if !taken && me.restore_from_saved_file(&tab, &key, &engine) {
+            if !taken && me.restore_from_saved_file(&tab, &key, generation, &engine) {
                 return;
             }
             if !me.finish_restore(&tab, generation, saved) {
