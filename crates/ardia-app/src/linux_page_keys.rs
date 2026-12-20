@@ -54,6 +54,15 @@ impl PageHolds {
     }
 }
 
+pub fn window_left_key(coordinator: &crate::coordinator::AppCoordinator, window: &WindowId) {
+    if coordinator.backend() == ardia_engine::EngineBackend::Linux
+        && let Some(mut bridge) = coordinator.bridge.try_lock()
+        && bridge.linux_page_holds.left_key(window)
+    {
+        ardia_telemetry::counts::count("linux_page_shortcut_keys_dropped_on_leaving");
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoldStep {
     Activate { window_active: bool },

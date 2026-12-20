@@ -1381,12 +1381,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn note_window_left_key(&self, window_id: &WindowId) {
-        if self.backend() == ardia_engine::EngineBackend::Linux
-            && let Some(mut bridge) = self.bridge.try_lock()
-            && bridge.linux_page_holds.left_key(window_id)
-        {
-            ardia_telemetry::counts::count("linux_page_shortcut_keys_dropped_on_leaving");
-        }
+        crate::linux_page_keys::window_left_key(self, window_id);
     }
 
     fn video_tour(&self) -> bool {
