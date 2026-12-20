@@ -54,7 +54,7 @@
      Close(DevToolsClosedByAction::kCloseButton);
 --- a/chrome/browser/devtools/devtools_ui_bindings.h
 +++ b/chrome/browser/devtools/devtools_ui_bindings.h
-@@ -118,6 +118,9 @@
+@@ -127,6 +127,9 @@
    };
  
    static DevToolsUIBindings* ForWebContents(content::WebContents* web_contents);
@@ -66,7 +66,7 @@
    static bool IsValidFrontendURL(const GURL& url);
 --- a/chrome/browser/devtools/devtools_ui_bindings.cc
 +++ b/chrome/browser/devtools/devtools_ui_bindings.cc
-@@ -2485,6 +2485,12 @@
+@@ -2512,6 +2512,12 @@
    // Use RecordComputedAction instead of RecordAction as the name comes from
    // DevTools frontend javascript and so will always have the same call site.
    base::RecordComputedAction(name);
