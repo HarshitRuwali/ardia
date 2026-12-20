@@ -96,6 +96,7 @@
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -189,6 +190,8 @@ extern bool (*g_ardia_linux_defer_quit)();
 extern const char* (*g_ardia_linux_window_class)(const BrowserWindowInterface*);
 extern bool (*g_ardia_linux_automation_window)(const BrowserWindowInterface*);
 extern int (*g_ardia_linux_tab_shown)(content::WebContents*);
+extern bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*,
+                                               bool activate);
 
 namespace ardiacore {
 
@@ -613,6 +616,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
       return TheHost().KeepsBrowser(browser);
     };
+    g_ardia_linux_present_companion = [](BrowserWindowInterface* browser,
+                                         bool activate) {
+      return TheHost().PresentsHostedPage(browser, activate);
+    };
 
     if (!browser_observation_.IsObserving()) {
       browser_observation_.Observe(GlobalBrowserCollection::GetInstance());
@@ -745,6 +752,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
+    g_ardia_linux_present_companion = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   }
 
@@ -1144,6 +1152,32 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return false;
   }
 
+  bool PresentsHostedPage(BrowserWindowInterface* window, bool activate) {
+    if (!activate || !window) {
+      return false;
+    }
+    for (const auto& [browser, hosted] : hosted_) {
+      if (browser != window) {
+        continue;
+      }
+      content::WebContents* active =
+          browser->GetTabStripModel()->GetActiveWebContents();
+      const AppTabObserver* observer =
+          active ? AppTabObserver::FromWebContents(active) : nullptr;
+      if (observer && !observer->key().empty()) {
+        const bool pip =
+            PictureInPictureWindowManager::GetInstance()->GetWebContents() ==
+            active;
+        Emit("bridge", base::DictValue()
+                           .Set("event", "activation")
+                           .Set("key", observer->key())
+                           .Set("reason", pip ? "pictureInPicture" : "page"));
+      }
+      return true;
+    }
+    return false;
+  }
+
   bool IsAutomationBrowser(const BrowserWindowInterface* browser) const {
     if (!browser) {
       return false;
@@ -1504,6 +1538,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
+    g_ardia_linux_present_companion = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
     if (!ui_task_runner_) {
       return;
