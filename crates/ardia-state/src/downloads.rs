@@ -419,6 +419,7 @@ pub struct DownloadList {
     removed: HashSet<DownloadId>,
     pub(crate) engine_listed: BTreeMap<String, f64>,
     pub(crate) engine_history_legacy: bool,
+    restored_interrupted: HashSet<DownloadId>,
 }
 
 pub fn is_engine_download_id(id: &str) -> bool {
@@ -433,6 +434,7 @@ impl DownloadList {
     pub fn from_saved(rows: Vec<Download>) -> Self {
         let mut seen = std::collections::HashSet::new();
         let mut kept_ids = HashSet::new();
+        let mut restored_interrupted = HashSet::new();
         let items = rows
             .into_iter()
             .filter(|d| !d.is_private())
@@ -456,14 +458,20 @@ impl DownloadList {
                     d.state = DownloadState::Failed;
                     d.failure_reason = None;
                     d.staging = None;
+                    restored_interrupted.insert(d.id.clone());
                 }
                 Arc::new(d)
             })
             .collect();
         DownloadList {
             items,
+            restored_interrupted,
             ..DownloadList::default()
         }
+    }
+
+    pub fn restored_interrupted(&self, id: &str) -> bool {
+        self.restored_interrupted.contains(id)
     }
 
     pub fn engine_listed(&self) -> &BTreeMap<String, f64> {
@@ -526,6 +534,7 @@ impl DownloadList {
     }
 
     pub fn upsert(&mut self, download: Download) {
+        self.restored_interrupted.remove(&download.id);
         if let Some(index) = self.items.iter().position(|d| d.id == download.id) {
             if finite_start(&self.items[index]) == finite_start(&download) {
                 self.items[index] = Arc::new(download);

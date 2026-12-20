@@ -152,13 +152,15 @@ impl AppCoordinator {
 
     fn engine_download_seen(&self, profile: Option<String>, item: DownloadItem, listed: bool) {
         crate::app_icon_choice::reclaim_dock_tile();
+        let engine_path = item.path.clone();
         let item = self.note_download_item(item);
+        let moved_by_mover = item.path != engine_path;
         let mut download = state_download(profile, &item);
         let before = self.store().snapshot();
         let shown = before.downloads.get(&item.id).cloned();
         if let Some(saved) = shown
             .as_ref()
-            .filter(|saved| keeps_saved_destination(saved, &download))
+            .filter(|saved| keeps_saved_destination(saved, &download, moved_by_mover))
         {
             download.path.clone_from(&saved.path);
             download.filename.clone_from(&saved.filename);
@@ -370,8 +372,12 @@ pub fn listed_through(answer: &Value, items: &[DownloadItem]) -> Option<f64> {
         .or(Some(0.0))
 }
 
-fn keeps_saved_destination(saved: &Download, listed: &Download) -> bool {
-    !saved.is_active() && !listed.is_active() && !saved.path.is_empty() && saved.path != listed.path
+fn keeps_saved_destination(saved: &Download, listed: &Download, moved_by_mover: bool) -> bool {
+    !moved_by_mover
+        && !saved.is_active()
+        && !listed.is_active()
+        && !saved.path.is_empty()
+        && saved.path != listed.path
 }
 
 fn changed_during_list(before: &DownloadList, after: &DownloadList, id: &str) -> bool {
@@ -384,7 +390,7 @@ fn relisted_still_applies(downloads: &DownloadList, item: &DownloadItem) -> bool
     let listed_active = ardia_state::downloads::DownloadState::from_key(&item.state)
         == Some(ardia_state::downloads::DownloadState::Downloading);
     match downloads.get(&item.id) {
-        Some(row) => row.is_active() || !listed_active,
+        Some(row) => row.is_active() || !listed_active || downloads.restored_interrupted(&item.id),
         None => !downloads.was_removed(&item.id) && !downloads.has_ended(&item.id),
     }
 }
@@ -644,24 +650,60 @@ mod tests {
         let moved = row("finished", "/home/me/Moved/a");
         assert!(keeps_saved_destination(
             &moved,
-            &row("finished", "/home/me/Downloads/a")
+            &row("finished", "/home/me/Downloads/a"),
+            false
         ));
         assert!(!keeps_saved_destination(
             &moved,
-            &row("finished", "/home/me/Moved/a")
+            &row("finished", "/home/me/Moved/a"),
+            false
         ));
         assert!(!keeps_saved_destination(
             &moved,
-            &row("downloading", "/home/me/Downloads/a")
+            &row("downloading", "/home/me/Downloads/a"),
+            false
         ));
         assert!(!keeps_saved_destination(
             &row("downloading", "/home/me/Downloads/a.crdownload"),
-            &row("finished", "/home/me/Downloads/a")
+            &row("finished", "/home/me/Downloads/a"),
+            false
         ));
         assert!(!keeps_saved_destination(
             &row("finished", ""),
-            &row("finished", "/home/me/Downloads/a")
+            &row("finished", "/home/me/Downloads/a"),
+            false
         ));
+        assert!(
+            !keeps_saved_destination(&row("finished", "/home/me/Downloads/a"), &moved, true),
+            "a move the mover knows is newer than the saved path"
+        );
+    }
+
+    #[test]
+    fn a_relist_revives_a_saved_transfer_that_was_still_running() {
+        let saved = |state: &str| -> Download {
+            serde_json::from_value(json!({ "id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+                "url": "https://x.example/a", "filename": "a", "path": "/home/me/Downloads/a",
+                "state": state, "received": 1.0, "total": 2.0 }))
+            .unwrap()
+        };
+        let running = listed_items(&json!({ "downloads": [
+            { "id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301", "state": "downloading", "startTime": 5.0 },
+        ] }))
+        .remove(0);
+        let restored = DownloadList::from_saved(vec![saved("downloading")]);
+        assert!(relisted_still_applies(&restored, &running));
+        let failed = DownloadList::from_saved(vec![saved("failed")]);
+        assert!(
+            !relisted_still_applies(&failed, &running),
+            "a failure the list saw stays"
+        );
+        let mut seen = restored;
+        seen.upsert(saved("failed"));
+        assert!(
+            !relisted_still_applies(&seen, &running),
+            "once the engine reports it, it is no longer a placeholder"
+        );
     }
 
     #[test]
