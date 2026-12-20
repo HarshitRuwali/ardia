@@ -1092,13 +1092,19 @@ test("displayLaunch loads the probe extension in the first launch only, with the
 
 function extensionRun(t, behaviour = {}, { names = [PROBE_NAME], status = { started: true, windows: 1 }, crashAfterMs = null, settleMs = 20, stageTimeoutMs = 1_000 } = {}) {
   const outRoot = makeTempDir(t);
+  let now = 0;
+  const clock = () => now;
+  const wait = async (ms) => {
+    now += ms;
+    await new Promise((done) => setImmediate(done));
+  };
   let state = {};
   const presses = [];
   const settings = [];
   let pageClicks = 0;
   const click = (point) => {
     presses.push(point);
-    const pressed = extensionPress(state, point, Date.now(), EXTENSION_UI, behaviour);
+    const pressed = extensionPress(state, point, clock(), EXTENSION_UI, behaviour);
     state = pressed.state;
     pageClicks += Number(pressed.page);
   };
@@ -1106,7 +1112,7 @@ function extensionRun(t, behaviour = {}, { names = [PROBE_NAME], status = { star
     const screen = x11Screen({ menu: false });
     extensionDraw(state, (box, colour) => {
       for (let y = box.y; y < box.y + box.height; y += 1) for (let x = box.x; x < box.x + box.width; x += 1) screen.pixels.set(colour, (y * OUTPUT.width + x) * 3);
-    }, Date.now(), EXTENSION_UI, behaviour);
+    }, clock(), EXTENSION_UI, behaviour);
     writeFileSync(join(outRoot, name), "");
     return screen;
   };
@@ -1114,7 +1120,7 @@ function extensionRun(t, behaviour = {}, { names = [PROBE_NAME], status = { star
   const results = [];
   const run = verifyExtensionPopup({
     viewport: () => ({ width: PAGE_RECT.width, height: PAGE_RECT.height, scale: 1 }), capture, click, control, setSettings: async (values) => settings.push(values),
-    pageClicks: () => pageClicks, exited: () => (crashAfterMs !== null && state.closedAt && Date.now() - state.closedAt >= crashAfterMs ? { code: null, signal: "SIGSEGV" } : null), results, where: "on X11", prefix: "x11", tools: { stageTimeoutMs, settleMs },
+    pageClicks: () => pageClicks, exited: () => (crashAfterMs !== null && state.closedAt !== null && state.closedAt !== undefined && clock() - state.closedAt >= crashAfterMs ? { code: null, signal: "SIGSEGV" } : null), results, where: "on X11", prefix: "x11", tools: { stageTimeoutMs, settleMs, clock, wait },
   });
   return { run, results, presses, settings, outRoot };
 }

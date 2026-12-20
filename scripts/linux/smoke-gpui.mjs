@@ -2140,6 +2140,7 @@ export function probePopup(image, page, scale, colour = PROBE_POPUP_COLOR) {
 
 export async function verifyExtensionPopup({ viewport, capture, click, control, setSettings, pageClicks, exited, results, where, prefix, tools = {} }) {
   const clock = tools.clock ?? (() => performance.now());
+  const wait = tools.wait ?? waitTick;
   const shot = (name) => `${prefix}-extension-${name}.png`;
   const until = async (name, judge, what) => {
     const deadline = clock() + (tools.stageTimeoutMs ?? 15_000);
@@ -2148,7 +2149,7 @@ export async function verifyExtensionPopup({ viewport, capture, click, control, 
       if (exit) throw new Error(`extension: Ardia exited (code=${exit.code}, signal=${exit.signal}) while waiting for ${what} (${shot(name)})`);
       const verdict = judge(await capture(shot(name)));
       if (verdict.ok || clock() >= deadline) return verdict;
-      await waitTick(200);
+      await wait(200);
     }
   };
   const listed = await control("extensions.list", {});
@@ -2184,7 +2185,7 @@ export async function verifyExtensionPopup({ viewport, capture, click, control, 
     return { ok: !left && share >= 0.98, why: `${left} pixels of the popup are on screen and ${(share * 100).toFixed(1)}% of its box shows the page` };
   }, "the popup to close itself");
   if (!closed.ok) throw new Error(`extension: a second click in the popup asked it to window.close(), but ${closed.why} (${shot("popup-closed")})`);
-  await waitTick(tools.settleMs ?? 500);
+  await wait(tools.settleMs ?? 500);
   const exit = exited();
   if (exit) throw new Error(`extension: Ardia exited (code=${exit.code}, signal=${exit.signal}) after the popup closed itself`);
   const status = await control("status", {});
