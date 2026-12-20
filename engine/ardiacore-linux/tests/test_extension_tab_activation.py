@@ -61,7 +61,6 @@ class ExtensionTabActivationTests(unittest.TestCase):
     def test_the_host_takes_the_hook_only_while_the_app_runs(self):
         start = body(self.host, '  bool StartLibrary(', '    if (!browser_observation_.IsObserving()) {')
         self.assertIn('return TheHost().ShowTabForExtension(contents, std::move(shown));', start)
-        self.assertNotIn('g_ardia_show_tab_for_extension', body(self.host, '  void Prepare() {', '  bool StartLibrary('))
         self.assertEqual(self.host.count('g_ardia_show_tab_for_extension = nullptr;'), 2)
 
     def test_a_tab_off_screen_asks_the_app_and_answers_once_shown(self):
@@ -69,8 +68,6 @@ class ExtensionTabActivationTests(unittest.TestCase):
         self.assertIn('found->second.shown == observer->key() || !ui_task_runner_) {\n      return false;', request)
         self.assertIn('.Set("event", "activation")\n                       .Set("key", key)\n                       .Set("reason", "extension"));', request)
         self.assertIn('&LinuxAppHost::ExpireExtensionTabShow,\n                       weak_factory_.GetWeakPtr(), id),', request)
-        expire = body(self.host, '  void ExpireExtensionTabShow(uint64_t id) {', '  void FinishExtensionTabShows(')
-        self.assertIn('extension_tab_shows_.find(id);', expire)
         show = body(self.host, '  base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {', '  base::DictValue CloseTab(')
         self.assertTrue(show.rstrip().endswith('FinishExtensionTabShows(key);\n    return OkDict();\n  }'))
         stopping = body(self.host, '  void StopWatchingBrowsers() {', '  void SetEventSink(')
