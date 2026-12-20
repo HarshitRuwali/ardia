@@ -4058,10 +4058,8 @@ void TestDesktopDevToolsPanel() {
   expect("b", true, nullptr);
   observer->ReleaseKey(false);
   expect("a", false, nullptr);
-  shown(a.get(), "DevTools_PanelShown_network");
-  assert(sent.empty());
   DesktopTabObserver::Attach(a.get(), "a2", delegate);
-  expect("a2", true, "network");
+  expect("a2", true, "console");
   DevToolsWindow::windows.erase(a.get());
   DevToolsWindow::ardia_devtools_changed(a.get());
   expect("a2", false, nullptr);

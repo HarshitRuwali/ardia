@@ -58,6 +58,7 @@ class DesktopLayerTests(unittest.TestCase):
         self.assertIn('DevToolsWindow::ardia_devtools_changed =', observer)
         self.assertIn('event.Set("event", "devToolsChanged")', observer)
         bindings = lifecycle.split('+++ b/chrome/browser/devtools/devtools_ui_bindings.cc', 1)[1]
+        self.assertIn('ardia_user_metrics_action(inspected, name);', bindings)
         self.assertIn('base::RecordComputedAction(name);', bindings.split('ardia_user_metrics_action(inspected, name);')[0])
         self.assertIn('DevToolsUIBindings::ardia_user_metrics_action =', observer)
         self.assertIn('bound->NoteDevToolsAction(action);', observer)
