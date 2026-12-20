@@ -2,8 +2,8 @@ When a launch loses its connection to the singleton socket, or never gets one, K
 SingletonLock again and sends SIGKILL to whatever pid it names. Within a burst of launches that is often another launch
 that linked its own SingletonLock meanwhile. It now kills, and unlinks the lock, only when the lock on this host still
 names the process the launch was talking to: the socket's peer (SO_PEERCRED), or the pid it last checked when it never
-connected. Otherwise the lock is left to Create, which hands the launch to that process. Its pid starts at -1, so a
-missing SingletonLock never reads an uninitialised value.
+connected; a peer it can't identify (another pid namespace) gets no kill. Otherwise the lock is left to Create, which
+hands the launch to that process. Its pid starts at -1, so a missing SingletonLock never reads an uninitialised value.
 
 --- a/chrome/browser/process_singleton.h
 +++ b/chrome/browser/process_singleton.h
@@ -74,7 +74,7 @@ missing SingletonLock never reads an uninitialised value.
        return PROFILE_IN_USE;
      internal::SendRemoteHungProcessTerminateReasonHistogram(SOCKET_READ_FAILED);
      return PROCESS_NONE;
-@@ -1121,11 +1136,17 @@ bool ProcessSingleton::IsSameChromeInstance(pid_t pid) {
+@@ -1121,11 +1136,16 @@ bool ProcessSingleton::IsSameChromeInstance(pid_t pid) {
    return true;
  }
  
@@ -86,8 +86,7 @@ missing SingletonLock never reads an uninitialised value.
 +  int pid = -1;
    ParseProcessSingletonLock(lock_path_, &hostname, &pid);
  
-+  if (expected_pid > 0 && hostname == net::GetHostName() &&
-+      pid != expected_pid) {
++  if (hostname == net::GetHostName() && pid != expected_pid) {
 +    return true;
 +  }
 +

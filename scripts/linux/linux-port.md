@@ -2743,16 +2743,16 @@ prerequisite for naming the Linux executable `ardia`.
   lost the connection when this launch exited runs Chromium's `KillProcessByLockPath`.
   `chromium-linux-process-singleton-kill.patch` has it kill, and unlink the lock, only when `SingletonLock` on this host
   still names the process it was talking to (the socket's `SO_PEERCRED` peer, or the pid it last checked when it never
-  connected), so it never kills the earlier Ardia a lock was put back for, nor, while the running Ardia has lost its
-  singleton links and each launch of a burst makes a singleton of its own for a moment, the launch that just made its
-  own `SingletonLock`; that launch's link now arrives instead of being lost. Its `pid` starts at `-1`, so with no
-  `SingletonLock` left it no longer reads a value upstream never initialises. The guard reads that record only when
-  `SingletonLock` names no owner, and only while its start time matches, so a reused pid never matches it. An owner gone
-  by then leaves nothing to record, and the launch goes on. A launch that settles both locks in its favour while neither
-  `SingletonLock` nor the record names a live owner removes a record left behind (`ForgetOwner`, through
-  `OwnerCheck::forget`), so a dead owner's record never outlives the next browser; only a launch holding the profile
-  lock does, so no other launch is writing one. The check and the record reach the core as functions (`OwnerCheck`), so
-  it stays free of Chromium and `/proc`.
+  connected; a peer it can't identify gets no kill), so it never kills the earlier Ardia a lock was put back for, nor,
+  while the running Ardia has lost its singleton links and each launch of a burst makes a singleton of its own for a
+  moment, the launch that just made its own `SingletonLock`; that launch's link now arrives instead of being lost. Its
+  `pid` starts at `-1`, so with no `SingletonLock` left it no longer reads a value upstream never initialises. The guard
+  reads that record only when `SingletonLock` names no owner, and only while its start time matches, so a reused pid
+  never matches it. An owner gone by then leaves nothing to record, and the launch goes on. A launch that settles both
+  locks in its favour while neither `SingletonLock` nor the record names a live owner removes a record left behind
+  (`ForgetOwner`, through `OwnerCheck::forget`), so a dead owner's record never outlives the next browser; only a launch
+  holding the profile lock does, so no other launch is writing one. The check and the record reach the core as functions
+  (`OwnerCheck`), so it stays free of Chromium and `/proc`.
 - **The hand-off.** The launch's URLs (Chromium's own reading of its arguments: `GetArgs`, each made a URL as
   `StartupTabProviderImpl` does, a relative file through `url_formatter::FixupRelativeFile`, without the value of a
   separate `--data-dir`) go to `<data dir>/ArdiaControl.sock` in one request, at most 64 (`PlanLaunch` decides which). Links the shell
