@@ -310,3 +310,31 @@ fn without_traffic_lights_the_title_keeps_the_content_margin(cx: &mut TestAppCon
         }
     }
 }
+
+#[gpui::test]
+fn the_traffic_lights_follow_an_interface_scale_change_in_the_open_window(
+    cx: &mut TestAppContext,
+) {
+    use crate::primitives::theme_bridge::traffic_light_origin;
+    use ardia_theme::layout::lights::SETTINGS_CENTER;
+
+    crate::scale::set(1.0);
+    let (_fake, view, mut visual, handle) = open(cx);
+    let at_one = traffic_light_origin(SETTINGS_CENTER);
+    assert_eq!(visual.read(|cx| view.read(cx).lights()), Some(at_one));
+
+    crate::scale::set(1.5);
+    let at_one_and_a_half = traffic_light_origin(SETTINGS_CENTER);
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let placed = visual.read(|cx| view.read(cx).lights());
+    let titlebar = bounds(&mut visual, "inspector-titlebar");
+    crate::scale::set(1.0);
+    cx.update(|cx| assert!(handle.dispose(cx)));
+
+    assert_ne!(at_one, at_one_and_a_half);
+    assert_eq!(placed, Some(at_one_and_a_half));
+    let lights_middle = at_one_and_a_half.y
+        + gpui::px(crate::primitives::theme_bridge::TRAFFIC_LIGHT_BUTTON / 2.0);
+    assert!((titlebar.center().y - lights_middle).abs() <= gpui::px(1.0));
+}

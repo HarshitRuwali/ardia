@@ -24,6 +24,7 @@ pub struct PluginInspectorView {
     snapshot: InspectorSnapshot,
     hovered: Option<u64>,
     inspection: inspection::Inspection,
+    lights: Option<gpui::Point<gpui::Pixels>>,
     _refresh: Task<()>,
 }
 
@@ -48,6 +49,7 @@ impl PluginInspectorView {
             snapshot: InspectorSnapshot::default(),
             hovered: None,
             inspection: inspection::state(),
+            lights: None,
             _refresh: refresh,
         };
         view.snapshot = collect(cx);
@@ -56,6 +58,20 @@ impl PluginInspectorView {
 
     pub fn snapshot(&self) -> &InspectorSnapshot {
         &self.snapshot
+    }
+
+    pub fn lights(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        self.lights
+    }
+
+    fn place_lights(&mut self, window: &mut Window) {
+        let origin = crate::primitives::theme_bridge::traffic_light_origin(
+            ardia_theme::layout::lights::SETTINGS_CENTER,
+        );
+        if self.lights != Some(origin) {
+            window.set_traffic_light_origin(origin);
+            self.lights = Some(origin);
+        }
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -400,6 +416,7 @@ fn plugin_card(
 
 impl Render for PluginInspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.place_lights(window);
         let p = &crate::alert::default_palette(window.appearance());
         let banner = self.snapshot.safe_mode.clone();
         let latched = self.snapshot.latched || banner.is_some();
