@@ -37,12 +37,14 @@ fn tabs(world: &World, window: &WindowId) -> Vec<TabId> {
     listed.iter().filter(ours).cloned().collect()
 }
 
-fn keys(world: &World, window: &WindowId) -> BTreeMap<String, Option<String>> {
+fn keys(world: &World, window: &WindowId, pins: bool) -> BTreeMap<String, TabId> {
     let tab = |id: &TabId| &world.state.tabs[id];
-    let key = |id: &TabId| tab(id).page.pending_restore().map(str::to_owned);
-    tabs(world, window)
+    let kept = |id: &&TabId| pins || !tab(id).is_pinned();
+    let listed = tabs(world, window);
+    listed
         .iter()
-        .map(|id| (tab(id).url.clone(), key(id)))
+        .filter(kept)
+        .map(|id| (tab(id).url.clone(), tab(id).history_key()))
         .collect()
 }
 
@@ -71,40 +73,45 @@ fn close_and_reopen(mut world: World, window: &WindowId, last: bool, n: u32) -> 
     (world, reopened)
 }
 
-#[test]
-fn a_closed_window_brings_every_tab_back_under_the_key_its_history_was_saved_under() {
-    for (last, unloaded) in [(true, true), (true, false), (false, true), (false, false)] {
-        let mut world = World::new();
-        world.set_setting("restoreSession", true);
-        let window = world.open();
-        for url in PAGES {
-            let tab = world.open_tab(&window, url);
-            load(&mut world, &tab);
+fn walk(unloaded: bool, steps: [usize; 3]) {
+    let mut world = World::new();
+    world.set_setting("restoreSession", true);
+    let window = world.open();
+    for url in PAGES {
+        let tab = world.open_tab(&window, url);
+        load(&mut world, &tab);
+    }
+    let pin = tabs(&world, &window)[2].clone();
+    world.set_pin(&pin, Some(TabPin::Row));
+    let mut world = launch(&world, 1, unloaded);
+    let mut window = world.state.window_order[0].clone();
+    for (n, step) in (2..).zip(steps) {
+        let pins = step != 4;
+        let before = keys(&world, &window, pins);
+        if step < 3 {
+            let mut listed = tabs(&world, &window).into_iter();
+            let tab = listed.find(|t| world.state.tabs[t].url == PAGES[step]);
+            load(&mut world, &tab.unwrap());
+            continue;
         }
-        let by_url = |world: &World, window: &WindowId, url: &str| {
-            let mut found = tabs(world, window).into_iter();
-            found.find(|id| world.state.tabs[id].url == url).unwrap()
+        (world, window) = match step {
+            3 | 4 => close_and_reopen(world, &window, step == 3, n),
+            _ => {
+                let next = launch(&world, n, unloaded);
+                let window = next.state.window_order[0].clone();
+                (next, window)
+            }
         };
-        let pin = by_url(&world, &window, PAGES[2]);
-        world.set_pin(&pin, Some(TabPin::Row));
-        let mut world = launch(&world, 1, unloaded);
-        let mut window = world.state.window_order[0].clone();
-        let first = by_url(&world, &window, PAGES[0]);
-        load(&mut world, &first);
-        let parked = |mut keys: BTreeMap<String, Option<String>>| {
-            keys.retain(|url, _| last || url != PAGES[2]);
-            keys
-        };
-        let saved: BTreeMap<String, Option<String>> = tabs(&world, &window)
-            .iter()
-            .map(|id| (world.state.tabs[id].url.clone(), Some(id.to_string())))
-            .collect();
-        for n in 2..5 {
-            (world, window) = close_and_reopen(world, &window, last, n);
-            check_invariants(&world.state);
-            let reopened = parked(keys(&world, &window));
-            let want = parked(saved.clone());
-            assert_eq!(reopened, want, "last {last}, unloaded {unloaded}, {n}");
+        check_invariants(&world.state);
+        assert_eq!(keys(&world, &window, pins), before, "{unloaded} {steps:?}");
+    }
+}
+
+#[test]
+fn every_tab_keeps_its_history_key_through_any_close_reopen_and_relaunch() {
+    for unloaded in [true, false] {
+        for seq in 0..216 {
+            walk(unloaded, [seq % 6, seq / 6 % 6, seq / 36]);
         }
     }
 }
