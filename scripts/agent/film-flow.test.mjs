@@ -23,6 +23,8 @@ import {
   LAUNCHSERVICES_HELPER,
   MAX_DATA_DIR_BYTES,
   SCENARIOS,
+  bundleShortVersion,
+  buildSideBySideFilterGraph,
   UsageError,
   assertMotionCoverage,
   buildPlan,
@@ -45,14 +47,47 @@ const EXPECTED_SCENARIOS = [
   "sidebar",
   "sidebar-peek",
   "sidebar-outer-edge",
+  "ntp-whats-sent",
   "settings-updates",
   "settings-general",
+  "group-merge",
   "split-view",
   "swipe-history",
   "page-overlays",
   "update-button",
   "media-marquee",
+  "settings-strip-modes",
+  "settings-filter-lists",
 ];
+
+test("a scenario that holds its frames pads both sides so a static window still spans the scenario", () => {
+  const held = buildSideBySideFilterGraph({ holdSec: 27 });
+  assert.match(held, /\[0:v\]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=27,setsar=1\[left_t\]/);
+  assert.match(held, /\[1:v\]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=27,setsar=1\[right_t\]/);
+  assert.doesNotMatch(buildSideBySideFilterGraph(), /tpad/);
+  assert.equal(SCENARIOS["settings-filter-lists"].holdSec, 27);
+  for (const name of EXPECTED_SCENARIOS.filter((scenario) => scenario !== "settings-filter-lists")) {
+    assert.equal(SCENARIOS[name].holdSec, undefined, `${name} keeps its own length`);
+  }
+});
+
+test("bundleShortVersion reads the version a filmed app reports", () => {
+  const plist = "<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>0.3.0</string>\n</dict>";
+  assert.equal(bundleShortVersion(plist), "0.3.0");
+  assert.equal(bundleShortVersion("<dict></dict>"), null);
+});
+
+test("only ntp-whats-sent seeds an undecided sharing choice so the New Tab ask shows", () => {
+  for (const name of EXPECTED_SCENARIOS) {
+    const telemetry = SCENARIOS[name].seed?.telemetry;
+    if (name === "ntp-whats-sent") {
+      assert.deepEqual(telemetry, { sharing: false, installId: null });
+      assert.equal(SCENARIOS[name].seed.releaseNotesSeen, true);
+    } else {
+      assert.equal(telemetry, undefined, name);
+    }
+  }
+});
 
 function makeShortFixtureHome() {
   const base = existsSync("/tmp") ? "/tmp" : tmpdir();

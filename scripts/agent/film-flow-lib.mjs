@@ -18,6 +18,9 @@ export const DEFAULT_FRAME = [80, 80, 1280, 800];
 export const MODES = ["dark", "light", "both"];
 export const LAUNCHSERVICES_HELPER = fileURLToPath(new URL("../lib/launchservices.sh", import.meta.url));
 
+const DECIDED_TELEMETRY = Object.freeze({ sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 });
+const UNDECIDED_TELEMETRY = Object.freeze({ sharing: false, installId: null });
+
 const INSTALLED_ROOTS = [/^\/applications(\/|$)/i, /^\/system(\/|$)/i];
 
 const swipeAt = { x: 700, y: 420 };
@@ -181,6 +184,32 @@ export const SCENARIOS = Object.freeze({
       { label: "entered-page", atSec: 4.75 },
     ],
   },
+  "ntp-whats-sent": {
+    name: "ntp-whats-sent",
+    description: "Click What's Sent in the New Tab sharing ask and watch Settings open to the What's sent row",
+    route: "ardia://newtab",
+    fps: DEFAULT_FPS,
+    window: "settings",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar" },
+      telemetry: UNDECIDED_TELEMETRY,
+      releaseNotesSeen: true,
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-new-tab" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 279, y: 723 }, { type: "down", x: 279, y: 723 }] }, label: "press-whats-sent" },
+      { type: "wait", ms: 90, label: "hold-whats-sent" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "up", x: 279, y: 723 }] }, label: "release-whats-sent" },
+      { type: "wait", ms: 4000, label: "settle-settings" },
+    ],
+    keyframes: [
+      { label: "opened", atSec: 1.6 },
+      { label: "lit", atSec: 2.1 },
+      { label: "settled", atSec: 4.0 },
+    ],
+  },
   "settings-updates": {
     name: "settings-updates",
     description: "Open Settings General pane and scroll to the Updates section",
@@ -243,6 +272,82 @@ export const SCENARIOS = Object.freeze({
     keyframes: [
       { label: "top", atSec: 0.3 },
       { label: "scrolled", atSec: 0.85 },
+    ],
+  },
+  "settings-filter-lists": {
+    name: "settings-filter-lists",
+    description: "Open Settings Filter lists at launch and hold it past the 20 s blocker call while uBlock Origin's start stalls",
+    route: "ardia://settings/filterlists",
+    fps: DEFAULT_FPS,
+    holdSec: 27,
+    window: "settings",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "open_url", params: { url: "ardia://settings/filterlists" }, label: "open-filter-lists" },
+      { type: "wait", ms: 26000, label: "outlast-the-blocker-call" },
+    ],
+    keyframes: [
+      { label: "opened", atSec: 1 },
+      { label: "stalled", atSec: 25 },
+    ],
+  },
+  "settings-strip-modes": {
+    name: "settings-strip-modes",
+    description: "Open Settings Tabs with top tabs and watch the Simple and Genius strip previews loop",
+    route: "ardia://settings/tabs",
+    fps: DEFAULT_FPS,
+    window: "settings",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "top" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "open_url", params: { url: "ardia://settings/tabs" }, label: "open-settings-tabs" },
+      { type: "wait", ms: 4200, label: "watch-previews" },
+    ],
+    keyframes: [
+      { label: "opened", atSec: 0.4 },
+      { label: "genius-folding", atSec: 1.6 },
+      { label: "genius-playing", atSec: 3.2 },
+    ],
+  },
+  "group-merge": {
+    name: "group-merge",
+    description: "Group two tabs in a second window, then Merge All Windows into the filmed one and watch whether the group arrives whole",
+    route: "ardia://newtab",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar" },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "new_tab", params: { url: "ardia://history" }, saveAs: "home", label: "open-home-tab" },
+      { type: "wait", ms: 500, label: "settle-home" },
+      { type: "rpc", method: "windows.create", params: { url: "ardia://bookmarks" }, saveAs: "other", label: "open-other-window" },
+      { type: "rpc", method: "new_tab", params: { window: "$other.id", url: "ardia://downloads", background: true }, saveAs: "second", label: "open-second-tab" },
+      { type: "rpc", method: "new_tab", params: { window: "$other.id", url: "ardia://newtab", background: true }, saveAs: "third", label: "open-third-tab" },
+      {
+        type: "rpc",
+        method: "apply",
+        params: { ops: [{ op: "group.create", tabs: ["$second.tab", "$third.tab"], name: "Reading", color: "blue", pinned: false }] },
+        label: "group-in-other-window",
+      },
+      { type: "wait", ms: 900, label: "settle-before-merge" },
+      { type: "rpc", method: "windows.merge", params: { window: "$home.window" }, label: "merge-all-windows" },
+      { type: "wait", ms: 700, label: "settle-merge" },
+      { type: "rpc", method: "activate_tab", params: { tab: "$home.tab" }, label: "show-home-tab" },
+      { type: "wait", ms: 1400, label: "settle-merged" },
+    ],
+    keyframes: [
+      { label: "alone", atSec: 0.4 },
+      { label: "merged", atSec: 4.0 },
     ],
   },
   "split-view": {
@@ -792,11 +897,12 @@ export function buildSessionSeed({ scenario, mode }) {
   };
 }
 
-export function buildSideBySideFilterGraph({ fps = DEFAULT_FPS, dividerWidth = 4, beforeTrimSec = 0, afterTrimSec = 0 } = {}) {
+export function buildSideBySideFilterGraph({ fps = DEFAULT_FPS, dividerWidth = 4, beforeTrimSec = 0, afterTrimSec = 0, holdSec = 0 } = {}) {
   const trimExpr = (sec) => (sec > 0 ? `trim=start=${sec},setpts=PTS-STARTPTS,` : "setpts=PTS-STARTPTS,");
+  const holdExpr = holdSec > 0 ? `tpad=stop_mode=clone:stop_duration=${holdSec},` : "";
   return [
-    `[0:v]${trimExpr(beforeTrimSec)}fps=${fps},setsar=1[left_t]`,
-    `[1:v]${trimExpr(afterTrimSec)}fps=${fps},setsar=1[right_t]`,
+    `[0:v]${trimExpr(beforeTrimSec)}fps=${fps},${holdExpr}setsar=1[left_t]`,
+    `[1:v]${trimExpr(afterTrimSec)}fps=${fps},${holdExpr}setsar=1[right_t]`,
     "[right_t][left_t]scale2ref=w=trunc(oh*mdar/2)*2:h=ih[right][left_s]",
     `[left_s]pad=iw+${dividerWidth}:ih:0:0:color=0x2a2a2e[left]`,
     "[left][right]hstack=inputs=2:shortest=1[stacked]",
@@ -814,8 +920,9 @@ export function buildSideBySideArgs({
   fps = DEFAULT_FPS,
   beforeTrimSec = 0,
   afterTrimSec = 0,
+  holdSec = 0,
 }) {
-  const filterGraph = buildSideBySideFilterGraph({ fps, beforeTrimSec, afterTrimSec });
+  const filterGraph = buildSideBySideFilterGraph({ fps, beforeTrimSec, afterTrimSec, holdSec });
   return {
     filterGraph,
     args: [
@@ -898,6 +1005,8 @@ function buildSidePlan({ runScratch, mode, sideKey, sourceApp, scenario, home })
     openCommand: ["open", ...openArgs],
     openArgs,
     sessionSeed: buildSessionSeed({ scenario, mode }),
+    telemetrySeed: scenario.seed?.telemetry ?? DECIDED_TELEMETRY,
+    seesReleaseNotes: scenario.seed?.releaseNotesSeen === true,
   };
 }
 
@@ -935,6 +1044,7 @@ export function buildPlan(options, { runId = randomBytes(3).toString("hex"), hom
       afterBadge,
       outPath: passOut,
       fps: scenario.fps,
+      holdSec: scenario.holdSec ?? 0,
     });
     const keyframes = scenario.keyframes.map((kf) => {
       const kfPath = join(outDir, `${stem}-${mode}-${kf.label}.png`);
@@ -957,6 +1067,7 @@ export function buildPlan(options, { runId = randomBytes(3).toString("hex"), hom
       sideBySide: {
         outPath: passOut,
         fps: scenario.fps,
+        holdSec: scenario.holdSec ?? 0,
         badges: {
           before: { path: beforeBadge, text: `BEFORE ${mode.toUpperCase()}` },
           after: { path: afterBadge, text: `AFTER ${mode.toUpperCase()}` },
@@ -1418,7 +1529,18 @@ function seedDataDir(side, deps) {
   deps.mkdir(side.frameTapDir, { recursive: true, mode: 0o700 });
   deps.writeFile(join(side.dataDir, "session.json"), JSON.stringify(side.sessionSeed, null, 2));
   deps.writeFile(join(side.dataDir, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
-  deps.writeFile(join(side.dataDir, "telemetry.json"), JSON.stringify({ sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 }));
+  deps.writeFile(join(side.dataDir, "telemetry.json"), JSON.stringify(side.telemetrySeed ?? DECIDED_TELEMETRY));
+}
+
+export function bundleShortVersion(infoPlist) {
+  const match = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(String(infoPlist ?? ""));
+  return match ? match[1].trim() : null;
+}
+
+function seedSeenReleaseNotes(side, copy, deps) {
+  const version = bundleShortVersion(deps.readFile(join(copy, "Contents", "Info.plist")));
+  if (!version) throw new Error(`${copy} has no CFBundleShortVersionString to mark its release notes seen`);
+  deps.writeFile(join(side.dataDir, "release-notes.json"), JSON.stringify({ version: 1, lastVersion: version, versionSource: "app" }));
 }
 
 async function waitForSocket(socketPath, deadlineMs, deps) {
@@ -1483,6 +1605,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
   seedDataDir(side, deps);
   const copy = deps.prepareAppCopy(side.sourceApp, side.appCopyDir);
   createdCopies.add(copy);
+  if (side.seesReleaseNotes) seedSeenReleaseNotes(side, copy, deps);
   const beforePids = new Set(deps.listPids(copy));
   let client = null;
   let launchedPids = [];
@@ -1632,6 +1755,7 @@ export async function executePlan(plan, customDeps = {}) {
         fps: pass.sideBySide.fps,
         beforeTrimSec: sync.beforeTrimSec,
         afterTrimSec: sync.afterTrimSec,
+        holdSec: pass.sideBySide.holdSec ?? 0,
       });
       deps.runFfmpeg(args);
       outputs.videos.push({

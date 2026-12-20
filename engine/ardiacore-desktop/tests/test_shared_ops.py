@@ -1588,6 +1588,7 @@ class WebContents {
   bool HasPictureInPictureDocument() const { return pip_document_; }
   bool IsLoading() const { return shows_loading_ui_; }
   bool ShouldShowLoadingUI() const { return shows_loading_ui_; }
+  int GetCrashedErrorCode() const { return -139; }
   GURL GetVisibleURL() const { return main_frame_.url_; }
   GURL GetLastCommittedURL() const { return main_frame_.url_; }
   std::u16string GetTitle() const { return title_; }
@@ -1597,7 +1598,8 @@ class WebContents {
   void ClosePage() {}
   void ExitFullscreen(bool) {}
   void Stop() {}
-  void SetAudioMuted(bool) {}
+  void SetAudioMuted(bool muted) { audio_muted_ = muted; }
+  bool IsAudioMuted() const { return audio_muted_; }
   void Focus() {}
   void SetPageFrozen(bool) {}
   std::unique_ptr<WebContents> Clone() {
@@ -1621,6 +1623,7 @@ class WebContents {
   std::u16string title_;
   std::string container_;
   bool allow_clone_ = true;
+  bool audio_muted_ = false;
   WebContents* cloned_from_ = nullptr;
   NavigationController controller_;
   RenderFrameHost main_frame_;
@@ -1684,7 +1687,35 @@ class WebContentsUserData {
 }
 #endif
 ''',
-    'chrome/browser/ui/tabs/tab_enums.h': '#pragma once\nstruct AddTabTypes { static constexpr int ADD_NONE = 0; static constexpr int ADD_ACTIVE = 1; };\n',
+    'chrome/browser/ui/tabs/tab_enums.h': r'''
+#pragma once
+struct AddTabTypes { static constexpr int ADD_NONE = 0; static constexpr int ADD_ACTIVE = 1; };
+enum class TabMutedReason { kNone, kExtension, kAudioIndicator, kContentSetting, kContentSettingChrome };
+''',
+    'chrome/browser/ui/tabs/tab_muted_utils.h': r'''
+#ifndef CHROME_BROWSER_UI_TABS_TAB_MUTED_UTILS_H_
+#define CHROME_BROWSER_UI_TABS_TAB_MUTED_UTILS_H_
+#include <memory>
+#include <string>
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "content/public/browser/web_contents.h"
+struct LastMuteMetadata {
+  static const void* Key() { static const int key = 0; return &key; }
+  TabMutedReason reason = TabMutedReason::kNone;
+};
+inline TabMutedReason GetTabAudioMutedReason(content::WebContents* contents) {
+  auto* metadata = static_cast<LastMuteMetadata*>(contents->GetUserData(LastMuteMetadata::Key()));
+  return metadata ? metadata->reason : TabMutedReason::kNone;
+}
+inline bool SetTabAudioMuted(content::WebContents* contents, bool mute, TabMutedReason reason, const std::string&) {
+  auto metadata = std::make_shared<LastMuteMetadata>();
+  metadata->reason = reason;
+  contents->SetUserData(LastMuteMetadata::Key(), metadata);
+  contents->SetAudioMuted(mute);
+  return true;
+}
+#endif
+''',
     'chrome/browser/ui/tabs/tab_strip_model.h': r'''
 #ifndef TAB_STRIP_MODEL_H_
 #define TAB_STRIP_MODEL_H_
@@ -2292,6 +2323,7 @@ TEST_MAIN = r'''
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
 #include "components/autofill/content/browser/content_autofill_driver.h"
 #include "content/public/browser/media_session.h"
@@ -2515,6 +2547,18 @@ void TestTabOps() {
   DesktopHostCore::Browsers()[tab1] = &browser;
 
   DesktopTabCallHooks hooks;
+
+  for (const bool muted : {true, false, true}) {
+    base::DictValue args;
+    args.Set("muted", muted);
+    base::Value reply_val;
+    DesktopTabCallReply reply = base::BindOnce([&](base::Value v) { reply_val = std::move(v); });
+    assert(DispatchDesktopTabCall(tab0, "setMuted", args, reply, hooks));
+    assert(reply_val.is_dict() && reply_val.GetDict().FindBool("ok") == true);
+    assert(tab0->IsAudioMuted() == muted);
+    assert(GetTabAudioMutedReason(tab0) == TabMutedReason::kAudioIndicator);
+  }
+  assert(GetTabAudioMutedReason(tab1) == TabMutedReason::kNone);
 
   {
     DevToolsWindow active, background;
@@ -3235,6 +3279,10 @@ namespace base {
 enum TerminationStatus {
   TERMINATION_STATUS_NORMAL_TERMINATION,
   TERMINATION_STATUS_ABNORMAL_TERMINATION,
+  TERMINATION_STATUS_PROCESS_WAS_KILLED,
+  TERMINATION_STATUS_LAUNCH_FAILED,
+  TERMINATION_STATUS_INTEGRITY_FAILURE,
+  TERMINATION_STATUS_OOM,
   TERMINATION_STATUS_PROCESS_CRASHED,
   TERMINATION_STATUS_STILL_RUNNING,
 };
@@ -3516,11 +3564,15 @@ namespace content {
 class NavigationEntry;
 class NavigationHandle {
  public:
-  bool IsInPrimaryMainFrame() const { return true; }
-  bool HasCommitted() const { return false; }
-  bool IsSameDocument() const { return false; }
+  bool primary = true;
+  bool committed = false;
+  bool same_document = false;
+  bool error_page = false;
+  bool IsInPrimaryMainFrame() const { return primary; }
+  bool HasCommitted() const { return committed; }
+  bool IsSameDocument() const { return same_document; }
   bool IsDownload() const { return false; }
-  bool IsErrorPage() const { return false; }
+  bool IsErrorPage() const { return error_page; }
   int64_t GetNavigationId() const { return 0; }
   NavigationEntry* GetNavigationEntry() const { return nullptr; }
   const GURL& GetURL() const { return url_; }
@@ -3977,6 +4029,15 @@ void TestDesktopTabObserverMediaSession() {
   assert(sent.size() == 11);
   assert(sent[9].topic == "bridge" && *sent[9].payload.FindString("json") == "null");
   assert(sent[10].topic == "tab" && *sent[10].payload.FindString("name") == "crashed");
+  const auto* crash = sent[10].payload.FindDict("data");
+  assert(crash && crash->FindString("status") && *crash->FindString("status") == "crashed");
+  assert(crash->FindInt("code") == -139);
+  obs->PrimaryMainFrameRenderProcessGone(base::TERMINATION_STATUS_LAUNCH_FAILED);
+  assert(*sent.back().payload.FindDict("data")->FindString("status") == "launchFailed");
+  sent.pop_back();
+  obs->PrimaryMainFrameRenderProcessGone(base::TERMINATION_STATUS_INTEGRITY_FAILURE);
+  assert(*sent.back().payload.FindDict("data")->FindString("status") == "integrity");
+  sent.pop_back();
 
   obs->MediaSessionInfoChanged(MakeInfo(
       MediaSessionInfo::SessionState::kActive,
@@ -4055,6 +4116,54 @@ void TestSubframeLoadsSendNoNavigation() {
   base::SingleThreadTaskRunner::GetCurrentDefault()->RunAll();
 }
 
+void TestSameUrlCrashRecovery() {
+  std::vector<SentEvent> sent;
+  DesktopTabObserverDelegate delegate;
+  delegate.send = base::BindRepeating([&](std::string_view topic, base::DictValue payload) {
+    sent.push_back({std::string(topic), std::move(payload)});
+  });
+  auto wc = std::make_unique<content::WebContents>(nullptr, 3);
+  content::WebContentsObserver* observer =
+      DesktopTabObserver::Attach(wc.get(), "t-reload", std::move(delegate));
+  content::NavigationHandle navigation;
+  navigation.url_ = GURL("https://reload.ardia.test/");
+  wc->main_frame_.url_ = navigation.url_;
+  auto finish = [&](int expected) {
+    sent.clear();
+    observer->DidFinishNavigation(&navigation);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->RunAll();
+    for (const auto& event : sent) {
+      const auto* name = event.payload.FindString("name");
+      if (name && *name == "navigation") {
+        const auto* data = event.payload.FindDict("data");
+        assert(*data->FindString("committedUrl") == navigation.url_.spec());
+        assert(data->FindInt("documentCount") == expected);
+        return;
+      }
+    }
+    assert(false);
+  };
+  navigation.committed = true;
+  finish(1);
+  observer->PrimaryMainFrameRenderProcessGone(base::TERMINATION_STATUS_PROCESS_CRASHED);
+  assert(*sent.back().payload.FindString("name") == "crashed");
+  navigation.committed = false;
+  finish(1);
+  navigation.committed = true;
+  navigation.primary = false;
+  observer->DidFinishNavigation(&navigation);
+  navigation.primary = true;
+  navigation.same_document = true;
+  finish(1);
+  navigation.same_document = false;
+  navigation.error_page = true;
+  finish(1);
+  navigation.error_page = false;
+  finish(2);
+  wc.reset();
+  base::SingleThreadTaskRunner::GetCurrentDefault()->RunAll();
+}
+
 void TestMainFrameStartWhileLoadingUpdatesVisibleUrl() {
   std::vector<SentEvent> sent;
   DesktopTabObserverDelegate delegate;
@@ -4102,6 +4211,7 @@ int main() {
   TestFaviconUpdatesIncludeClears();
   TestSubframeLoadsSendNoNavigation();
   TestMainFrameStartWhileLoadingUpdatesVisibleUrl();
+  TestSameUrlCrashRecovery();
   return 0;
 }
 '''

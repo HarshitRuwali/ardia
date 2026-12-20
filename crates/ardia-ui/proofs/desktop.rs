@@ -1,7 +1,7 @@
 use super::WindowId;
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Instant(Duration);
 
 impl Instant {
@@ -78,3 +78,9 @@ impl<T> WindowMap<T> {
         self.0.get_or_insert_default()
     }
 }
+
+#[path = "../../ardia-engine/src/events/loss.rs"]
+mod loss;
+
+#[path = "../../ardia-app/src/plugins/v3/bridge_pending.rs"]
+mod bridge_pending;

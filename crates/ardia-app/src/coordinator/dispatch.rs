@@ -57,6 +57,20 @@ impl AppCoordinator {
     }
 
     pub fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
+        use ardia_profile::trace::flight::{ActionKind, EventKind, note};
+        let kind = match &action {
+            Action::NewTab { .. } => ActionKind::Open,
+            Action::ActivateTab { .. } | Action::SelectTabAt { .. } | Action::CycleTab { .. } => {
+                ActionKind::Select
+            }
+            Action::CloseTabs { .. } => ActionKind::Close,
+            Action::Navigate { .. } => ActionKind::Navigate,
+            Action::UpdatePage { .. } => ActionKind::Update,
+            Action::SwitchProfile { .. } => ActionKind::SwitchProfile,
+            Action::SetCommandBar { .. } => ActionKind::CommandBar,
+            _ => ActionKind::Other,
+        };
+        note(EventKind::Action, kind as u16, 0);
         self.note_close_request(&action);
         match &action {
             Action::SetPopover {
@@ -94,6 +108,7 @@ impl AppCoordinator {
             }
         }
         match &action {
+            Action::SetMuted { tab, .. } => self.send_mute_again(tab),
             Action::RemoveHistory { profile, url } => {
                 self.forget_history_in_engine(profile, std::slice::from_ref(url))
             }
