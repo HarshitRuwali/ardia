@@ -27,6 +27,7 @@ fn linux_geometry_follows_gpui_bounds_and_visibility(cx: &mut gpui::TestAppConte
 
 #[gpui::test]
 fn linux_maximize_wakes_the_pump_and_a_plain_resize_does_not(cx: &mut gpui::TestAppContext) {
+    use ardia_ui::UiHost;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let app = coordinator("hw-linux-look");
