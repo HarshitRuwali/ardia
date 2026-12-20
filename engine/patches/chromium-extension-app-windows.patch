@@ -181,7 +181,24 @@ index a62d1e8..2ddfb01 100644
    // We didn't find a browser. Bail.
    // TODO(https://crbug.com/468223125): This isn't consistent, since sometimes
    // we *will* create a new browser below.
-@@ -1792,6 +1909,15 @@ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
+@@ -1052,6 +1169,16 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX)
++  if (opener && ardia_app_windows::OpenerHostsNewTab(
++                    this,
++                    create_properties.window_id.value_or(
++                        extension_misc::kCurrentWindowId),
++                    *opener)) {
++    browser = browser_window_util::GetBrowserForTabContents(*opener);
++  }
++#endif
++
+   // This check (for the opener) comes last. It will fail (by design) if
+   // we're intending to create a new browser; that's good, because the new
+   // browser would never match the one with the opener.
+@@ -1792,6 +1919,15 @@ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
    int new_index = params->move_properties.index;
    const auto& window_id = params->move_properties.window_id;
    base::ListValue tab_values;
@@ -197,7 +214,7 @@ index a62d1e8..2ddfb01 100644
  
    size_t num_tabs = 0;
    std::string error;
-@@ -1831,6 +1957,105 @@ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
+@@ -1831,6 +1967,105 @@ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
    return RespondNow(WithArguments(std::move(tab_values)));
  }
  
@@ -854,7 +871,7 @@ new file mode 100644
 index 0000000..9fd0e5e
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.cc
-@@ -0,0 +1,1402 @@
+@@ -0,0 +1,1416 @@
 +#include "chrome/browser/extensions/ardia_app_windows.h"
 +
 +#include <algorithm>
@@ -2240,6 +2257,20 @@ index 0000000..9fd0e5e
 +  TheRegistry().SetPlacement(placement);
 +}
 +
++bool OpenerHostsNewTab(ExtensionFunction* function,
++                       int window_id,
++                       content::WebContents& opener) {
++  if (!Active()) {
++    return false;
++  }
++  std::optional<int> wanted = window_id == extension_misc::kCurrentWindowId
++                                  ? CurrentWindowId(function)
++                                  : std::optional<int>(window_id);
++  return policy::OpenerHostsTheNewTab(
++      WindowIdOfTab(&opener).value_or(policy::kNoWindow),
++      wanted.value_or(policy::kNoWindow));
++}
++
 +std::optional<Placement> TakePlacement(content::WebContents* contents) {
 +  return Active() && contents ? TheRegistry().BindPlacement(
 +                                    ExtensionTabUtil::GetTabId(contents))
@@ -2262,7 +2293,7 @@ new file mode 100644
 index 0000000..33c53f1
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.h
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,144 @@
 +#ifndef CHROME_BROWSER_EXTENSIONS_ARDIA_APP_WINDOWS_H_
 +#define CHROME_BROWSER_EXTENSIONS_ARDIA_APP_WINDOWS_H_
 +
@@ -2393,6 +2424,9 @@ index 0000000..33c53f1
 +void PlaceNextTab(ExtensionFunction* function,
 +                  int window_id,
 +                  std::optional<int> index);
++bool OpenerHostsNewTab(ExtensionFunction* function,
++                       int window_id,
++                       content::WebContents& opener);
 +std::optional<Placement> TakePlacement(content::WebContents* contents);
 +base::DictValue WindowValue(int window_id,
 +                            const Extension* extension,

@@ -362,6 +362,12 @@ void TheIncreasingRunIsTheLongest() {
 
 }
 
+void ABackgroundOpenerHostsANewTabOnlyInItsOwnWindow() {
+  EXPECT(OpenerHostsTheNewTab(4, 4));
+  EXPECT(!OpenerHostsTheNewTab(4, 5));
+  EXPECT(!OpenerHostsTheNewTab(kNoWindow, kNoWindow));
+}
+
 int main() {
   UnlistedTabsFollowTheirParentInCreationOrder();
   AListOrdersItsTabsAndNewTabsGoAfterIt();
@@ -386,6 +392,7 @@ int main() {
   ATabArrivingFromOutsideIsAttached();
   TheIncreasingRunIsTheLongest();
   AMoveIndexNamesTheTabItLandsBefore();
+  ABackgroundOpenerHostsANewTabOnlyInItsOwnWindow();
   if (failures) {
     std::cerr << failures << " of " << checks << " checks failed\n";
     return EXIT_FAILURE;

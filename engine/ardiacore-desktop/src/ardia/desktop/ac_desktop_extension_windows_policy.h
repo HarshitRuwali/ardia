@@ -107,6 +107,10 @@ class Membership {
   std::set<WindowKey> reserved_;
 };
 
+inline bool OpenerHostsTheNewTab(int opener_window, int wanted_window) {
+  return opener_window != kNoWindow && opener_window == wanted_window;
+}
+
 inline int BeforeTab(const std::vector<int>& window_tabs,
                      const std::vector<int>& moving,
                      int index) {
