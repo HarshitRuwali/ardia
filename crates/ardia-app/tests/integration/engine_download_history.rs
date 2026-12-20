@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_app::CoordinatorConfig;
@@ -28,11 +29,21 @@ fn row(n: u32) -> Value {
 }
 
 fn launch(dir: &std::path::Path, history: &Arc<Mutex<Vec<Value>>>) -> Harness {
+    launch_loading(dir, history, &Arc::new(AtomicBool::new(true)))
+}
+
+fn launch_loading(
+    dir: &std::path::Path,
+    history: &Arc<Mutex<Vec<Value>>>,
+    loaded: &Arc<AtomicBool>,
+) -> Harness {
     let engine = MockBrowserEngine::with_bus(EventBus::with_capacity(32));
     engine.run_with_args(&[]).expect("the mock starts");
     let listed = history.clone();
+    let ready = loaded.clone();
     engine.set_service_handler("ac_downloads_list", move |_, _| {
-        Ok(json!({ "downloads": *listed.lock(), "historyLoaded": true }))
+        let history_loaded = ready.load(Ordering::SeqCst);
+        Ok(json!({ "downloads": *listed.lock(), "historyLoaded": history_loaded }))
     });
     let kept = history.clone();
     engine.set_service_handler("ac_downloads_command", move |_, args| {
@@ -168,15 +179,8 @@ fn removed_and_cleared_downloads_leave_the_engine_too_so_the_next_launch_matches
 fn a_listing_before_the_engine_history_loads_never_hides_the_older_history() {
     let dir = tempfile::tempdir().expect("dir");
     let history = Arc::new(Mutex::new(vec![row(5)]));
-    let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let h = launch(dir.path(), &history);
-    let listed_now = history.clone();
-    let ready = loaded.clone();
-    h.engine
-        .set_service_handler("ac_downloads_list", move |_, _| {
-            let history_loaded = ready.load(std::sync::atomic::Ordering::SeqCst);
-            Ok(json!({ "downloads": *listed_now.lock(), "historyLoaded": history_loaded }))
-        });
+    let loaded = Arc::new(AtomicBool::new(false));
+    let h = launch_loading(dir.path(), &history, &loaded);
     relist_after_lost_events(&h);
     settle(
         &h,
@@ -188,7 +192,7 @@ fn a_listing_before_the_engine_history_loads_never_hides_the_older_history() {
         "a listing before the history loads marks nothing"
     );
     history.lock().push(row(1));
-    loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+    loaded.store(true, Ordering::SeqCst);
     relist_after_lost_events(&h);
     settle(
         &h,
