@@ -331,6 +331,16 @@ mod loss;
 use coalesce::CoalesceKey;
 
 impl EngineEvent {
+    pub fn devtools_changed(window: EngineWindowId, tab: EngineTabId, open: bool) -> Self {
+        let panel = None;
+        Self::DevToolsChanged {
+            window,
+            tab,
+            open,
+            panel,
+        }
+    }
+
     pub fn tab(&self) -> Option<EngineTabId> {
         use EngineEvent::*;
         match self {
