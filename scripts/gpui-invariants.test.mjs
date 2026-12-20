@@ -391,9 +391,9 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.match(body(`${mac}/native_views.rs`, "changes_composited_groups"), /!self\.reuse_surfaces && \(!state\.composited_groups\.is_idle\(\) \|\| self\.has_groups\)/);
   assert.match(body(`${mac}/native_views.rs`, "changes_shown_materials"), /self\.changes_composited_groups\(state\)/);
   assert.match(draw, /let link_callback = this\.in_frame_callback\s*&& metal_frames\s*\.as_ref\(\)\s*\.is_some_and\(\|frames\| frames\.is_attached\(\)\)/);
-  assert.match(draw, /let chrome_transaction = material_changes\s*&& presentation == first_frame::Presentation::Normal\s*&& \(scene\.traffic_lights\.is_some\(\)\s*\|\| \(!link_callback && native_view_layout\.changes_composited_groups\(&this\)\)\);\s*this\.renderer\.set_chrome_transaction\(chrome_transaction\)[\s\S]*?frame_drawable::next_drawable/, "group placement and withdrawal must bind fresh pixels even without traffic lights");
+  assert.match(draw, /let chrome_transaction = material_changes\s*&& presentation == first_frame::Presentation::Normal\s*&& \(!link_callback \|\| this\.deferred_present_delivery\.is_some\(\)\)\s*&& \(scene\.traffic_lights\.is_some\(\)\s*\|\| native_view_layout\.changes_composited_groups\(&this\)\s*\|\| \(link_callback && !supports_gesture_present\)\);\s*this\.renderer\.set_chrome_transaction\(chrome_transaction\)[\s\S]*?frame_drawable::next_drawable/, "group placement and withdrawal must bind fresh pixels even without traffic lights");
   assert.match(draw, /if onset && !chrome_transaction \{\s*composited_groups::Prepared::none\(\)\s*\} else \{\s*self\.prepare_composited/);
-  assert.match(draw, /if draws_into_link_drawable\s*&& !chrome_transaction\s*&& composited_groups::moves_groups/);
+  assert.match(draw, /if draws_into_link_drawable\s*&& !this\.renderer\.uses_chrome_surfaces\(\)\s*&& composited_groups::moves_groups/);
   assert.match(draw, /let present = \|\| self\.present_and_place\([\s\S]*?if uses_chrome_surfaces \{\s*liquid_glass::with_disabled_actions\(present\)/);
   assert.doesNotMatch(draw, /native_views::apply_layout/, "a parked or skipped drawable cannot advance the native panel");
   assert.match(draw, /if this\.keeps_drawables_parked\(\) \{\s*this\.unpresented_frames = 0;\s*self\.place_native_views_unseen\(this, scene\);\s*return false;\s*\}/, "an unseen parked window (ARDIA_BACKGROUND=1, occluded) still sizes its pages: they otherwise stay 0x0 forever (#12123)");
@@ -426,11 +426,11 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(submit, /\b(?:waitUntilCompleted|waitUntilScheduled|presentDrawable)\b/, "never block the main thread on a stalled GPU");
   assert.match(body(metal, "transaction_enabled"), /\|\| self\.chrome_surfaces\.is_bound\(\)/);
   assert.match(body(metal, "uses_chrome_surfaces"), /\(self\.chrome_transaction \|\| self\.chrome_surfaces\.is_bound\(\)\)\s*&& self\.deferred_present_ready\.is_some\(\)/);
-  assert.match(submit, /let chrome = matches!\(frame, TransactionFrame::Chrome\(_\)\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
-  assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*chrome,\s*self\.display_refresh_interval,?\s*\);\s*if handoff\.wait_for_ready\(wait\)/, "use the same frame kind for readiness and the main-thread wait budget");
+  assert.match(submit, /let chrome = matches!\(frame, TransactionFrame::Chrome\(_\)\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
+  assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*chrome,\s*self\.display_refresh_interval,?\s*\);\s*let defer_chrome = chrome && wait\.is_zero\(\);\s*let handoff = Arc::new\(TransactionHandoff::new\(defer_chrome\)\)/, "use the same frame kind for readiness and the main-thread wait budget");
   assert.match(body(metal, "wait_for_ready"), /while !timeout\.is_zero\(\) && \*state == HandoffState::Waiting/, "a zero budget must hand off without entering a condition wait");
   assert.match(body(metal, "transaction_schedule_wait"), /transaction_wait::budget\(deferred, chrome, refresh_interval, wait_override\)/);
-  assert.match(body("third_party/gpui/gpui_apple/src/metal_renderer/transaction_wait.rs", "budget"), /else if chrome \{\s*Duration::ZERO\s*\}/, "standard refresh chrome must defer GPU completion without the queue scheduling wait");
+  assert.match(body("third_party/gpui/gpui_apple/src/metal_renderer/transaction_wait.rs", "budget"), /else if chrome \{\s*Duration::ZERO\s*\} else if !is_standard_refresh_interval/, "all deferred chrome must defer GPU completion without the queue scheduling wait");
   assert.match(submit, /DeferredPresent \{\s*chrome_surfaces: self\.chrome_surfaces\.clone\(\),\s*frame,/);
   assert.match(body(metal, "present"), /self\.chrome_surfaces\.present_frame\(self\.frame\)/);
   assert.match(body(metal, "allocate"), /IOSurfaceRef::new\([\s\S]*?newTextureWithDescriptor_iosurface_plane\(/);
@@ -682,6 +682,21 @@ test("the Dev gallery references each shared control variant and color role", ()
     if (!new RegExp(`\\.${role}\\b`).test(gallery)) missing.push(`ColorRoles.${role}`);
   }
   assert.deepEqual(missing, [], "add examples to the native component gallery");
+});
+
+test("shared core crates deny production panics and unchecked indexing", () => {
+  for (const path of [
+    "crates/ardia-omnibox",
+    "crates/ardia-browsing-core",
+    "packages/core-rs/crates/ardia-crypto",
+    "packages/core-rs/crates/ardia-import-core",
+  ]) {
+    const source = maskLiterals(read(path + "/src/lib.rs")).replace(/\s/g, "");
+    const guard = block(source, /#!\[cfg_attr\(not\(test\),deny\(([^)]+)\),?\)\]/, path);
+    for (const lint of ["unwrap_used", "expect_used", "panic", "indexing_slicing"]) {
+      assert.ok(guard.split(",").includes("clippy::" + lint), path + " must deny " + lint);
+    }
+  }
 });
 
 test("omnibox selection streams into bounded heaps and reuses the tab index", () => {
@@ -1337,6 +1352,38 @@ test("GPUI text caches bound raster keys, idle wrappers and character widths", (
   assert.match(text, /wrapper_pool:\s*Mutex<TextCache<FontIdWithSize,\s*Option<CharWidthCache>,\s*MAX_WRAPPER_SIZES>>/);
   assert.match(wrapper, /other:\s*TextCache<char,\s*Pixels,\s*\w+>/);
   assert.doesNotMatch(text, /self\.order\.remove\(0\)/);
+});
+
+test("Apple text keeps every UI font style in a sixteen-slot move-to-front thread cache", () => {
+  const tables = production(read("third_party/gpui/gpui_apple/src/fast/ascii_tables.rs"));
+  const slots = Number(/const TLS_ASCII_TABLE_SLOTS:\s*usize\s*=\s*(\d+)\s*;/.exec(tables)?.[1]);
+  assert.ok(slots >= 16, `TLS_ASCII_TABLE_SLOTS is ${slots}; Ardia draws at least eight font styles at once, and fewer than sixteen slots sends text runs back to the shared table lock`);
+  const hit = rustFns(tables).find((fn) => fn.name === "hit")?.body ?? "";
+  assert.match(hit, /self\.promote\(at\)/, "a cache hit must move its table to the most recent slot");
+  const text = production(read("third_party/gpui/gpui_apple/src/text_system.rs"));
+  assert.match(text, /static TLS_ASCII_TABLES:\s*RefCell<\s*MruSlots<[^;]*?,\s*TLS_ASCII_TABLE_SLOTS\s*>,?\s*>/);
+  assert.doesNotMatch(text, /entries\.remove\(0\)|entries\.push\(/, "evicting the oldest insert ignores hits; go through MruSlots");
+});
+
+test("Apple glyph rasterization releases the text system lock before CoreGraphics draws", () => {
+  const text = production(read("third_party/gpui/gpui_apple/src/text_system.rs"));
+  const entry = rustFns(text).find((fn) => fn.name === "rasterize_glyph" && /&self/.test(fn.body.split("{")[0]))?.body ?? "";
+  assert.match(entry, /let font = self\.0\.read\(\)\.raster_font\([^;]*\);\s*AppleTextSystemState::rasterize_glyph\(&font,/, "take the kept CTFont under the read guard and drop the guard before drawing");
+  assert.doesNotMatch(text, /\.read\(\)\s*\.rasterize_glyph\(/, "a read guard held across CGContext drawing stalls every font load behind glyph rasterization");
+  const raster = rustFns(text).find((fn) => fn.name === "rasterize_glyph" && /font: &CTFont/.test(fn.body))?.body ?? "";
+  assert.match(raster, /\bfont\.draw_glyphs\(/);
+  assert.doesNotMatch(raster, /\bself\b|synthetic_italic::sized\(/, "the rasterizer must draw with the kept font and never reach back into the locked state");
+});
+
+test("the software window backdrop rasterizes a small fixed grid and batches few swipe rasters", () => {
+  const fallback = production(read("crates/ardia-ui/src/window/backdrop_fallback.rs"));
+  const backdrop = production(read("crates/ardia-ui/src/window/backdrop.rs"));
+  const longSide = Number(/const RASTER_LONG_SIDE:\s*f32\s*=\s*([\d.]+)\s*;/.exec(fallback)?.[1]);
+  const retired = Number(/const SWIPE_RASTER_LIMIT:\s*usize\s*=\s*(\d+)\s*;/.exec(backdrop)?.[1]);
+  assert.ok(longSide > 0 && longSide <= 128, `RASTER_LONG_SIDE is ${longSide}; the GPU stretches the backdrop, so the CPU raster must stay a small grid, never the window's size`);
+  assert.ok(retired > 0 && retired <= 32, `SWIPE_RASTER_LIMIT is ${retired}; retired swipe rasters must drain in small batches`);
+  const raster = rustFns(fallback).find((fn) => fn.name === "raster")?.body ?? "";
+  assert.match(raster, /Self::raster_size\(size\)/, "size the backdrop raster from raster_size, not from the viewport");
 });
 
 const clockFreeGestures = ["third_party/gpui/gpui/src/gestures.rs"];
@@ -5099,4 +5146,65 @@ test("opening or closing a sheet never spins AppKit's slide animation on the mai
   assert.match(hook, /@selector\(shouldSkipAnimation\)/);
   assert.match(withoutComments(read("crates/ardia-engine/build.rs")), /\.files\(&sheets_sources\)/, "build.rs compiles src/macos/sheets into the bridge");
   assert.match(read("crates/ardia-engine/tests/integration/macos/mod.rs"), /^mod instant_sheets;$/m);
+});
+
+const metricsAdapters = "crates/ardia-app/src/telemetry_events/platform";
+const adapterFunctions = (code) => new Map([
+  ...[...code.matchAll(/\bpub(?:\([^)]*\))?\s+fn\s+(\w+)/g)].map((m) => [m[1], (functionBody(code, m[1]) ?? "").replace(/\s+/g, "")]),
+  ...[...code.matchAll(/\bpub(?:\([^)]*\))?\s+use\s+[\w:]+\s+as\s+(\w+)\s*;/g)].map((m) => [m[1], "reexport"]),
+]);
+
+test("every macOS telemetry adapter has a Linux and Windows twin, and each one that answers nothing is a named gap", () => {
+  const gaps = JSON.parse(read("crates/ardia-telemetry/os-gaps.json"));
+  const mac = adapterFunctions(production(read(`${metricsAdapters}/macos.rs`)));
+  const other = adapterFunctions(production(read(`${metricsAdapters}/native.rs`)));
+  assert.deepEqual([...other.keys()].sort(), [...mac.keys()].sort(), "native.rs answers every question macos.rs does, so shared code never needs an OS branch");
+  const answersNothing = (body) => /^\{(?:return)?None;?\}$/.test(body);
+  const stubs = [...other].filter(([, body]) => answersNothing(body)).map(([name]) => name).sort();
+  assert.deepEqual(stubs, Object.keys(gaps.adapters).sort(), "a Linux and Windows adapter that answers None is listed in os-gaps.json adapters with the fields it leaves empty, and a filled one leaves the list");
+  for (const [name, body] of mac) assert.ok(!answersNothing(body), `macos.rs ${name} is the reference and answers`);
+  for (const usage of ["unix.rs", "windows.rs"]) {
+    const answers = adapterFunctions(production(read(`${metricsAdapters}/${usage}`)));
+    for (const name of ["process_cpu_us", "resource_usage"]) {
+      assert.ok(answers.has(name), `${usage} reads ${name}`);
+      assert.ok(!answersNothing(answers.get(name)), `${usage} ${name} reads the OS instead of answering None`);
+    }
+  }
+  const shared = functionBody(production(read(`${metricsAdapters}/mod.rs`)), "process_work") ?? "";
+  assert.match(shared, /cpu_us:\s*usage::process_cpu_us\(\)\?/, "perf_memory's CPU share reads one shared process CPU clock on every OS");
+  assert.match(shared, /wakeups:\s*native::wakeups\(\)/, "only the wakeup counter is an OS adapter");
+});
+
+test("perf_memory's CPU share and perf_launch's marks come from one shared builder on every desktop entry", () => {
+  const memory = production(read("crates/ardia-app/src/telemetry_events/memory.rs"));
+  const work = functionBody(memory, "main_process_work") ?? "";
+  assert.match(work, /platform::process_work\(\)/, "the CPU share reads the OS through the platform adapter");
+  assert.match(work, /work_fields\(.*work_share\(/s, "the CPU share is computed by the shared work_share");
+  const beforeTests = (code) => {
+    const cut = code.search(testModule);
+    return cut < 0 ? code : code.slice(0, cut);
+  };
+  const owners = rust("crates").filter((path) => /"browser_(?:cpu_pct|wakeups_per_s)"/.test(beforeTests(withoutComments(read(path)))));
+  assert.deepEqual(owners, ["crates/ardia-app/src/telemetry_events/process_work.rs"], "only the shared builder names the CPU share fields");
+  const entries = [
+    ["crates/ardia-app/src/boot.rs", "run", /telemetry_events::mark_main_entry\(\)/],
+    ["crates/ardia-app-host/src/platform.rs", "start", /telemetry_events::mark_main_entry\(\)/],
+    ["crates/ardia-app/src/boot.rs", "launch", /launch_journey::mark_startup\(\)/],
+    ["crates/ardia-app/src/hosted_desktop/mod.rs", "prepare_profile", /launch_journey::mark_startup\(\)/],
+    ["crates/ardia-app/src/boot.rs", "run_standalone", /telemetry_events::mark_engine_started\(\)/],
+    ["crates/ardia-app/src/hosted_desktop/mod.rs", "start", /telemetry_events::mark_engine_started\(\)/],
+  ];
+  for (const [path, name, mark] of entries) {
+    const body = functionBody(production(read(path)), name) ?? "";
+    assert.match(body, mark, `${path} ${name} records ${mark.source.replace(/\\/g, "")} so perf_launch is filled on that entry`);
+  }
+  const prepare = functionBody(production(read("crates/ardia-app/src/hosted_desktop/mod.rs")), "prepare_profile") ?? "";
+  const at = (call) => prepare.search(call);
+  const marked = at(/launch_journey::mark_startup\(\)/);
+  assert.ok(at(/other_app_holding\(/) >= 0 && at(/other_app_holding\(/) < marked, "the hosted startup mark follows the instance claim and the other-app check, as boot::launch's does");
+  for (const later of [/adopt::decide\(/, /take_adoption\(/, /import_for_start\(/]) {
+    assert.ok(at(later) > marked, `the hosted startup mark comes before ${later.source.replace(/\\/g, "")}, which macOS leaves out of startup_ms`);
+  }
+  const start = functionBody(production(read("crates/ardia-app-host/src/platform.rs")), "start") ?? "";
+  assert.match(start, /^\{\s*ardia_app::telemetry_events::mark_main_entry\(\);/, "the Linux and Windows entry records main before any other app work, as boot::run does on macOS");
 });

@@ -1256,6 +1256,9 @@ impl AppCoordinator {
                     let changed =
                         std::mem::replace(&mut bridge.runtime_mut(&tab).media_access, access)
                             != access;
+                    if changed {
+                        self.note_capture_activity(&bridge, any);
+                    }
                     drop(bridge);
                     if changed {
                         self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
@@ -1581,8 +1584,12 @@ impl AppCoordinator {
             EngineEvent::ShareFromContextMenu { tab, share } => {
                 self.share_from_context_menu(tab, &share);
             }
-            EngineEvent::PreferredSizeChanged { tab, size } => {
-                self.popup_resized(tab, size.width, size.height);
+            EngineEvent::PreferredSizeChanged {
+                tab,
+                size,
+                content_scale,
+            } => {
+                self.popup_resized(tab, size.width, size.height, content_scale);
             }
             EngineEvent::ResizeAcked { tab, latency_ms } => {
                 self.note_resize_ack(tab, latency_ms);
