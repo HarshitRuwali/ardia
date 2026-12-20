@@ -2384,20 +2384,10 @@ impl AppCoordinator {
                 .as_ref()
                 .and_then(|reply| reply.get("entry"))
                 .and_then(Value::as_i64);
-            let Some(me) = me.upgrade() else {
-                return;
-            };
-            let taken = crate::saved_history::history_taken(saved.as_ref());
-            if !taken && me.restore_from_saved_file(&tab, &key, generation, &engine) {
-                return;
-            }
-            if !me.finish_restore(&tab, generation, saved) {
-                return;
-            }
-            if taken {
-                me.retire_saved_history(std::path::Path::new(&folder), &key, &tab, false);
-            }
-            if let Some(entry) = entry {
+            if let Some(me) = me.upgrade()
+                && me.finish_reopen_restore(&tab, &key, generation, saved, &folder, &engine)
+                && let Some(entry) = entry
+            {
                 let _ = engine
                     .call_service(
                         "ac_tab_restore_forget",

@@ -71,13 +71,6 @@ fn read_capped(file: &Path) -> Option<Vec<u8>> {
     .filter(|bytes| !bytes.is_empty())
 }
 
-pub(crate) fn history_taken(reply: Option<&Value>) -> bool {
-    let state = reply.and_then(|reply| reply.get("state"));
-    state
-        .and_then(Value::as_str)
-        .is_some_and(|state| !state.is_empty())
-}
-
 fn retire_history_file(
     profile_dir: &Path,
     key: &TabId,
@@ -96,17 +89,30 @@ fn retire_history_file(
 }
 
 impl AppCoordinator {
-    pub(crate) fn restore_from_saved_file(
+    pub(crate) fn finish_reopen_restore(
         &self,
         tab: &TabId,
         key: &TabId,
         generation: u64,
+        saved: Option<Value>,
+        folder: &str,
         engine: &Arc<dyn BrowserEngine>,
     ) -> bool {
+        let state = saved.as_ref().and_then(|reply| reply.get("state"));
+        let taken = state
+            .and_then(Value::as_str)
+            .is_some_and(|state| !state.is_empty());
         let current = self.bridge.lock().runtime(tab).engine.pending_restore == Some(generation);
-        let state = self.store().snapshot();
-        let listed = state.tab(tab.as_str()).filter(|_| current);
-        listed.is_some_and(|listed| self.restore_saved_history(listed, key, engine))
+        let snapshot = self.store().snapshot();
+        let listed = snapshot.tab(tab.as_str()).filter(|_| current && !taken);
+        if listed.is_some_and(|listed| self.restore_saved_history(listed, key, engine)) {
+            return false;
+        }
+        let restored = self.finish_restore(tab, generation, saved);
+        if restored && taken {
+            self.retire_saved_history(Path::new(folder), key, tab, false);
+        }
+        restored
     }
 
     pub(crate) fn retire_saved_history(
