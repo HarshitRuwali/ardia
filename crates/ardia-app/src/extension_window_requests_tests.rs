@@ -943,29 +943,34 @@ fn an_extensions_new_tab_lands_where_it_asked() {
         .profile_id
         .clone();
     let engine_profile = app.engine_profile(&profile).unwrap();
-    let before = tab_ids(&app, &second);
-    engine.offer_tab(
-        TabOffer {
-            id: "ardiacore:70".into(),
-            url: "https://extension.test/page".into(),
-            foreground: false,
-            profile_id: Some(engine_profile),
-            window: app.engine_window(&first),
-            target_window: Some(second_ew),
-            before: Some(engine_tab(&app, &anchor)),
-            ..TabOffer::default()
-        },
-        engine_profile,
-    );
-    settle(&app);
-    let after = tab_ids(&app, &second);
-    assert_eq!(after.len(), before.len() + 1, "{after:?}");
-    let adopted = after
-        .iter()
-        .find(|tab| !before.contains(tab))
-        .unwrap()
-        .clone();
-    let at = |tab: &TabId| after.iter().position(|id| id == tab).unwrap();
-    assert_eq!(at(&adopted) + 1, at(&anchor), "{after:?}");
-    assert!(app.bridge.lock().extension_windows.placements.is_empty());
+    for (id, url) in [
+        ("ardiacore:70", "https://extension.test/page"),
+        ("ardiacore:71", "chrome://newtab/"),
+    ] {
+        let before = tab_ids(&app, &second);
+        engine.offer_tab(
+            TabOffer {
+                id: id.into(),
+                url: url.into(),
+                foreground: false,
+                profile_id: Some(engine_profile),
+                window: app.engine_window(&first),
+                target_window: Some(second_ew),
+                before: Some(engine_tab(&app, &anchor)),
+                ..TabOffer::default()
+            },
+            engine_profile,
+        );
+        settle(&app);
+        let after = tab_ids(&app, &second);
+        assert_eq!(after.len(), before.len() + 1, "{url}: {after:?}");
+        let adopted = after
+            .iter()
+            .find(|tab| !before.contains(tab))
+            .unwrap()
+            .clone();
+        let at = |tab: &TabId| after.iter().position(|id| id == tab).unwrap();
+        assert_eq!(at(&adopted) + 1, at(&anchor), "{url}: {after:?}");
+        assert!(app.bridge.lock().extension_windows.placements.is_empty());
+    }
 }

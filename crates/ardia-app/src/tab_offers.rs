@@ -142,8 +142,9 @@ impl AppCoordinator {
             self.attached_window_of_kind(engine_window, |shown| shown == kind)
         };
         offer
-            .window
+            .target_window
             .and_then(browser)
+            .or_else(|| offer.window.and_then(browser))
             .or_else(|| self.window_for_new_tabs(offer.profile_id).and_then(browser))
             .or_else(|| {
                 (kind == WindowKind::Main)
