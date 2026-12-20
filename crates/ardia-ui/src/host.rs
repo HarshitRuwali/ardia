@@ -4,13 +4,13 @@ use std::sync::Arc;
 use ardia_engine::{
     AutofillPromptAction, DownloadCommand, NativeViewHandle, PasswordPromptAction, PermissionResult,
 };
-use ardia_state::{Action, BrowserStore, ProfileId, TabId, WindowId, new_tab_extensions::NewTabChoice};
+use ardia_state::new_tab_extensions::NewTabChoice;
+use ardia_state::{Action, BrowserStore, ProfileId, TabId, WindowId};
 use ardia_theme::IconTheme;
 use futures::channel::oneshot;
 use gpui::{AnyWindowHandle, App, ExternalWindowHandle, Image, Window};
 
 pub use crate::onboarding::OnboardingRecord;
-use crate::pages::reader::ReaderStatus;
 pub use dispatched_new_tab::DispatchedNewTab;
 
 mod dispatched_new_tab;
@@ -888,9 +888,9 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = command;
     }
 
-    fn reader_status(&self, tab_id: &TabId) -> ReaderStatus {
+    fn reader_status(&self, tab_id: &TabId) -> crate::pages::reader::ReaderStatus {
         let _ = tab_id;
-        ReaderStatus::default()
+        crate::pages::reader::ReaderStatus::default()
     }
 
     fn installed_app(&self, tab_id: &TabId) -> Option<String> {
