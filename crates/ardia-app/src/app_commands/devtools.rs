@@ -1,3 +1,4 @@
+use ardia_engine::EngineTabId;
 use ardia_state::TabId;
 use ardia_ui::{DevToolsPanel, DevToolsTool};
 
@@ -36,11 +37,22 @@ fn shown_tool(
 }
 
 impl AppCoordinator {
-    pub(crate) fn devtools_changed(&self, tab: &TabId, open: bool, panel: Option<&str>) {
-        let mut bridge = self.bridge.lock();
-        let engine = &mut bridge.runtime_mut(tab).engine;
-        engine.devtools_open = open;
-        engine.devtools_tool = shown_tool(open, panel, engine.devtools_tool);
+    pub(crate) fn devtools_changed(&self, tab: EngineTabId, open: bool, panel: Option<&str>) {
+        let Some(state_tab) = self.state_tab(tab) else {
+            return;
+        };
+        let window = self.window_of(&state_tab);
+        {
+            let mut bridge = self.bridge.lock();
+            let engine = &mut bridge.runtime_mut(&state_tab).engine;
+            engine.devtools_open = open;
+            engine.devtools_tool = shown_tool(open, panel, engine.devtools_tool);
+        }
+        self.forget_devtools_view(tab);
+        if let Some(window) = window {
+            self.touch(window);
+        }
+        self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
     }
 
     pub fn devtools_open(&self, tab: &TabId) -> bool {

@@ -1089,17 +1089,7 @@ impl AppCoordinator {
             }
             EngineEvent::DevToolsChanged {
                 tab, open, panel, ..
-            } => {
-                if let Some(state_tab) = self.state_tab(tab) {
-                    let window = self.window_of(&state_tab);
-                    self.devtools_changed(&state_tab, open, panel.as_deref());
-                    self.forget_devtools_view(tab);
-                    if let Some(window) = window {
-                        self.touch(window);
-                    }
-                    self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
-                }
-            }
+            } => self.devtools_changed(tab, open, panel.as_deref()),
             EngineEvent::FullscreenChanged {
                 window,
                 tab,
