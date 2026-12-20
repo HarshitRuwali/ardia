@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/ardia-theme",
+  "crates/ardia-motion",
   "crates/ardia-state",
   "crates/ardia-engine",
   "crates/ardia-import-readers",
@@ -15,6 +16,7 @@ members = [
   "crates/ardia-app",
   "crates/ardia-app-host",
   "crates/ardia-telemetry",
+  "crates/ardia-flight-recorder",
   "crates/ardia-profile",
   "crates/ardia-shell",
   "crates/ardia-sync-merge",
@@ -82,6 +84,7 @@ ardia-state = { path = "crates/ardia-state" }
 ardia-engine = { path = "crates/ardia-engine" }
 ardia-ui = { path = "crates/ardia-ui" }
 ardia-telemetry = { path = "crates/ardia-telemetry" }
+ardia-flight-recorder = { path = "crates/ardia-flight-recorder" }
 ardia-profile = { path = "crates/ardia-profile" }
 ardia-shell = { path = "crates/ardia-shell" }
 ardia-sync-merge = { path = "crates/ardia-sync-merge" }
