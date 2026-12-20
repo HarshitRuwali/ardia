@@ -18,7 +18,7 @@
  namespace extensions {
  
  namespace tabs = api::tabs;
-@@ -1528,6 +1532,10 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+@@ -1556,6 +1560,10 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
  #endif
  
    tab_list->HighlightTabs(active_tab->GetHandle(), tabs);
@@ -27,9 +27,9 @@
 +                                   base::OnceClosure());
 +  }
  
-   return RespondNow(
-       WithArguments(window_controller->CreateWindowValueForExtension(
-@@ -1685,6 +1693,33 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+ #if BUILDFLAG(IS_LINUX)
+   if (ardia_window) {
+@@ -1719,6 +1727,33 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
  #endif
    }
  

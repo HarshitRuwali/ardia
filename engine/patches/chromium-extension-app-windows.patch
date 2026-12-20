@@ -16,7 +16,7 @@ index a2b1ee5..4346112 100644
      deps += [ "//chrome/browser/spellchecker" ]
    }
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index a62d1e8..2ddfb01 100644
+index a62d1e8..c3126b9 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
 @@ -3,6 +3,13 @@
@@ -198,7 +198,55 @@ index a62d1e8..2ddfb01 100644
    // This check (for the opener) comes last. It will fail (by design) if
    // we're intending to create a new browser; that's good, because the new
    // browser would never match the one with the opener.
-@@ -1792,6 +1919,15 @@ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
+@@ -1350,6 +1477,34 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+     active_tab_index = tab_index;
+   }
+ 
++#if BUILDFLAG(IS_LINUX)
++  const std::optional<int> ardia_window =
++      ardia_app_windows::SeenWindowId(this, window_id);
++  if (ardia_window) {
++    const std::vector<content::WebContents*> window_tabs =
++        ardia_app_windows::TabsOf(*ardia_window);
++    for (int index : tab_indices) {
++      if (index < 0 || index >= static_cast<int>(window_tabs.size())) {
++        return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++            kTabIndexNotFoundError, base::NumberToString(index))));
++      }
++    }
++    ::tabs::TabInterface* ardia_tab =
++        ::tabs::TabInterface::MaybeGetFromContents(
++            window_tabs[active_tab_index]);
++    BrowserWindowInterface* ardia_browser =
++        ardia_tab ? ardia_tab->GetBrowserWindowInterface() : nullptr;
++    tab_list = ardia_browser
++                   ? ExtensionTabUtil::GetEditableTabList(*ardia_browser)
++                   : nullptr;
++    if (!tab_list) {
++      return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));
++    }
++    active_tab_index = tab_list->GetIndexOfTab(ardia_tab->GetHandle());
++    tab_indices = {active_tab_index};
++  }
++#endif
++
+   std::set<::tabs::TabHandle> tabs;
+   for (int index : tab_indices) {
+     // Make sure the index is in range.
+@@ -1393,6 +1548,12 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+ 
+   tab_list->HighlightTabs(active_tab->GetHandle(), tabs);
+ 
++#if BUILDFLAG(IS_LINUX)
++  if (ardia_window) {
++    return RespondNow(WithArguments(ardia_app_windows::WindowValue(
++        *ardia_window, extension(), true, source_context_type())));
++  }
++#endif
+   return RespondNow(
+       WithArguments(window_controller->CreateWindowValueForExtension(
+           extension(), WindowController::kPopulateTabs,
+@@ -1792,6 +1953,15 @@ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
    int new_index = params->move_properties.index;
    const auto& window_id = params->move_properties.window_id;
    base::ListValue tab_values;
@@ -214,7 +262,7 @@ index a62d1e8..2ddfb01 100644
  
    size_t num_tabs = 0;
    std::string error;
-@@ -1831,6 +1967,105 @@ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
+@@ -1831,6 +2001,105 @@ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
    return RespondNow(WithArguments(std::move(tab_values)));
  }
  
@@ -872,10 +920,10 @@ index 719c121..7a613fa 100644
        profile_->IsSameOrParent(window_controller->profile())) {
 diff --git a/chrome/browser/extensions/ardia_app_windows.cc b/chrome/browser/extensions/ardia_app_windows.cc
 new file mode 100644
-index 0000000..81e43ab
+index 0000000..3eb7c6d
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.cc
-@@ -0,0 +1,1424 @@
+@@ -0,0 +1,1453 @@
 +#include "chrome/browser/extensions/ardia_app_windows.h"
 +
 +#include <algorithm>
@@ -1374,6 +1422,15 @@ index 0000000..81e43ab
 +      }
 +    }
 +    return std::nullopt;
++  }
++
++  bool AnyAppWindowFocused() const {
++    for (const auto& [app_window, window] : app_windows_) {
++      if (window.focused) {
++        return true;
++      }
++    }
++    return false;
 +  }
 +
 +  std::optional<int> LastFocused(ExtensionFunction* function) {
@@ -2053,8 +2110,28 @@ index 0000000..81e43ab
 +  return id ? AnchorOf(*id) : nullptr;
 +}
 +
++bool UnhostedWindowFocused(ExtensionFunction* function) {
++  if (TheRegistry().AnyAppWindowFocused()) {
++    return false;
++  }
++  bool focused = false;
++  GlobalBrowserCollection::GetInstance()->ForEach(
++      [&](BrowserWindowInterface* browser) {
++        const bool hidden = g_ardia_hidden_from_extensions &&
++                            g_ardia_hidden_from_extensions(browser);
++        if (Hides(browser) || hidden || browser->IsDeleteScheduled()) {
++          return true;
++        }
++        focused =
++            browser->IsActive() && VisibleTo(function, browser->GetProfile());
++        return false;
++      },
++      BrowserCollection::Order::kActivation);
++  return focused;
++}
++
 +std::optional<int> LastFocusedWindowId(ExtensionFunction* function) {
-+  if (!Active() || !function) {
++  if (!Active() || !function || UnhostedWindowFocused(function)) {
 +    return std::nullopt;
 +  }
 +  return TheRegistry().LastFocused(function);
