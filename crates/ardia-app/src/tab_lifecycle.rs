@@ -1161,12 +1161,12 @@ impl AppCoordinator {
 
     fn note_seen_since_wake(&self, wake: &LifecycleWake, state: &BrowserState, now: Millis) {
         let watch_profiles = crate::idle_profiles::profile_unload_delay(&state.settings).is_some();
+        let mut in_use = watch_profiles.then(|| crate::idle_profiles::shown_engine_profiles(state));
         let mut bridge = self.bridge.lock();
         let seen = wake.take_seen();
-        if watch_profiles && !seen.profiles.is_empty() {
-            let mut in_use = crate::idle_profiles::shown_engine_profiles(state);
+        if let Some(in_use) = in_use.as_mut().filter(|_| !seen.profiles.is_empty()) {
             in_use.extend(seen.profiles);
-            bridge.lifecycle.profiles.idle.note_shown(&in_use, now);
+            bridge.lifecycle.profiles.idle.note_shown(in_use, now);
         }
         bridge.lifecycle.note_heard(&seen.heard, now);
     }
@@ -1216,7 +1216,7 @@ impl AppCoordinator {
         }
         self.push_memory_saver();
         self.update_battery_saver(false, true);
-        self.load_profiles_eagerly();
+        self.after_first_windows(AppCoordinator::load_profiles_eagerly);
         let launched_at = ardia_state::store::now_ms();
         delay_then(self.weak(), RECENT_TABS_AFTER, move |app| {
             app.reload_recent_tabs(launched_at)
@@ -1225,17 +1225,14 @@ impl AppCoordinator {
         let spawned = std::thread::Builder::new()
             .name("ardia-tab-lifecycle-tick".into())
             .spawn(move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
                 let mut ticker = LifecycleTicker::new(Instant::now() + LIFECYCLE_TICK);
                 let mut on_queue = |coordinator: &Arc<AppCoordinator>| {
                     coordinator.post(|coordinator| {
                         coordinator.drain_lifecycle_tick();
                     });
                 };
-                loop {
-                    if !ticker.step(&me, &wake, &mut on_queue) {
-                        return;
-                    }
-                }
+                while ticker.step(&me, &wake, &mut on_queue) {}
             });
         if let Err(problem) = spawned {
             log::warn!("tabs won't sleep on their own: {problem}");
