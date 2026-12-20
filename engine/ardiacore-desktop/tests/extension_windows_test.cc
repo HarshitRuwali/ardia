@@ -12,6 +12,7 @@ using windows::Change;
 using windows::Event;
 using windows::HostedTab;
 using windows::Membership;
+using windows::OpenerHostsTheNewTab;
 using windows::Snapshot;
 using windows::WindowKey;
 using windows::kNoTab;
