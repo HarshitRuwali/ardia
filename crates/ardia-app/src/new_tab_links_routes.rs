@@ -676,7 +676,7 @@ fn a_clicked_link_reuses_the_rewritten_destination_before_listing_a_tab() {
     let tabs = f.app.store().snapshot().tabs.len();
     assert_eq!(f.active_in(&main), opener);
     let link = f.click_link_from(&opener);
-    assert!(f.until_answering(rewrite_links_only, PATIENCE, || {
+    assert!(f.until_answering(rewrite_links_only, || {
         f.app.state_tab(link).is_some() || f.engine.tab_info(link).is_err()
     }));
     f.pump();
