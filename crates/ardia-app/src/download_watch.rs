@@ -156,6 +156,13 @@ impl AppCoordinator {
         let mut download = state_download(profile, &item);
         let before = self.store().snapshot();
         let shown = before.downloads.get(&item.id).cloned();
+        if let Some(saved) = shown
+            .as_ref()
+            .filter(|saved| keeps_saved_destination(saved, &download))
+        {
+            download.path.clone_from(&saved.path);
+            download.filename.clone_from(&saved.filename);
+        }
         let seen_before = shown.is_some() || before.downloads.has_ended(&item.id);
         self.open_if_done(&download, !listed && !seen_before);
         self.note_downloaded_file(shown.as_ref(), &mut download);
@@ -360,6 +367,11 @@ pub fn listed_through(answer: &Value, items: &[DownloadItem]) -> Option<f64> {
         .map(|item| item.start_time)
         .filter(|start| start.is_finite() && *start > 0.0)
         .reduce(f64::max)
+        .or(Some(0.0))
+}
+
+fn keeps_saved_destination(saved: &Download, listed: &Download) -> bool {
+    !saved.is_active() && !listed.is_active() && !saved.path.is_empty() && saved.path != listed.path
 }
 
 fn changed_during_list(before: &DownloadList, after: &DownloadList, id: &str) -> bool {
@@ -612,7 +624,44 @@ mod tests {
         ] });
         let items = listed_items(&loaded);
         assert_eq!(listed_through(&loaded, &items), Some(700.0));
-        assert_eq!(listed_through(&loaded, &items[..1]), None);
+        assert_eq!(
+            listed_through(&loaded, &items[..1]),
+            Some(0.0),
+            "a loaded history with nothing that ended marks the start of time"
+        );
+        assert_eq!(listed_through(&loaded, &[]), Some(0.0));
+    }
+
+    #[test]
+    fn an_ended_row_keeps_the_destination_it_was_moved_to() {
+        let row = |state: &str, path: &str| -> Download {
+            serde_json::from_value(
+                json!({ "id": "g", "url": "https://x.example/a", "filename": "a",
+                "path": path, "state": state, "received": 1.0, "total": 1.0 }),
+            )
+            .unwrap()
+        };
+        let moved = row("finished", "/home/me/Moved/a");
+        assert!(keeps_saved_destination(
+            &moved,
+            &row("finished", "/home/me/Downloads/a")
+        ));
+        assert!(!keeps_saved_destination(
+            &moved,
+            &row("finished", "/home/me/Moved/a")
+        ));
+        assert!(!keeps_saved_destination(
+            &moved,
+            &row("downloading", "/home/me/Downloads/a")
+        ));
+        assert!(!keeps_saved_destination(
+            &row("downloading", "/home/me/Downloads/a.crdownload"),
+            &row("finished", "/home/me/Downloads/a")
+        ));
+        assert!(!keeps_saved_destination(
+            &row("finished", ""),
+            &row("finished", "/home/me/Downloads/a")
+        ));
     }
 
     #[test]

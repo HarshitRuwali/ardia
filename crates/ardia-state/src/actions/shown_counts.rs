@@ -21,7 +21,10 @@ fn peeks_shown_again(next: &BrowserState, prev: &BrowserState) -> u64 {
         .count() as u64
 }
 
-pub(super) fn shown_change_counts(next: &BrowserState, prev: &BrowserState) -> Vec<(&'static str, u64)> {
+pub(super) fn shown_change_counts(
+    next: &BrowserState,
+    prev: &BrowserState,
+) -> Vec<(&'static str, u64)> {
     let kept = if Arc::ptr_eq(&next.groups, &prev.groups) {
         0
     } else {

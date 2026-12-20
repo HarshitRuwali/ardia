@@ -238,3 +238,53 @@ fn a_download_moved_to_the_trash_leaves_the_engine_unless_its_row_changed_first(
     );
     assert_eq!(listed(&h), [guid(2), guid(0)]);
 }
+
+#[test]
+fn an_empty_loaded_history_still_lets_a_later_download_through_a_saved_list() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("downloads.json"),
+        json!({ "version": 3, "downloads": [] }).to_string(),
+    )
+    .unwrap();
+    let history = Arc::new(Mutex::new(Vec::new()));
+    let h = launch(dir.path(), &history);
+    settle(
+        &h,
+        |h| !h.state().downloads.engine_listed().is_empty(),
+        "an empty loaded history was never marked",
+    );
+    history.lock().push(row(7));
+    relist_after_lost_events(&h);
+    settle(
+        &h,
+        |h| listed(h) == [guid(7)],
+        "a download after the empty listing was hidden as old history",
+    );
+}
+
+#[test]
+fn a_saved_download_moved_elsewhere_keeps_its_destination_when_the_engine_lists_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut moved = row(3);
+    moved["path"] = json!("/home/me/Moved/3.bin");
+    std::fs::write(
+        dir.path().join("downloads.json"),
+        json!({ "version": 3, "downloads": [moved] }).to_string(),
+    )
+    .unwrap();
+    let history = Arc::new(Mutex::new(vec![row(3)]));
+    let h = launch(dir.path(), &history);
+    settle(
+        &h,
+        |h| !h.state().downloads.engine_listed().is_empty(),
+        "the listing was never marked",
+    );
+    let shown = h
+        .state()
+        .downloads
+        .get(&guid(3))
+        .cloned()
+        .expect("the saved row");
+    assert_eq!(shown.path, "/home/me/Moved/3.bin");
+}
