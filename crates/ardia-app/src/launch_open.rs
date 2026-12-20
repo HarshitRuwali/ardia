@@ -148,10 +148,12 @@ impl LaunchProgress {
         if app.is_shutting_down() {
             return Err(ControlError::new("failed", QUITTING));
         }
-        if url
-            .as_deref()
-            .is_some_and(|url| app.opened_as_settings(url))
-        {
+        if url.as_deref().is_some_and(|url| {
+            app.opened_as_settings(
+                url,
+                self.activation != ardia_engine::LinkActivation::Background,
+            )
+        }) {
             self.links += 1;
             return Ok(());
         }
@@ -171,6 +173,13 @@ impl LaunchProgress {
         }
         let has_link = url.is_some();
         let action = match &self.window {
+            None if self.activation == ardia_engine::LinkActivation::Background => {
+                Action::OpenBackgroundWindow {
+                    kind,
+                    profile: app.store().snapshot().last_active_profile(),
+                    url: url.unwrap_or_default(),
+                }
+            }
             None => Action::OpenWindow {
                 kind,
                 profile: None,
@@ -493,14 +502,17 @@ impl AppCoordinator {
         });
     }
 
-    fn opened_as_settings(&self, url: &str) -> bool {
+    fn opened_as_settings(&self, url: &str, activate: bool) -> bool {
         let Some(crate::links::AppLinkAction::Settings(destination)) =
             crate::links::app_link_action(url)
         else {
             return false;
         };
         ardia_telemetry::counts::count("incoming_links_settings");
-        self.effect(ShellEffect::open_settings(destination));
+        self.effect(ShellEffect::OpenSettings {
+            destination,
+            activate,
+        });
         true
     }
 
@@ -524,6 +536,15 @@ impl AppCoordinator {
             return;
         }
         ardia_telemetry::counts::count(WINDOWS_OPENED);
+        if activation == ardia_engine::LinkActivation::Background {
+            let profile = self.store().snapshot().last_active_profile();
+            self.dispatch_quietly(Action::OpenBackgroundWindow {
+                kind: WindowKind::Main,
+                profile,
+                url: String::new(),
+            });
+            return;
+        }
         if self.store().snapshot().main_window_for(None).is_none() {
             self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
         } else {
@@ -953,6 +974,18 @@ mod tests {
             activation: Default::default(),
         });
         settle(&app);
+        let focused_before = app.store().snapshot().focus_order.first().cloned();
+        mock.emit(ardia_engine::EngineEvent::WindowRequested {
+            private: true,
+            urls: vec!["https://bg.test/".to_owned()],
+            activation: ardia_engine::LinkActivation::Background,
+        });
+        settle(&app);
+        assert_eq!(
+            app.store().snapshot().focus_order.first().cloned(),
+            focused_before,
+            "a background relaunch window never takes focus"
+        );
         let main = windows(&app, WindowKind::Main);
         assert_eq!(main.len(), main_before.len() + 1);
         assert_eq!(
@@ -967,7 +1000,7 @@ mod tests {
         let of = |name: &str| counts.get(name).and_then(serde_json::Value::as_u64);
         assert_eq!(
             (of(super::WINDOWS_OPENED), of(super::SWITCH_WINDOWS_OPENED)),
-            (Some(3), Some(3)),
+            (Some(4), Some(4)),
             "each window a running Ardia opens for a launch switch counts as a relaunch window and a switch window"
         );
     }

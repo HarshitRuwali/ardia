@@ -952,7 +952,11 @@ mod tests {
             Some(EngineEvent::WindowRequested {
                 private: true,
                 urls: vec!["https://a".into(), "https://b".into()],
-                activation: LinkActivation::Token("xdg-123".into())
+                activation: if cfg!(target_os = "linux") {
+                    LinkActivation::Token("xdg-123".into())
+                } else {
+                    LinkActivation::Normal
+                }
             })
         );
         assert_eq!(
