@@ -725,6 +725,43 @@ fn a_remove_for_one_profile_leaves_a_window_that_holds_another() {
 }
 
 #[test]
+fn an_incognito_create_naming_its_own_profile_opens_an_incognito_window() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, first) = world(true);
+    let holder = tab_ids(&app, &first)[0].clone();
+    let own = app
+        .engine_profile_of(&holder)
+        .expect("the window's profile");
+    let before = windows(&app);
+    let since = engine.calls().len();
+    ask(
+        &app,
+        &engine,
+        ExtensionWindowRequest::CreateWindow {
+            request: "c1".into(),
+            tabs: Vec::new(),
+            urls: Vec::new(),
+            focused: true,
+            state: ExtensionWindowState::Normal,
+            popup: false,
+            profile: Some(own),
+            incognito: true,
+        },
+    );
+    let state = app.store().snapshot();
+    let opened: Vec<_> = windows(&app)
+        .into_iter()
+        .filter(|window| !before.contains(window))
+        .collect();
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(
+        state.window(opened[0].as_str()).map(|listed| listed.kind),
+        Some(WindowKind::Incognito)
+    );
+    assert!(failures_since(&engine, since).is_empty());
+}
+
+#[test]
 fn a_new_window_never_opens_for_a_tab_that_cant_leave_its_own() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);

@@ -4168,6 +4168,16 @@ mod tests {
         );
         send(
             &host,
+            "extensionCreateWindow",
+            json!({ "request": "c2", "tabs": [], "urls": [], "focused": true, "profile": "@", "incognito": true }),
+        );
+        send(
+            &host,
+            "extensionCreateWindow",
+            json!({ "request": "c3", "tabs": [], "urls": [], "focused": true, "profile": "@Nobody", "incognito": true }),
+        );
+        send(
+            &host,
             "extensionUpdateWindow",
             json!({ "request": "u1", "window": handle, "state": "fullscreen" }),
         );
@@ -4180,6 +4190,11 @@ mod tests {
             &host,
             "extensionRemoveWindow",
             json!({ "request": "r1", "window": "999" }),
+        );
+        send(
+            &host,
+            "extensionRemoveWindow",
+            json!({ "request": "r2", "window": handle, "profile": "@" }),
         );
         send(&host, "extensionRemoveWindow", json!({ "window": handle }));
         assert_eq!(
@@ -4205,6 +4220,20 @@ mod tests {
                     profile: Some(profile),
                     incognito: false,
                 },
+                ExtensionWindowRequest::CreateWindow {
+                    request: "c2".into(),
+                    tabs: Vec::new(),
+                    urls: Vec::new(),
+                    focused: true,
+                    state: crate::commands::ExtensionWindowState::Normal,
+                    popup: false,
+                    profile: Some(profile),
+                    incognito: true,
+                },
+                ExtensionWindowRequest::Unresolvable {
+                    request: "c3".into(),
+                    error: "no such profile".into(),
+                },
                 ExtensionWindowRequest::UpdateWindow {
                     request: "u1".into(),
                     window,
@@ -4218,6 +4247,10 @@ mod tests {
                 ExtensionWindowRequest::Unresolvable {
                     request: "r1".into(),
                     error: "no such window".into(),
+                },
+                ExtensionWindowRequest::Unresolvable {
+                    request: "r2".into(),
+                    error: "no such profile".into(),
                 },
             ],
             "a request without an id is dropped"

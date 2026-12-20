@@ -135,6 +135,7 @@ fn resolve_extension_request(
                     .map(|url| url.as_str().map(str::to_owned).ok_or("a url isn't text"))
                     .collect::<Result<_, _>>()?,
             };
+            let (profile, incognito) = profile_for_new_window(state, payload)?;
             ExtensionWindowRequest::CreateWindow {
                 request,
                 tabs: state.tabs_named(payload.get("tabs"))?,
@@ -142,8 +143,8 @@ fn resolve_extension_request(
                 focused: flag("focused").unwrap_or(true),
                 state: requested_state(payload.get("state"))?.unwrap_or_default(),
                 popup: payload.get("type").and_then(Value::as_str) == Some("popup"),
-                profile: profile_named(state, payload)?,
-                incognito: flag("incognito").unwrap_or(false),
+                profile,
+                incognito,
             }
         }
         "extensionUpdateWindow" => ExtensionWindowRequest::UpdateWindow {
@@ -158,6 +159,29 @@ fn resolve_extension_request(
             profile: profile_named(state, payload)?,
         },
     })
+}
+
+fn profile_for_new_window(
+    state: &DesktopState,
+    payload: &Value,
+) -> Result<(Option<EngineProfileId>, bool), &'static str> {
+    let incognito = payload
+        .get("incognito")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let unissued_private_original = || {
+        payload
+            .get("profile")
+            .and_then(Value::as_str)
+            .and_then(|name| name.strip_prefix('@'))
+            .and_then(|original| state.profile_id(original))
+    };
+    match profile_named(state, payload) {
+        Ok(profile) => Ok((profile, incognito)),
+        Err(problem) => unissued_private_original()
+            .map(|original| (Some(original), true))
+            .ok_or(problem),
+    }
 }
 
 fn profile_named(

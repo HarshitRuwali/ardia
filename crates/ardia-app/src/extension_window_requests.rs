@@ -225,7 +225,7 @@ impl AppCoordinator {
             .profile
             .and_then(|profile| self.profile_owner(profile));
         match owner {
-            Some(known) if known.owner.is_private() => {
+            Some(known) if known.owner.is_private() || wanted.incognito => {
                 (WindowKind::Incognito, Some(known.owner.original().clone()))
             }
             Some(known) => (WindowKind::Main, Some(known.owner.original().clone())),
