@@ -152,6 +152,66 @@ fn a_move_reorders_or_crosses_windows_and_its_target_snapshot_carries_it_last() 
 }
 
 #[test]
+fn a_move_carries_a_whole_group_and_keeps_the_order_across_source_windows() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, first) = world(true);
+    let a = new_tab(&app, &first, "https://a.test/");
+    let b = new_tab(&app, &first, "https://b.test/");
+    act(
+        &app,
+        Action::CreateGroup {
+            tabs: vec![a.clone(), b.clone()],
+            name: "Pair".into(),
+        },
+    );
+    let second = new_window(&app, "https://d.test/");
+    let d = tab_ids(&app, &second)[0].clone();
+    let third = new_window(&app, "https://x.test/");
+    let x = new_tab(&app, &third, "https://y.test/");
+    let second_ew = app.engine_window(&second).unwrap();
+
+    ask(
+        &app,
+        &engine,
+        move_tabs(
+            "g1",
+            vec![engine_tab(&app, &a), engine_tab(&app, &b)],
+            second_ew,
+            None,
+        ),
+    );
+    let state = app.store().snapshot();
+    let group = state.group_of(a.as_str()).expect("a stays in its group");
+    assert_eq!(group.tab_ids, vec![a.clone(), b.clone()]);
+    assert_eq!(
+        tab_ids(&app, &second),
+        vec![d.clone(), a.clone(), b.clone()]
+    );
+
+    ask(
+        &app,
+        &engine,
+        move_tabs(
+            "g2",
+            vec![
+                engine_tab(&app, &x),
+                engine_tab(&app, &d),
+                engine_tab(&app, &a),
+            ],
+            second_ew,
+            Some(engine_tab(&app, &b)),
+        ),
+    );
+    let order = tab_ids(&app, &second);
+    let at = |tab: &TabId| order.iter().position(|id| id == tab).unwrap();
+    assert!(
+        at(&x) < at(&d) && at(&d) < at(&a) && at(&a) < at(&b),
+        "{order:?}"
+    );
+    assert!(failures_since(&engine, 0).is_empty());
+}
+
+#[test]
 fn a_move_keeps_pinned_and_unpinned_tabs_apart() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);
