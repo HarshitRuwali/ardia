@@ -254,6 +254,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "ardia-app"
 version = "0.3.0"
 dependencies = [
@@ -418,6 +427,15 @@ dependencies = [
  "tokio",
  "usvg",
  "zed-reqwest",
+]
+
+[[package]]
+name = "ardia-doctor"
+version = "0.3.0"
+dependencies = [
+ "ardia-units",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -619,11 +637,16 @@ dependencies = [
 [[package]]
 name = "ardia-platform"
 version = "0.3.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "ardia-profile"
 version = "0.3.0"
 dependencies = [
+ "ardia-platform",
  "libc",
  "log",
  "mach2",
@@ -667,9 +690,11 @@ dependencies = [
 name = "ardia-state"
 version = "0.3.0"
 dependencies = [
+ "arc-swap",
  "ardia-browsing-core",
  "ardia-import-core",
  "ardia-omnibox",
+ "ardia-platform",
  "ardia-profile",
  "ardia-shell-migration",
  "ardia-sync-core",
@@ -707,6 +732,7 @@ dependencies = [
  "ardia-engine",
  "ardia-fs",
  "ardia-mobile-sync",
+ "ardia-platform",
  "ardia-profile",
  "ardia-state",
  "ardia-sync-protocol",
@@ -775,6 +801,7 @@ dependencies = [
 name = "ardia-telemetry"
 version = "0.3.0"
 dependencies = [
+ "ardia-platform",
  "futures",
  "libc",
  "log",
@@ -804,10 +831,13 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_windows",
+ "image",
  "mio",
  "objc2-quartz-core 0.3.2",
  "object 0.40.0",
+ "raw-window-handle",
  "scheduler",
+ "stateright",
  "util_macros",
  "windows 0.62.2",
  "windows-sys 0.61.2",
@@ -866,6 +896,10 @@ version = "0.3.0"
 dependencies = [
  "uniffi",
 ]
+
+[[package]]
+name = "ardia-units"
+version = "0.3.0"
 
 [[package]]
 name = "ardia-update-core"

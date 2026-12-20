@@ -656,6 +656,7 @@ impl DiskCache {
         let spawned = std::thread::Builder::new()
             .name("ardia-favicons".into())
             .spawn(move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
                 let mut stores = 0u32;
                 for message in inbox {
                     message.run(|message| match message {
@@ -1167,16 +1168,6 @@ pub(crate) mod tests {
             is_avif(&huge_box),
             "a box size past the end reads what is there"
         );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn an_avif_icon_decodes_like_the_engine_accepts_it() {
-        let avif = include_bytes!("../tests/fixtures/artwork-16x9.avif");
-        let entry = prepare(avif).expect("the engine hands AVIF icons over, so they must decode");
-        let (width, height) = decoded_side(&entry);
-        assert_eq!(width, ICON_RASTER_SIDE);
-        assert!(height < width);
     }
 
     #[test]

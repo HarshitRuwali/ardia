@@ -1,5 +1,4 @@
-#[cfg_attr(target_os = "macos", path = "boot/macos.rs")]
-pub(crate) mod platform;
+use crate::platform::boot as platform;
 
 #[cfg(any(unix, windows))]
 mod ipc;
@@ -35,7 +34,6 @@ use std::{ffi::OsString, sync::Arc};
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
 use ardia_state::persistence::{documents, session::SessionSource};
 use ardia_state::{BrowserStore, DataDir};
-use futures::channel::mpsc::unbounded;
 
 use crate::cli::{self, CliOutcome, LaunchConfig};
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
@@ -123,6 +121,7 @@ impl OwnerWrites {
             .name("ardia-ntp-extras".into())
             .spawn(move || {
                 let _counting = carried.enter();
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
                 let inspected = self.launch_documents(&version);
                 let doc = inspected.doc.clone();
                 if let Some(coordinator) = weak.upgrade() {
@@ -318,7 +317,7 @@ fn launch(mut config: LaunchConfig) -> anyhow::Result<i32> {
     platform::launch(config, adopts)
 }
 
-fn launch_standalone(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> {
+pub(crate) fn launch_standalone(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> {
     let (engine, real) = standalone_engine();
     if !real && !config.scratch {
         return Ok(crate::adopt::refuse_without_engine(
@@ -394,6 +393,8 @@ pub fn hosted_coordinator(
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
     ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
     coordinator.take_launch(&config.switches, config.open_urls.clone());
+    let plugins =
+        crate::plugins::v3::Launch::preload(&coordinator, &config.data_dir, config.scratch);
     let once_owned: Owned = {
         let coordinator = coordinator.clone();
         let config = config.clone();
@@ -417,7 +418,7 @@ pub fn hosted_coordinator(
             }
             coordinator.after_first_windows(crate::auto_clean_up::start);
             owner_writes.run(&coordinator);
-            coordinator.start_plugins(&config.data_dir, config.scratch);
+            coordinator.start_plugins(&config.data_dir, config.scratch, plugins);
             coordinator.start_user_scripts(&config.data_dir);
             ipc::start_ipc(&config, &coordinator);
             kept
@@ -474,18 +475,20 @@ fn run_standalone(
             ..CoordinatorConfig::default()
         },
     );
+    let plugins =
+        crate::plugins::v3::Launch::preload(&coordinator, &config.data_dir, config.scratch);
     owner_writes.run(&coordinator);
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), Vec::new())));
     crate::telemetry::started(&coordinator);
     crate::auto_clean_up::start(&coordinator);
     ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
     coordinator.take_launch(&config.switches, config.open_urls.clone());
-    coordinator.start_plugins(&config.data_dir, config.scratch);
+    coordinator.start_plugins(&config.data_dir, config.scratch, plugins);
     coordinator.start_user_scripts(&config.data_dir);
     ipc::start_ipc(&config, &coordinator);
-    let (sender, wakes) = unbounded();
+    let (sender, wakes) = shell::wake_channel();
     coordinator.set_waker(move || {
-        let _ = sender.unbounded_send(());
+        let _ = sender.try_send(());
     });
     let app = gpui_platform::application();
     {

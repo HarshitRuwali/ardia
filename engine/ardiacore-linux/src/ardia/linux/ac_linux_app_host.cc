@@ -26,6 +26,7 @@
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
@@ -616,6 +617,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
 
     TheLifecycle().BeginStart(std::this_thread::get_id());
+    ardia::desktop::InstallDesktopNavigationHold();
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
     ardia::desktop::InstallDesktopExtensionInstallPrompt(base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
@@ -2982,14 +2984,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void ExtensionViewResized(const std::string& key, const gfx::Size& size) {
-    if (!extension_views_.contains(key)) {
+    auto found = extension_views_.find(key);
+    if (found == extension_views_.end() || !found->second.view) {
       return;
     }
-    Emit("bridge", base::DictValue()
-                       .Set("event", "preferredSize")
-                       .Set("key", key)
-                       .Set("width", size.width())
-                       .Set("height", size.height()));
+    Emit("bridge", ardia::desktop::PreferredSizeEvent(
+                       key, size, found->second.view->ContentScale()));
   }
 
   void ExtensionViewClosed(const std::string& key) {

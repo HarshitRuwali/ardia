@@ -1085,12 +1085,13 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn answer_handoff(&self, tab: TabId, id: String, done: bool);
 
-    fn take_over_handoff(&self, tab: TabId, id: String) {
-        let _ = (tab, id);
+    fn take_over_handoff(&self, _tab: TabId, _id: String) {}
+
+    fn agent_holds_in(&self, _state: &ardia_state::BrowserState, tab_id: &TabId) -> bool {
+        self.agent_holds(tab_id)
     }
 
-    fn agent_holds(&self, tab_id: &TabId) -> bool {
-        let _ = tab_id;
+    fn agent_holds(&self, _tab_id: &TabId) -> bool {
         false
     }
 
@@ -1110,15 +1111,15 @@ pub trait UiHost: Send + Sync + 'static {
         Vec::new()
     }
 
-    fn set_meadow_alpha(&self, alpha: f64) {
-        let _ = alpha;
-    }
+    fn set_meadow_alpha(&self, _alpha: f64) {}
 
     fn close_meadow(&self) {}
 
     fn app_active(&self) -> bool {
         true
     }
+
+    fn window_activation_changed(&self) {}
 
     fn watch_sidebar_edge(
         &self,

@@ -448,6 +448,7 @@ impl AppCoordinator {
         self.apply_adaptive_dark(&state, &engine);
         self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, &engine);
         self.apply_pip_glass(state.settings.liquid_glass_enabled(), &engine);
+        self.apply_pip_captions(&state.settings, engine.as_ref());
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
         self.apply_mouse_gestures(state.settings.mouse_gestures);
@@ -1453,8 +1454,10 @@ impl AppCoordinator {
                     engine.tab_command(engine_tab, ardia_engine::TabCommand::ExitExclusiveAccess);
             }
         }
+        self.follow_window_pages(state, window, engine_window);
         for tab in hidden_pages(state, window, &wanted) {
-            if self.engine_tab(&tab).is_some() {
+            if let Some(engine_tab) = self.engine_tab(&tab) {
+                self.park_hidden_page(engine_window, engine_tab, false);
                 continue;
             }
             let first = state
@@ -2987,10 +2990,10 @@ impl AppCoordinator {
             {
                 next.muted.sent(muted);
             }
-            if (listed.zoom - applied.zoom).abs() > 1e-6
-                && engine.set_zoom(engine_tab, listed.zoom).is_ok()
+            if let Some(zoom) = ardia_state::zoom::to_send(listed.zoom, applied.zoom)
+                && engine.set_zoom(engine_tab, zoom).is_ok()
             {
-                next.zoom = listed.zoom;
+                next.zoom = zoom;
             }
             let pinned = listed.is_pinned();
             if pinned != applied.pinned
@@ -8367,6 +8370,7 @@ mod tests {
                     }),
                     over_new_tab: Some(crate::coordinator::HomeOverNewTab::Committed(1)),
                 },
+                first_page: crate::coordinator::FirstPage::Committed,
             };
             runtime.media_access = Some(ardia_engine::MediaAccess {
                 camera: true,
@@ -8486,3 +8490,7 @@ mod tests {
 #[cfg(test)]
 #[path = "reconcile_mute_tests.rs"]
 mod mute_tests;
+
+#[cfg(test)]
+#[path = "reconcile_zoom_tests.rs"]
+mod zoom_tests;

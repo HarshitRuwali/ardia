@@ -378,17 +378,15 @@ impl UiHost for AppCoordinator {
     }
 
     fn awaits_first_page(&self, tab: &TabId) -> bool {
-        let shown = self
+        let loading = self
             .store
             .snapshot()
             .tab(tab.as_str())
-            .is_some_and(|t| !t.url.is_empty() && t.url != "about:blank");
-        shown
-            && self
-                .engine_tab(tab)
-                .zip(self.engine())
-                .and_then(|(engine_tab, engine)| engine.tab_info(engine_tab).ok())
-                .is_some_and(|info| info.loading && info.committed_initial)
+            .is_some_and(|t| t.live.loading && !t.url.is_empty() && t.url != "about:blank");
+        let bridge = self.bridge.lock();
+        loading
+            && bridge.tabs.by_left(tab).is_some()
+            && bridge.runtime(tab).engine.first_page == super::FirstPage::Pending
     }
 
     fn extension_command(&self, command: ardia_ui::host::ExtensionCommand) {
@@ -1218,6 +1216,10 @@ impl UiHost for AppCoordinator {
         platform::app_active()
     }
 
+    fn window_activation_changed(&self) {
+        self.wake();
+    }
+
     fn intro_music(&self, command: ardia_ui::host::IntroMusicCommand) {
         use ardia_ui::host::IntroMusicCommand;
         match command {
@@ -1411,6 +1413,11 @@ impl UiHost for AppCoordinator {
 
     fn take_over_handoff(&self, tab: TabId, id: String) {
         self.take_over_handoff_now(&tab, &id);
+    }
+
+    fn agent_holds_in(&self, state: &ardia_state::BrowserState, tab_id: &TabId) -> bool {
+        crate::control_tabs::held_by_cli(tab_id)
+            && crate::control_methods::eligible_tab(state, tab_id.as_str())
     }
 
     fn agent_holds(&self, tab_id: &TabId) -> bool {
@@ -1690,17 +1697,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn tab_capture(&self, tab_id: &TabId) -> Option<ardia_ui::host_data::CaptureBadge> {
-        if self.shared_tab(tab_id) {
-            return Some(ardia_ui::host_data::CaptureBadge::Screen);
-        }
-        let access = self
-            .bridge
-            .lock()
-            .runtime(tab_id)
-            .media_access
-            .unwrap_or_default();
-        let screen = access.screen || self.shows_popup_screen_capture(tab_id);
-        ardia_ui::host_data::capture_badge(access.camera, access.microphone, screen)
+        self.capture_badge_for(tab_id)
     }
 
     fn pin_dialog_open(&self, window_id: &WindowId) -> bool {
@@ -1742,12 +1739,11 @@ impl UiHost for AppCoordinator {
     }
 
     fn browser_icon(&self, browser_id: &str, points: f32) -> Option<Arc<gpui::Image>> {
-        let path = crate::app_icons::browser_app_path(browser_id)?;
-        self.file_icon(&path, points)
+        self.cached_browser_icon(browser_id, points)
     }
 
     fn app_icon_for_pid(&self, pid: i32, points: f32) -> Option<Arc<gpui::Image>> {
-        crate::app_icons::running_app_icon(pid, points)
+        self.cached_running_app_icon(pid, points)
     }
 
     fn tab_preview(&self, tab_id: &TabId, priority: bool) -> Option<Arc<gpui::Image>> {

@@ -1,9 +1,12 @@
+#[path = "launch.rs"]
+mod launch;
+
 use std::cell::RefCell;
 use std::sync::Arc;
 
 use ardia_engine::engine_api::ArdiaEngineApi;
 
-use crate::launch::{check_profile_folder, launch_args};
+use launch::{check_profile_folder, launch_args};
 
 #[cfg_attr(unix, path = "linux.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
@@ -26,6 +29,7 @@ thread_local! {
 
 #[allow(clippy::arc_with_non_send_sync)]
 pub(crate) unsafe fn start(api: *const ArdiaEngineApi) -> anyhow::Result<()> {
+    ardia_app::telemetry_events::mark_main_entry();
     ardia_app::logging::init();
     let table = unsafe { ArdiaEngineApi::read(api) }?;
     let (app, host) = backend::attach(&table)?;
