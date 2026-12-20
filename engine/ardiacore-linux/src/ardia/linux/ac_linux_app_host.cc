@@ -732,11 +732,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopWatchingBrowsers() {
-    for (auto& [key, waiting] : std::exchange(extension_tab_shows_, {})) {
-      for (base::OnceClosure& shown : waiting) {
-        if (shown) {
-          std::move(shown).Run();
-        }
+    for (auto& [id, waiting] : std::exchange(extension_tab_shows_, {})) {
+      if (waiting.second) {
+        std::move(waiting.second).Run();
       }
     }
     TabStripModelObserver::StopObservingAll(this);
@@ -1635,26 +1633,43 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return false;
     }
     const std::string key = observer->key();
-    extension_tab_shows_[key].push_back(std::move(shown));
+    const uint64_t id = ++last_extension_tab_show_;
+    extension_tab_shows_.emplace(id, std::make_pair(key, std::move(shown)));
     Emit("bridge", base::DictValue()
                        .Set("event", "activation")
                        .Set("key", key)
                        .Set("reason", "extension"));
     ui_task_runner_->PostDelayedTask(
         FROM_HERE,
-        base::BindOnce(&LinuxAppHost::FinishExtensionTabShows,
-                       weak_factory_.GetWeakPtr(), key),
+        base::BindOnce(&LinuxAppHost::ExpireExtensionTabShow,
+                       weak_factory_.GetWeakPtr(), id),
         base::Seconds(1));
     return true;
   }
 
-  void FinishExtensionTabShows(const std::string& key) {
-    auto found = extension_tab_shows_.find(key);
+  void ExpireExtensionTabShow(uint64_t id) {
+    auto found = extension_tab_shows_.find(id);
     if (found == extension_tab_shows_.end()) {
       return;
     }
-    std::vector<base::OnceClosure> waiting = std::move(found->second);
+    base::OnceClosure shown = std::move(found->second.second);
     extension_tab_shows_.erase(found);
+    if (shown) {
+      std::move(shown).Run();
+    }
+  }
+
+  void FinishExtensionTabShows(const std::string& key) {
+    std::vector<base::OnceClosure> waiting;
+    for (auto it = extension_tab_shows_.begin();
+         it != extension_tab_shows_.end();) {
+      if (it->second.first == key) {
+        waiting.push_back(std::move(it->second.second));
+        it = extension_tab_shows_.erase(it);
+      } else {
+        ++it;
+      }
+    }
     for (base::OnceClosure& shown : waiting) {
       if (shown) {
         std::move(shown).Run();
@@ -3440,7 +3455,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   };
   std::map<uint64_t, AppAttachment> app_attached_pages_;
   linux_app::WantedKeyboardPages wanted_keyboard_pages_;
-  std::map<std::string, std::vector<base::OnceClosure>> extension_tab_shows_;
+  std::map<uint64_t, std::pair<std::string, base::OnceClosure>>
+      extension_tab_shows_;
+  uint64_t last_extension_tab_show_ = 0;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_observation_{this};
   base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};
