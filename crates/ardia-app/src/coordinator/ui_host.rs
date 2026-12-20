@@ -1216,7 +1216,10 @@ impl UiHost for AppCoordinator {
         platform::app_active()
     }
 
-    fn window_activation_changed(&self) {
+    fn window_activation_changed(&self, left_key: Option<&WindowId>) {
+        if let Some(window) = left_key {
+            crate::linux_page_keys::window_left_key(self, window);
+        }
         self.wake();
     }
 
@@ -1378,10 +1381,6 @@ impl UiHost for AppCoordinator {
 
     fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
         crate::popup_host::switcher_keys_held(self, binding)
-    }
-
-    fn note_window_left_key(&self, window_id: &WindowId) {
-        crate::linux_page_keys::window_left_key(self, window_id);
     }
 
     fn video_tour(&self) -> bool {

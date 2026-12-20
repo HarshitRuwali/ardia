@@ -178,10 +178,11 @@ impl LittleArdiaWindowView {
                 crate::scale::sync(&this.state, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
-                this.host.window_activation_changed();
+                this.host.window_activation_changed(
+                    (!window.is_window_active()).then_some(&this.window_id),
+                );
                 if !window.is_window_active() {
                     this.abandon_history_swipe(cx);
-                    this.host.note_window_left_key(&this.window_id);
                     this.close_menus_left_open(cx);
                 }
                 this.sync(Topics::ALL, window, cx)

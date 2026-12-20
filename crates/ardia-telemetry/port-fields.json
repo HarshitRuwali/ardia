@@ -393,7 +393,7 @@
     "usage_counts.link_tabs_kept_from_closed_window": "Times a tab a page had just opened, still waiting for its first address, was moved out of a window that was closing (Little Ardia opened in Ardia) into its page's new window instead of being closed with it",
     "usage_counts.linux_chromium_new_tabs_rerouted": "Times Chromium's own New Tab page in a Linux window joined Ardia's tabs as Ardia's New Tab, keeping its tab",
     "usage_counts.linux_engine_tabs_adopted": "Times a tab Chromium opened on its own in a Linux window joined Ardia's tabs",
-    "usage_counts.linux_page_shortcut_keys_dropped_on_leaving": "Times a Linux window lost the keyboard while a shortcut taken from its page was still queued, so that shortcut ran with no keys held",
+    "usage_counts.linux_page_shortcut_keys_dropped_on_leaving": "Times a Linux window lost the keyboard while a shortcut taken from its page was still queued, and the keys held for that shortcut were dropped",
     "usage_counts.linux_page_shortcuts_taken": "Times a browser shortcut pressed while a Linux page had the keyboard ran Ardia's command instead of going to the page",
     "usage_counts.linux_page_unhandled_shortcuts_taken": "Times a shortcut pressed while a Linux page had the keyboard, and that the page left alone, ran Ardia's command instead of Chromium's",
     "usage_counts.linux_update_arch_instructions_opens": "Arch update guides opened from a pacman update alert",

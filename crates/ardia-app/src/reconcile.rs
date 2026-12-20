@@ -5660,7 +5660,7 @@ mod tests {
                 .take_linux_page_shortcut(engine_window, &press(0x09, "\t", ctrl))
         );
         let hold = hold_of(h.app.take_effects());
-        ardia_ui::UiHost::note_window_left_key(&*h.app, &h.window);
+        ardia_ui::UiHost::window_activation_changed(&*h.app, Some(&h.window));
         h.app.step_linux_page_hold(
             hold,
             crate::linux_page_keys::HoldStep::Activate {

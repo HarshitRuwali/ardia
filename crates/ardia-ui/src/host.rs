@@ -338,7 +338,6 @@ pub trait UiHost: Send + Sync + 'static {
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
     fn unregister_gpui_window(&self, window_id: WindowId);
     fn raise_window(&self, _window_id: WindowId) {}
-    fn note_window_left_key(&self, _window_id: &WindowId) {}
     fn settings_pane_shown(&self, _pane: Option<&'static str>) {}
 
     fn replace_note(&self, _tab_id: &TabId) -> Option<ReplaceNote> {
@@ -1119,7 +1118,7 @@ pub trait UiHost: Send + Sync + 'static {
         true
     }
 
-    fn window_activation_changed(&self) {}
+    fn window_activation_changed(&self, _left_key: Option<&WindowId>) {}
 
     fn watch_sidebar_edge(
         &self,

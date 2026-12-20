@@ -240,7 +240,7 @@ impl LittleSearchView {
     }
 
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.host.window_activation_changed();
+        self.host.window_activation_changed(None);
         if window.is_window_active() {
             self.was_active = true;
         } else if self.was_active {

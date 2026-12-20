@@ -53,6 +53,7 @@ class PageShortcutsTests(unittest.TestCase):
         self.assertIn('const ui::DomKey layout(static_cast<ui::DomKey::Base>(event.dom_key));', page)
         self.assertIn('layout.IsCharacter() &&', page)
         self.assertIn('ControlHidTheLayoutCharacter(event.unmodified_text[0],', page)
+        self.assertIn('static_cast<base_icu::UChar32>(layout.ToCharacter()), &character);', page)
         self.assertIn('key_event.Set("charactersIgnoringModifiers", std::move(character));', page)
 
     def test_the_host_asks_before_chromium_or_the_page_sees_the_key(self):
