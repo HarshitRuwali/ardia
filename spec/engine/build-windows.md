@@ -443,6 +443,7 @@ a Windows build needs.
 | `chromium-ardia-linux-layer.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-background-windows.patch` | applies (`linux,win`) | OS-neutral | Its `--ardia-background` check stays `IS_LINUX`, so it is inert on Windows; its launch-config half is `chromium-linux-launch-config.patch`, a `linux` line Windows doesn't take |
 | `chromium-linux-launch-config.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-process-singleton-kill.patch` | left out (`linux`) | OS-neutral | Linux only: Windows builds `process_singleton_win.cc` instead |
 | `chromium-linux-companion-browsers.patch` | applies (`linux,win`) | OS-neutral | Null hooks (`g_ardia_linux_companion_owner`, `-present_companion`, `-is_companion`, `-window_tab_count`) in `BrowserView`, the unload controller and permission prompts |
 | `chromium-linux-page-agent.patch` | applies (`linux,win`) | OS-neutral | `//ardia/win:page_agent` installs link handling and main-frame theme sampling in `ISOLATED_WORLD_ID_ARDIA_PAGE`. The Windows host binds `PageLinksHost` through `g_ardia_linux_page_host_binder` for watched tabs |
 | `chromium-linux-page-prompts.patch` | applies (`linux,win`) | OS-neutral | Null hooks for the autofill and password bubbles drawn by the shell; inert until the desktop host sets them |
