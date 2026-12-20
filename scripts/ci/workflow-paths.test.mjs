@@ -696,7 +696,7 @@ test("gpui.yml builds the Windows tests once, runs them in shards by the plan's 
     [
       ["window_icon::", "()", 7],
       ["foreign_window_shade::", '("--test-threads=1",)', 11],
-      ["window_frame::", '("--test-threads=1",)', 9],
+      ["window_frame::", '("--test-threads=1",)', 14],
       ["taskbar_icon::", '("--test-threads=1",)', 7],
       ["dialog::tests::", '("--include-ignored", "--test-threads=1")', 13],
       ["fast::layers::tests::a_knocked_out_shadow", "()", 1],
@@ -4043,4 +4043,28 @@ test("Linux engine cache keys depend on the matched TSV row digest rather than t
   assert.match(e.row_digest, /^table-[0-9a-f]{16}$/);
   assert.notEqual(d.row_digest, e.row_digest);
   assert.equal(f.row_digest, "none");
+});
+
+test("Engine CI covers PGO inputs and training never writes the shipping tree or promotes on a schedule", () => {
+  const ci = workflow("engine-ci.yml");
+  const triggers = triggerPaths(ci, "pull_request");
+  for (const path of ["engine/pgo-profiles.json", "engine/patches/build/pgo.py", "scripts/windows/engine/build-env.sh",
+    "scripts/engine/pgo/train.mjs", "scripts/engine/pgo/merge.mjs", "scripts/engine/pgo/test_pgo.py", "scripts/engine/pgo/pgo.test.mjs",
+    "scripts/benchmarks/desktop/pgo-train.mjs", "scripts/benchmarks/desktop/speedometer.mjs", "scripts/linux/runtime_files.py",
+    ".github/workflows/engine-pgo.yml"]) assert.ok(matched(triggers, path), path);
+  assert.match(ci, /unittest discover -s scripts\/engine\/pgo/);
+  assert.match(ci, /node --test scripts\/engine\/pgo\/\*\.test\.mjs/);
+  const { on, jobs, permissions } = YAML.parse(workflow("engine-pgo.yml"));
+  assert.deepEqual(Object.keys(on).sort(), ["schedule", "workflow_dispatch"]);
+  assert.deepEqual(on.workflow_dispatch.inputs.platform.options.sort(), ["linux-arm64", "linux-x64", "mac-arm64", "mac-x64", "win-arm64", "win-x64"]);
+  assert.equal(permissions.contents, "read");
+  assert.equal(on.workflow_dispatch.inputs.publish.default, false);
+  assert.equal(jobs.build.steps.find((s) => s.uses?.startsWith("useblacksmith/stickydisk@")).with.commit, "false");
+  const runs = (job) => jobs[job].steps.map((step) => step.run).join("\n");
+  assert.match(runs("build"), /pgo\.py check .*\$CHROMIUM_REF[\s\S]+tree\.sh instrument[\s\S]+stage\.py/);
+  assert.match(runs("train"), /node scripts\/engine\/pgo\/train\.mjs/);
+  assert.match(runs("merge"), /merge\.mjs[\s\S]+pgo\.py candidate[\s\S]+GITHUB_STEP_SUMMARY/);
+  assert.match(jobs.publish.if, /github\.event_name == 'workflow_dispatch' && inputs\.publish$/);
+  assert.match(runs("publish"), /pgo\.py verify[\s\S]+gh release upload/);
+  assert.doesNotMatch(runs("publish"), /--clobber/);
 });

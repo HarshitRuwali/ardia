@@ -1936,6 +1936,12 @@ longer reached from the GPUI app.
   so they never keep Ardia running.
 - `engine.cliTabTargets` answers each regular tab's DevTools target id (`DevToolsAgentHost::GetOrCreateFor`) and a
   page generation that rises when the id changes, as the Mac does; a tab without a committed page answers null.
+- **Showing a background tab.** `ardia browse tab <id> --show` sends CDP `Target.activateTarget`, which reaches
+  `BrowserView::Activate` on the hosted page's browser. While the GPUI app runs, `LinuxAppHost` answers that and
+  `Show()` through `g_ardia_linux_present_companion`: it sends the app the `activation` bridge event for the active
+  tab, the event macOS sends from `ActivateContents`, and never maps or activates the parked page window itself.
+  The app selects the tab, raises its window and attaches the page at the window's page size. Calls that don't
+  activate (`ShowInactive`, bounds, minimize, fullscreen) keep Chromium's behaviour.
 - **Unverified.** None of it has run in a built engine. Whether a page in a never-mapped window paints for
   screenshots is unknown.
 
@@ -2095,7 +2101,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
 - **The page menu's search item.** Chrome's own page menu searches with Chrome's default engine, so
   GPUI sends `setDefaultSearchEngine` through `engine.op` at startup and when the search settings change.
   It carries the same `name`, `keyword` and `url` as the legacy shell's `search.setEngineName` and
-  `ac_linux_search_engines.cc` makes it Chrome's default in every regular profile, including ones loaded later.
+  `ac_desktop_search_engines.cc` (shared with Windows) makes it Chrome's default in every regular profile, including ones loaded later.
   "Search … for" then names and uses the same engine as the command bar, custom engines included.
   - A Chrome search engine (one with a search-terms placeholder) with the same name and host is selected as is.
     Otherwise one Ardia-owned engine is added or updated, with `%s` turned into `{searchTerms}`, and it's removed
@@ -2238,18 +2244,9 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     `SurroundingTextTracker` sees a password client's text only as a same-length mask, which keeps delete-surrounding
     offsets right. Outside Chromium, libwayland's message buffers, the compositor and the input method itself still
     hold their own copies.
-  - `scripts/linux/password-heap-check.mjs` types random passwords into the real dialog of a package under Xvfb and
-    scans the browser process's memory, as UTF-8 and UTF-16: while typed the password must exist exactly once, text
-    typed over or erased must be gone while the dialog is still open, and nothing may be left once it closes. With
-    `--wayland` it runs under sway and also acts as the seat's input method (`wayland-input-method.mjs`, the
-    zwp_input_method_v2 wire protocol in Node). It commits one password whole, composes one and commits it, and
-    composes one it then abandons; all three mix ASCII with accented and CJK letters. While that composition is open,
-    the scan must find each of the three somewhere in the browser process's memory as UTF-16. That shows each reached
-    the browser, not which allocation holds it: a committed string could match an earlier preedit copy. Missing
-    evidence gives `ime-not-delivered` once the flow checks pass (a wrong answer or a non-password field purpose gives
-    `flows-wrong` first). The abandoned one must be gone once it's dropped. A run that can't seed its profile, bind
-    the input method or start Ardia reports `setup-failed`, an error after setup reports `run-failed`, and every
-    failure to finish exits 2, never 1.
+  - `scripts/linux/reauth-check.mjs` drives this dialog in CI's tarball and AppImage under the GPUI app
+    ([linux-ci.md](linux-ci.md) › Reauth check). No check scans the browser's memory for copies of a typed password:
+    `password-heap-check.mjs` drove the engine-hosted shell and was retired with it in #6112.
   - Wrong passwords back off 2 s, 5 s, 30 s, then 60 s. The grant window and supersession are polkit's.
   - `ProbeReauth` reports such a system as available (`loginPassword`), and `reauth.requested` says which method ran.
 - **Secret routes.**
@@ -2572,8 +2569,7 @@ Mac leaves `source` out too when it doesn't know.
   convey no permission to switch workspaces. Background launches request no activation.
 - **What the shell takes** (`ShellTakesLaunch` in `ac_linux_open_urls.cc`, no Chromium in it): 1 to 64 valid `http`,
   `https` or `file` URLs of at most 32 KiB each. Anything else stays with Chromium, which opens it as before and the
-  window adopts the tab (`unclaimedTabs.ts`): another scheme, a launch with `--incognito`, `--new-window`, `--app`,
-  `--app-id`, `--kiosk`, `--guest`, `--headless`, `--no-startup-window`, `--silent-launch`, `--profile-directory` or
+  window adopts the tab (`unclaimedTabs.ts`): another scheme, a launch with `--app`, `--app-id`, `--kiosk`, `--guest`, `--headless`, `--no-startup-window`, `--silent-launch`, `--profile-directory` or
   `--profile-email`, a background instance (`ARDIA_BACKGROUND`), and a running Ardia with no regular browser window
   (only private or utility windows).
 - **At launch.** The URLs are taken off the command line Chromium starts from (`LinuxLaunchWithoutUrls` keeps the
@@ -2584,8 +2580,10 @@ Mac leaves `source` out too when it doesn't know.
   `crates/ardia-app/src/launch_open.rs`): once the restored windows are up, `--incognito` opens an Ardia private window
   holding all the launch's links, which never reach a regular window or Little Ardia, and `--new-window` with links
   opens them all in a new window after `tab.opening` decides its first link, as for a link from another app. A second
-  launch with either switch into a running Ardia still opens nothing; that needs the engine to pass them on (#6810,
-  #9596).
+  launch with either switch reaches a running Ardia through Chromium's singleton. `ShellWindowFor`
+  (`ac_linux_open_urls.cc`) turns it into a window request with `private` set for `--incognito` and the launch's links
+  (the same 1 to 64 links the shell takes), and the app opens that window the same way. Windows passes the switches on
+  in its `relaunch` event (`private`, `newWindow`).
 - **Delivery.** Links wait natively (at most 256) until a regular browser window says it listens
   (`ArdiaShell.listenForOpenURLs`, which `openUrls.ts` sends once the shared listener is registered). They go as one
   event to the listening window that was active most recently; private and utility windows are never chosen and
@@ -2818,7 +2816,7 @@ prerequisite for naming the Linux executable `ardia`.
   belongs to another user or another process, it refused, it sent an invalid reply, it didn't answer or open in time, it
   quit, a switch needs a launch of its own, or the links were more than 64 or not ones it takes from another app) and
   exits `PROFILE_IN_USE` (21); it never opens the profile.
-- **A bare launch through Chromium's singleton.** The app library adds `--no-startup-window` to every launch, and the
+- **A window launch through Chromium's singleton.** The app library adds `--no-startup-window` to every launch, and the
   singleton hands that command line to the running browser, so stock Chromium would open nothing. Ardia marks the
   switch it adds with `--ardia-added-no-startup-window`. `ProcessCmdLineImpl` (`chromium-linux-open-urls.patch`) drops
   the marked switch for a launch that names a web app (`ChromiumOpensWebApp`: a nonempty `--app-id`, or an `--app` URL
@@ -2828,12 +2826,13 @@ prerequisite for naming the Linux executable `ardia`.
   `--no-startup-window` without the marker. Wrappers that reuse Chromium's arguments must remove
   `--ardia-added-no-startup-window` when requesting explicit suppression.
 
-  A bare launch forwarded to a running app-library instance takes a separate path. `TakeLinuxLaunchUrls`
-  ignores `--no-startup-window` with or without the marker when checking for a shell window request.
-  If `ShellOpensWindowFor` accepts the launch, the app host emits the `openWindow` bridge event. The app brings
-  back the last window it kept
-  when no main window is open, or opens a new one when one is. A hidden (`ARDIA_BACKGROUND`) instance keeps Chromium's
-  path.
+  A bare launch, or one with `--incognito` or `--new-window` and links the shell takes, forwarded to a running
+  app-library instance takes a separate path. `TakeLinuxLaunchUrls` ignores `--no-startup-window` with or without the
+  marker when checking for a shell window request. If `ShellWindowFor` (`ac_linux_open_urls.cc`) accepts the launch,
+  the app host emits the `openWindow` bridge event with `private` and `urls` (at most 16 requests wait). A bare one
+  brings back the last window the app kept when no main window is open, or opens a new one when one is; one with a
+  switch opens a private or new window holding its links, the way a launch with that switch does at start. A hidden
+  (`ARDIA_BACKGROUND`) instance keeps Chromium's path.
 - **The last window.** Linux has no Dock to bring a windowless Ardia back from, so when the last GPUI window closes
   (browser windows and Settings or Import alike) and the session holds no window, Ardia quits through its own quit,
   keeping the closed window to reopen at the next launch. The shell checks GPUI's windows when it handles the check,

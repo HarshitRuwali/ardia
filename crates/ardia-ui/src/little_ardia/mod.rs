@@ -1319,7 +1319,7 @@ impl LittleArdiaWindowView {
             titled_by_desktop: crate::window::caption_buttons::titled_by_desktop(window),
             page_full_screen: false,
             has_sidebar: false,
-            field_hidden: false,
+            address: crate::window::layout::AddressChrome::Field,
             window_radius,
             window_edge_radius: window_corner.current,
         });
@@ -1649,8 +1649,13 @@ impl LittleArdiaWindowView {
                 )
             })
             .when_some(popup, |this, popup| {
-                let card =
-                    crate::popovers::extensions::extension_popup(&chrome, &popup, width, body);
+                let card = crate::popovers::extensions::extension_popup(
+                    &chrome,
+                    &popup,
+                    width,
+                    window.scale_factor(),
+                    body,
+                );
                 this.child(deferred(card).with_priority(overlay_layers::POPOVER_PRIORITY))
             })
             .when_some(toast_layer, |this, toasts| {
