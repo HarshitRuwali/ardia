@@ -42,7 +42,8 @@ impl NewTabTrail {
                 continue;
             }
             let planned = plan(trail);
-            if planned.field_width - later >= floor {
+            let unfolded = later <= 0.0 || planned.navigation_left.is_none();
+            if unfolded && planned.field_width - later >= floor {
                 return planned;
             }
         }

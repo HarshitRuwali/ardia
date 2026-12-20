@@ -2520,6 +2520,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_update_never_keeps_a_new_tab_plan_that_folds_the_navigation() {
+        use crate::sidebar::EmptyFieldButtons;
+        use crate::sidebar::update_button::{GAP, HEIGHT};
+        let regular = NewTabTrail {
+            menus: EmptyFieldButtons {
+                bookmarks: true,
+                extensions: true,
+            },
+            incognito_cue: false,
+        };
+        let folds_with_bookmarks = |trail: NewTabTrail| {
+            let mut plan = plan(&toolbar::REGULAR, 900.0, 10.0, true, false, 5, trail);
+            if trail.menus.bookmarks {
+                plan.navigation_left = Some(0.0);
+            }
+            plan
+        };
+        let beside_update = regular.fitted(HEIGHT + GAP, folds_with_bookmarks);
+        assert_eq!(beside_update.navigation_left, None);
+        assert!(!beside_update.items.bookmarks && beside_update.items.overflow);
+        let alone = regular.fitted(0.0, folds_with_bookmarks);
+        assert!(
+            alone.items.bookmarks,
+            "without an update a folded plan stays"
+        );
+    }
+
+    #[test]
     fn a_private_new_tab_drops_its_menus_before_later_buttons_squeeze_the_cue() {
         use crate::sidebar::EmptyFieldButtons;
         let private = NewTabTrail {
