@@ -395,9 +395,11 @@ impl AppCoordinator {
             let listed = state
                 .window(window.as_str())
                 .ok_or("that window is closing")?;
-            if listed.tab_ids.iter().any(|tab| {
-                !self.same_chromium_profile(self.engine_profile_of(tab), profile)
-            }) {
+            if listed
+                .tab_ids
+                .iter()
+                .any(|tab| !self.same_chromium_profile(self.engine_profile_of(tab), profile))
+            {
                 return Err("that window also holds another profile's tabs".into());
             }
         }
@@ -414,7 +416,8 @@ impl AppCoordinator {
                 .filter(|known| known.certain && known.owner.is_private())
                 .map(|known| known.owner)
         };
-        held == named || private_owner(held).is_some_and(|owner| private_owner(named) == Some(owner))
+        held == named
+            || private_owner(held).is_some_and(|owner| private_owner(named) == Some(owner))
     }
 
     pub(crate) fn place_adopted_extension_tabs(&self) {
