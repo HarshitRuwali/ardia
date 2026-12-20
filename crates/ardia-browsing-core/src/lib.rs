@@ -14,9 +14,11 @@
 pub mod adaptive_dark;
 pub mod air_traffic;
 pub mod archive;
+pub mod capabilities;
 pub mod duplicates;
 pub mod features;
 pub mod history;
+pub mod tab_groups;
 pub mod text;
 pub mod theme_edit;
 pub mod url;
