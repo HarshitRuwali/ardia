@@ -2116,7 +2116,12 @@ impl BrowserEngine for MockBrowserEngine {
                     if entry.info.has_dev_tools != open {
                         entry.info.has_dev_tools = open;
                         if let Some(window) = window {
-                            events.push(EngineEvent::DevToolsChanged { window, tab, open });
+                            events.push(EngineEvent::DevToolsChanged {
+                                window,
+                                tab,
+                                open,
+                                panel: None,
+                            });
                         }
                     }
                 }
@@ -3173,7 +3178,8 @@ mod tests {
         assert!(drained.contains(&EngineEvent::DevToolsChanged {
             window,
             tab,
-            open: true
+            open: true,
+            panel: None,
         }));
         assert!(
             drained

@@ -5547,7 +5547,8 @@ mod tests {
             EngineEvent::DevToolsChanged {
                 window,
                 tab,
-                open: true
+                open: true,
+                panel: None,
             }
         );
         assert!(matches!(
@@ -6410,7 +6411,8 @@ mod tests {
             EngineEvent::DevToolsChanged {
                 window: other,
                 tab,
-                open: true
+                open: true,
+                panel: None,
             }
         );
         assert_eq!(engine.rejected_host_input(), 0);

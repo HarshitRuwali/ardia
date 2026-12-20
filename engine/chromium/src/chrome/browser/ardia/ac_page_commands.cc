@@ -5,6 +5,7 @@
 
 #include "ardia/core/ac_host_visibility.h"
 #include "base/functional/bind.h"
+#include "base/json/json_writer.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
@@ -12,6 +13,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/devtools/devtools_toggle_action.h"
+#include "chrome/browser/devtools/devtools_ui_bindings.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -31,6 +33,7 @@
 #include "components/find_in_page/find_types.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/zoom/page_zoom.h"
 #include "components/zoom/zoom_controller.h"
@@ -213,9 +216,30 @@ bool ExecuteChromeCommand(BrowserWindowInterface* browser, int command_id) {
   return browser && chrome::ExecuteCommand(browser, command_id);
 }
 
+void SelectDevToolsPanel(content::WebContents* contents,
+                         std::string_view panel) {
+  Profile* profile =
+      Profile::FromBrowserContext(contents->GetBrowserContext());
+  ScopedDictPrefUpdate preferences(profile->GetPrefs(),
+                                   prefs::kDevToolsPreferences);
+  preferences->Set("panel-selected-tab",
+                   base::WriteJson(base::Value(panel)).value_or(std::string()));
+  DevToolsWindow* window =
+      DevToolsWindow::GetInstanceForInspectedWebContents(contents);
+  if (DevToolsUIBindings* bindings =
+          window ? DevToolsUIBindings::ForWebContents(
+                       window->GetDevToolsWebContents())
+                 : nullptr) {
+    bindings->CallClientMethod("DevToolsAPI", "showPanel", base::Value(panel));
+  }
+}
+
 void ShowDevTools(content::WebContents* contents, std::string_view panel) {
   if (!contents) {
     return;
+  }
+  if (panel == "network") {
+    SelectDevToolsPanel(contents, panel);
   }
   const int command_id = panel == "console"   ? IDC_DEV_TOOLS_CONSOLE
                         : panel == "inspect" ? IDC_DEV_TOOLS_INSPECT

@@ -94,6 +94,7 @@ pub enum EngineEvent {
         window: EngineWindowId,
         tab: EngineTabId,
         open: bool,
+        panel: Option<String>,
     },
     FullscreenChanged {
         window: EngineWindowId,

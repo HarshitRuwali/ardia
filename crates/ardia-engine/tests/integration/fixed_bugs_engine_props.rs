@@ -152,6 +152,7 @@ proptest! {
             window: win,
             tab,
             open: false,
+            panel: None,
         });
         bus.publish(EngineEvent::Download(DownloadEvent::Changed {
             profile: Some("Default".into()),

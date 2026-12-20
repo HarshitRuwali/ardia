@@ -255,10 +255,12 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         }
         "devToolsChanged" => {
             let (window, tab) = in_window()?;
+            let open = flag(event, "open");
             EngineEvent::DevToolsChanged {
                 window,
                 tab,
-                open: flag(event, "open"),
+                open,
+                panel: optional_text(event, "panel").filter(|_| open),
             }
         }
         "fullscreen" => {
@@ -592,6 +594,29 @@ mod tests {
 
     fn decoded(value: Value) -> Option<EngineEvent> {
         decode_bridge_event(&value.to_string())
+    }
+
+    #[test]
+    fn devtools_changes_carry_the_shown_panel_only_while_open() {
+        for (open, panel, expected) in [
+            (true, json!("network"), Some("network")),
+            (true, json!(""), None),
+            (true, json!(7), None),
+            (false, json!("console"), None),
+        ] {
+            let event =
+                json!({"event":"devToolsChanged","window":1,"tab":2,"open":open,"panel":panel});
+            let panel = expected.map(str::to_owned);
+            assert_eq!(
+                decoded(event),
+                Some(EngineEvent::DevToolsChanged {
+                    window: window(1),
+                    tab: tab(2),
+                    open,
+                    panel
+                })
+            );
+        }
     }
 
     #[test]
