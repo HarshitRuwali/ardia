@@ -34,6 +34,14 @@ impl UiHost for AppCoordinator {
         super::new_tab::dispatch(self, action);
     }
 
+    fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
+        let me = self.weak();
+        Box::new(move |action, commits| {
+            me.upgrade()
+                .is_some_and(|me| me.dispatch_quietly_if(action, commits).is_some())
+        })
+    }
+
     fn dispatch_new_tab(
         &self,
         window: WindowId,

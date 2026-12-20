@@ -302,7 +302,7 @@ impl AppCoordinator {
                 Ok(answer) => {
                     let after = me.store().snapshot().downloads.clone();
                     let items = listed_items(&answer);
-                    let through = listed_through(&items);
+                    let through = listed_through(&answer, &items);
                     let (mut added, mut hidden) = (0, 0);
                     for item in items.into_iter().rev() {
                         if !std::sync::Arc::ptr_eq(&before, &after)
@@ -350,7 +350,10 @@ impl AppCoordinator {
     }
 }
 
-pub fn listed_through(items: &[DownloadItem]) -> Option<f64> {
+pub fn listed_through(answer: &Value, items: &[DownloadItem]) -> Option<f64> {
+    if answer.get("historyLoaded").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
     items
         .iter()
         .filter(|item| !item.off_the_record && item.state != "downloading")
@@ -601,18 +604,31 @@ mod tests {
 
     #[test]
     fn only_rows_that_ended_mark_how_far_the_engine_was_listed() {
-        let items = listed_items(&json!({ "downloads": [
+        let loaded = json!({ "historyLoaded": true, "downloads": [
             { "id": "live", "state": "downloading", "startTime": 900.0 },
             { "id": "done", "state": "finished", "startTime": 500.0 },
             { "id": "gone", "state": "cancelled", "startTime": 700.0 },
             { "id": "private", "state": "failed", "startTime": 800.0, "offTheRecord": true },
-        ] }));
-        assert_eq!(listed_through(&items), Some(700.0));
-        assert_eq!(
-            listed_through(&items[..1]),
-            None,
-            "an answer before the history loads holds only live rows"
-        );
+        ] });
+        let items = listed_items(&loaded);
+        assert_eq!(listed_through(&loaded, &items), Some(700.0));
+        assert_eq!(listed_through(&loaded, &items[..1]), None);
+    }
+
+    #[test]
+    fn a_listing_marks_nothing_until_the_engine_says_its_history_loaded() {
+        let early = json!({ "downloads": [
+            { "id": "this-session", "state": "finished", "startTime": 200.0 },
+        ] });
+        let items = listed_items(&early);
+        assert_eq!(listed_through(&early, &items), None, "an engine that doesn't say");
+        let mut loading = early.clone();
+        loading["historyLoaded"] = json!(false);
+        assert_eq!(listed_through(&loading, &items), None, "history still loading");
+        loading["historyLoaded"] = json!("true");
+        assert_eq!(listed_through(&loading, &items), None, "not a bool");
+        loading["historyLoaded"] = json!(true);
+        assert_eq!(listed_through(&loading, &items), Some(200.0));
     }
 
     #[test]

@@ -32,7 +32,7 @@ fn launch(dir: &std::path::Path, history: &Arc<Mutex<Vec<Value>>>) -> Harness {
     engine.run_with_args(&[]).expect("the mock starts");
     let listed = history.clone();
     engine.set_service_handler("ac_downloads_list", move |_, _| {
-        Ok(json!({ "downloads": *listed.lock() }))
+        Ok(json!({ "downloads": *listed.lock(), "historyLoaded": true }))
     });
     let kept = history.clone();
     engine.set_service_handler("ac_downloads_command", move |_, args| {
@@ -162,4 +162,66 @@ fn removed_and_cleared_downloads_leave_the_engine_too_so_the_next_launch_matches
         [guid(9)],
         "only what was downloaded after the clear"
     );
+}
+
+#[test]
+fn a_listing_before_the_engine_history_loads_never_hides_the_older_history() {
+    let dir = tempfile::tempdir().expect("dir");
+    let history = Arc::new(Mutex::new(vec![row(5)]));
+    let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let h = launch(dir.path(), &history);
+    let listed_now = history.clone();
+    let ready = loaded.clone();
+    h.engine.set_service_handler("ac_downloads_list", move |_, _| {
+        let history_loaded = ready.load(std::sync::atomic::Ordering::SeqCst);
+        Ok(json!({ "downloads": *listed_now.lock(), "historyLoaded": history_loaded }))
+    });
+    relist_after_lost_events(&h);
+    settle(&h, |h| listed(h) == [guid(5)], "this session's download never came");
+    assert!(
+        h.state().downloads.engine_listed().is_empty(),
+        "a listing before the history loads marks nothing"
+    );
+    history.lock().push(row(1));
+    loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+    relist_after_lost_events(&h);
+    settle(
+        &h,
+        |h| listed(h).len() == 2,
+        "the history older than this session's download was hidden",
+    );
+    assert_eq!(listed(&h), [guid(5), guid(1)]);
+    assert!(!h.state().downloads.engine_listed().is_empty());
+}
+
+#[test]
+fn a_download_moved_to_the_trash_leaves_the_engine_unless_its_row_changed_first() {
+    let dir = tempfile::tempdir().expect("dir");
+    let history = Arc::new(Mutex::new((0..3).map(row).collect::<Vec<_>>()));
+    let h = launch(dir.path(), &history);
+    settle(
+        &h,
+        |h| listed(h).len() == 3,
+        "the engine's history never reached the list",
+    );
+    let changed = ardia_ui::UiHost::conditional_dispatch(h.app.as_ref());
+    assert!(!changed(
+        Action::RemoveDownload { id: guid(1) },
+        Box::new(|_| false)
+    ));
+    for _ in 0..8 {
+        h.pump();
+    }
+    assert_eq!(history.lock().len(), 3, "a row that changed stays in the engine");
+    let trashed = ardia_ui::UiHost::conditional_dispatch(h.app.as_ref());
+    assert!(trashed(
+        Action::RemoveDownload { id: guid(1) },
+        Box::new(|state| state.downloads.get(&guid(1)).is_some())
+    ));
+    settle(
+        &h,
+        |_| history.lock().iter().all(|row| row["id"] != guid(1)),
+        "the engine kept a download moved to the Trash",
+    );
+    assert_eq!(listed(&h), [guid(2), guid(0)]);
 }
