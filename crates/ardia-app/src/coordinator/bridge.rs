@@ -95,6 +95,20 @@ pub struct TabIcon {
     pub theme: Option<IconTheme>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FirstPage {
+    #[default]
+    Pending,
+    Committed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PageOrigin {
+    #[default]
+    OwnLoad,
+    EngineCopy,
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct EngineTabState {
     pub applied: Option<Applied>,
@@ -106,6 +120,7 @@ pub(crate) struct EngineTabState {
     pub theme_stale: bool,
     pub focused_link_frame: Option<String>,
     pub home: super::TabHomeState,
+    pub first_page: FirstPage,
 }
 
 #[derive(Default)]
@@ -117,6 +132,7 @@ pub(crate) struct TabRuntime {
     pub launch_card: bool,
     pub closing: bool,
     pub scrolled_down: bool,
+    pub page_origin: PageOrigin,
     pub back_to_new_tab: bool,
     pub new_tab_shown: Option<(String, String, Option<String>)>,
     pub action_states: Option<Arc<crate::extensions::TabActions>>,
@@ -149,6 +165,10 @@ impl Bridge {
         static EMPTY: std::sync::LazyLock<TabRuntime> =
             std::sync::LazyLock::new(TabRuntime::default);
         self.tab_runtime.get(tab).unwrap_or_else(|| &EMPTY)
+    }
+
+    pub(crate) fn note_first_page(&mut self, tab: &TabId, first_page: FirstPage) {
+        self.runtime_mut(tab).engine.first_page = first_page;
     }
 
     pub(crate) fn runtime_mut(&mut self, tab: &TabId) -> &mut TabRuntime {
@@ -204,7 +224,7 @@ pub struct Bridge {
     pub profiles: ProfileMap,
     pub profile_keys: HashMap<ProfileId, String>,
     pub profile_paths: HashMap<ProfileId, String>,
-    pub profile_waits: HashMap<ProfileId, u64>,
+    pub profile_waits: super::profile_waits::ProfileWaits,
     pub(crate) profile_load_waiters: HashMap<ProfileId, Vec<crate::installed_apps::Deferred>>,
     pub next_profile_wait: u64,
     pub profile_generations: HashMap<ProfileId, u64>,
@@ -249,7 +269,6 @@ pub struct Bridge {
     pub(crate) windows_installer: Option<(u64, crate::windows_updates::Held)>,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
-    pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub deferred_activate: HashMap<WindowId, (EngineWindowId, EngineTabId, TabId, u64)>,
     pub tab_switches: HashMap<WindowId, TabSwitchTicket>,
@@ -287,7 +306,6 @@ pub struct Bridge {
     pub program_control: crate::program_control::ProgramControlBook,
     pub handoffs: crate::handoff::HandoffBook,
     pub cli_active_tab: crate::cli_active_tab::SentActive,
-    pub control_gate: Arc<crate::control_doorbell::ControlGate>,
     pub prompts: PromptBook,
     pub install_icons: HashSet<String>,
     pub site: crate::site::SiteBook,
@@ -342,6 +360,7 @@ pub struct Bridge {
     pub unattached: HashMap<WindowId, (u64, ardia_engine::Rect)>,
     pub menu_signature: Option<u64>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
+    pub(crate) pin_links: HashMap<u64, (crate::links::LinkTab, Vec<crate::links::Batch>)>,
     pub pin_moves: Vec<futures::channel::oneshot::Sender<()>>,
     pub tab_pictures: crate::tab_pictures::TabPictures,
     pub capture: crate::capture::Captures,
