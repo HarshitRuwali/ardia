@@ -621,10 +621,18 @@ mod tests {
             { "id": "this-session", "state": "finished", "startTime": 200.0 },
         ] });
         let items = listed_items(&early);
-        assert_eq!(listed_through(&early, &items), None, "an engine that doesn't say");
-        let mut loading = early.clone();
+        assert_eq!(
+            listed_through(&early, &items),
+            None,
+            "an engine that doesn't say"
+        );
+        let mut loading = early;
         loading["historyLoaded"] = json!(false);
-        assert_eq!(listed_through(&loading, &items), None, "history still loading");
+        assert_eq!(
+            listed_through(&loading, &items),
+            None,
+            "history still loading"
+        );
         loading["historyLoaded"] = json!("true");
         assert_eq!(listed_through(&loading, &items), None, "not a bool");
         loading["historyLoaded"] = json!(true);

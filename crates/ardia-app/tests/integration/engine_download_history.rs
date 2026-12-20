@@ -172,12 +172,17 @@ fn a_listing_before_the_engine_history_loads_never_hides_the_older_history() {
     let h = launch(dir.path(), &history);
     let listed_now = history.clone();
     let ready = loaded.clone();
-    h.engine.set_service_handler("ac_downloads_list", move |_, _| {
-        let history_loaded = ready.load(std::sync::atomic::Ordering::SeqCst);
-        Ok(json!({ "downloads": *listed_now.lock(), "historyLoaded": history_loaded }))
-    });
+    h.engine
+        .set_service_handler("ac_downloads_list", move |_, _| {
+            let history_loaded = ready.load(std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({ "downloads": *listed_now.lock(), "historyLoaded": history_loaded }))
+        });
     relist_after_lost_events(&h);
-    settle(&h, |h| listed(h) == [guid(5)], "this session's download never came");
+    settle(
+        &h,
+        |h| listed(h) == [guid(5)],
+        "this session's download never came",
+    );
     assert!(
         h.state().downloads.engine_listed().is_empty(),
         "a listing before the history loads marks nothing"
@@ -212,7 +217,11 @@ fn a_download_moved_to_the_trash_leaves_the_engine_unless_its_row_changed_first(
     for _ in 0..8 {
         h.pump();
     }
-    assert_eq!(history.lock().len(), 3, "a row that changed stays in the engine");
+    assert_eq!(
+        history.lock().len(),
+        3,
+        "a row that changed stays in the engine"
+    );
     let trashed = ardia_ui::UiHost::conditional_dispatch(h.app.as_ref());
     assert!(trashed(
         Action::RemoveDownload { id: guid(1) },
