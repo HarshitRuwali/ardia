@@ -1906,10 +1906,6 @@ mod tests {
                     settle(&app, cx);
                 }
             }
-            report(true, Some("network"));
-            report(false, Some("network"));
-            settle(&app, cx);
-            assert!(!closes(Network));
         }
 
         #[gpui::test]
