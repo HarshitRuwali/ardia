@@ -1,5 +1,5 @@
 name: Save Rust cache
-description: Records source timestamps, prunes artifacts and saves Cargo under the key rust-env restores. Same-repo Blacksmith PRs save their own key only if both main's matching lock and the PR key missed. Main uses a UTC window (daily by default) on GitHub-hosted runners or the source tree with a 6-hour fallback on Blacksmith.
+description: Records source timestamps, prunes artifacts and saves Cargo under the key rust-env restores. Same-repo Blacksmith PRs save their own key only if both main's matching lock and the PR key missed. Main uses the Rust source tree for Clippy and default Blacksmith jobs, and a UTC window for other GitHub-hosted jobs or whenever cache_window_hours is set on Blacksmith.
 inputs:
   key_prefix:
     required: true
@@ -38,16 +38,9 @@ runs:
         fi
         if [ "$RUNNER_OS" = macOS ]; then
           find target/debug/build -type d -path '*/out/*.dSYM' -prune -exec rm -rf {} + 2>/dev/null || true
-          if [ -d target/debug/build ]; then
-            du -sk target/debug/build/* 2>/dev/null | sort -rn | sed -n '1,12p' || true
-          fi
         elif [ "$RUNNER_OS" = Windows ]; then
           rm -f target/debug/*.d target/debug/*.rcgu.o target/debug/*.rcgu.obj || true
         fi
-        if [ "$RUNNER_OS" = macOS ] || [ "$RUNNER_OS" = Windows ]; then
-          du -sh ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db target/debug/* target/debug/.fingerprint 2>/dev/null || true
-        fi
-        du -sh target 2>/dev/null || true
     - name: Record GPUI Metal inputs
       if: runner.os == 'macOS' && inputs.save == 'true' && inputs.metal_stamp != ''
       shell: bash
@@ -68,8 +61,21 @@ runs:
         python_cmd=python3
         if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
         "$python_cmd" -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$TIMES_FILE" --crates "$SCOPED_CRATES"
+    - name: Compress native macOS artifacts with long-distance matching
+      if: runner.os == 'macOS' && inputs.save == 'true' && startsWith(inputs.key_prefix, 'gpui-macos-v3-')
+      shell: bash
+      run: |
+        bin="$RUNNER_TEMP/gpui-macos-zstd"
+        mkdir -p "$bin"
+        printf '%s\n' '#!/bin/bash' 'exec zstd -T0 --long=27 "$@"' > "$bin/zstdmt"
+        chmod +x "$bin/zstdmt"
+        echo "$bin" >> "$GITHUB_PATH"
     - if: inputs.save == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ inputs.cache_path }}
         key: ${{ inputs.key_prefix }}-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, inputs.lock) || inputs.main_scope }}
+    - name: Restore default compression for subsequent caches
+      if: always() && runner.os == 'macOS' && inputs.save == 'true' && startsWith(inputs.key_prefix, 'gpui-macos-v3-')
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/gpui-macos-zstd/zstdmt"
