@@ -204,6 +204,112 @@ install which
                     self.assertIn('--setopt=minrate=16384', line)
                     self.assertTrue(line.endswith((' install findutils', ' install which')))
 
+    def run_install(self, scratch, stubs, *packages, **env):
+        command = stubs + """
+source "$1" rpm
+eval "${after:-}"
+sleep() { echo "sleep $1" >> calls; SECONDS=$((SECONDS + $1 + ${slow:-0})); }
+status=0
+install "${@:2}" || status=$?
+echo "status=$status failure=$install_failure"
+"""
+        result = subprocess.run([shutil.which('bash'), '-c', command, 'test', HERE / 'install-test-deps.sh', *packages],
+                                cwd=scratch, env=dict(PATH=scratch, ARDIA_TOOLS_READY='1', **env), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = pathlib.Path(scratch) / 'calls'
+        return result.stdout, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_dnf_retries_only_failed_downloads(self):
+        dnf = """
+dnf() {
+  local count=0
+  [ ! -f count ] || count=$(<count)
+  echo $((count + 1)) > count
+  echo "$*" >> calls
+  (( count >= failures )) && return 0
+  echo "$message" >&2
+  return 1
+}
+"""
+        curl_23 = ('Failed to download metadata (metalink: "https://mirrors.fedoraproject.org/metalink?repo=fedora-43&arch=x86_64") for repository "fedora": '
+                   'Download failed: Curl error (23): Failed writing received data to disk/application')
+        for message, failures, modes, status, failure in (
+            (curl_23, 0, ['first'], 0, ''),
+            (curl_23, 1, ['first', 'sleep 5', 'retry'], 0, ''),
+            (curl_23, 9, ['first', 'sleep 5', 'retry', 'sleep 15', 'retry', 'sleep 30', 'retry'], 1, 'network'),
+            ("Error: Failed to download metadata for repo 'baseos': Cannot prepare internal mirrorlist: Curl error (6): Could not resolve hostname", 1,
+             ['first', 'sleep 5', 'retry'], 0, ''),
+            ('Failed to resolve the transaction:\nNo match for argument: libgone.so.1', 9, ['first'], 1, 'dependencies'),
+            (f'{curl_23}\nError: Unable to find a match: libgone.so.1', 9, ['first'], 1, 'dependencies'),
+            (f'{curl_23}\nProblem: nothing provides libgone.so.1 needed by ardia', 9, ['first'], 1, 'dependencies'),
+            (f'{curl_23}\nNo match for argument: libgone.so.1', 9, ['first'], 1, 'dependencies'),
+            ('Failed to download metadata: Zchunk error: Error writing data: No space left on device', 9, ['first'], 1, 'disk'),
+            ('Transaction failed: Rpm transaction failed.', 9, ['first'], 1, 'dependencies'),
+        ):
+            with self.subTest(message=message, failures=failures), tempfile.TemporaryDirectory() as scratch:
+                output, calls = self.run_install(scratch, dnf, 'libgtk-3.so.0()(64bit)', '(curl or curl-minimal)', message=message, failures=str(failures))
+                self.assertEqual([line if line.startswith('sleep') else 'retry' if line.startswith('--refresh ') else 'first' for line in calls], modes)
+                self.assertIn(f'status={status} failure={failure}\n', output)
+                self.assertEqual(message in output, failures > 0)
+                for line in calls:
+                    if not line.startswith('sleep'):
+                        self.assertTrue(line.endswith(' install libgtk-3.so.0()(64bit) (curl or curl-minimal)'))
+
+    def test_every_dnf_container_downloads_metadata_without_zchunk(self):
+        for name in ('install-test-deps.sh', 'rpm-install-test.sh'):
+            settings = [line for line in (HERE / name).read_text().splitlines() if 'retries=' in line and '/etc/dnf/dnf.conf' in line]
+            self.assertEqual(len(settings), 1, name)
+            self.assertIn(' zchunk=False ', settings[0], name)
+
+    def test_the_rpm_check_says_why_dependencies_were_not_installed(self):
+        script = (HERE / 'rpm/install-check.sh').read_text()
+        block = script[script.index('unresolved() {\n'):script.index('echo "ok   dependencies resolve')]
+        for failing, kind, installs, message in (
+            ('libneeded', 'network', 1, "FAIL dnf could not download from the distribution's repositories, so the dependencies were not checked"),
+            ('libneeded', 'disk', 1, 'FAIL dnf ran out of disk space, so the dependencies were not checked'),
+            ('libneeded', 'dependencies', 1, 'FAIL the dependencies do not resolve on dnf'),
+            ('libwanted', 'network', 2, "FAIL dnf could not download from the distribution's repositories, so the dependencies were not checked"),
+            ('libwanted', 'dependencies', 4, 'FAIL the recommended dependency libwanted does not resolve on dnf'),
+        ):
+            with self.subTest(failing=failing, kind=kind), tempfile.TemporaryDirectory() as scratch:
+                command = """
+set -euo pipefail
+fail() { echo "FAIL $*"; exit 1; }
+install() {
+  echo "$*" >> calls
+  case " $* " in *" $failing "*) install_failure=$kind; echo 'dnf output'; return 1 ;; esac
+}
+family=dnf requires=(libneeded) recommends=(libother libwanted) install_failure=""
+""" + block.replace('/tmp/deps.log', 'deps.log')
+                result = subprocess.run([shutil.which('bash'), '-c', command], cwd=scratch, env=dict(PATH=os.environ['PATH'], failing=failing, kind=kind),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ['dnf output', message])
+                self.assertEqual(len((pathlib.Path(scratch) / 'calls').read_text().splitlines()), installs)
+
+    def test_dnf_starts_no_retry_after_two_minutes(self):
+        dnf = "dnf() { echo dnf >> calls; echo 'Curl error (28): Timeout was reached'; return 1; }"
+        for slow, calls in (('45', ['dnf', 'sleep 5', 'dnf', 'sleep 15', 'dnf']), ('130', ['dnf', 'sleep 5', 'dnf'])):
+            with self.subTest(slow=slow), tempfile.TemporaryDirectory() as scratch:
+                output, seen = self.run_install(scratch, dnf, 'which', slow=slow)
+                self.assertIn('status=1 failure=network', output)
+                self.assertEqual(seen, calls)
+
+    def test_zypper_reports_why_an_install_failed(self):
+        zypper = """
+zypper() { echo zypper >> calls; echo "$message"; return 1; }
+grep() { return 1; }
+"""
+        for message, attempts, failure in (
+            ("No provider of 'libgone.so.1' found.", 1, 'dependencies'),
+            ("Problem: 1: nothing provides 'libgone.so.1' needed by the to be installed ardia", 3, 'dependencies'),
+            ("Download (curl) error for 'https://download.opensuse.org/tumbleweed/x.rpm':\nError code: Connection failed", 3, 'network'),
+        ):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as scratch:
+                output, calls = self.run_install(scratch, zypper, 'libgone.so.1', message=message, after='refresh_opensuse() { :; }; opensuse_source() { :; }')
+                self.assertEqual(calls.count('zypper'), attempts)
+                self.assertIn(f'status=1 failure={failure}', output)
+
     def test_dnf5_keeps_fedora_download_settings(self):
         with tempfile.TemporaryDirectory() as scratch:
             command = """
