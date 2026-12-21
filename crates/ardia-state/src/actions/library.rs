@@ -7,6 +7,7 @@ impl Tx<'_> {
         if shown == Some(&*download) {
             if self.s.downloads.restored_unheard(download.id.as_str()) {
                 Arc::make_mut(&mut self.s.downloads).heard(download.id.as_str());
+                self.out.changes.in_memory = true;
             }
             return Ok(());
         }

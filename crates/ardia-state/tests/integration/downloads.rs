@@ -591,17 +591,22 @@ fn a_removed_engine_download_waits_for_the_engine_to_let_it_go() {
 
 #[test]
 fn an_engine_report_identical_to_a_restored_row_still_marks_it_heard() {
-    let mut w = World::new();
     let id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-    w.state.downloads =
-        std::sync::Arc::new(ardia_state::downloads::DownloadList::from_saved(vec![
-            download(id, Some(""), None, "failed"),
-        ]));
-    assert!(w.state.downloads.restored_unheard(id));
-    let same = w.state.downloads.get(id).expect("restored").clone();
-    upsert(&mut w, same);
+    let mut state = World::new().state;
+    state.downloads = std::sync::Arc::new(ardia_state::downloads::DownloadList::from_saved(vec![
+        download(id, Some(""), None, "failed"),
+    ]));
+    let same = state.downloads.get(id).expect("restored").clone();
+    let store =
+        ardia_state::BrowserStore::in_memory(state, ardia_state::ids::IdGen::with_launch("heard"));
+    assert!(store.snapshot().downloads.restored_unheard(id));
+    store
+        .dispatch(Action::UpsertDownload {
+            download: Box::new(same),
+        })
+        .expect("dispatched");
     assert!(
-        !w.state.downloads.restored_unheard(id),
-        "an identical report is still the engine speaking"
+        !store.snapshot().downloads.restored_unheard(id),
+        "an identical report is still the engine speaking, and the store keeps it"
     );
 }
