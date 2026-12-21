@@ -59,6 +59,9 @@ env:
   GIT_CONFIG_VALUE_0: "1000"
   GIT_CONFIG_KEY_1: http.lowSpeedTime
   GIT_CONFIG_VALUE_1: "30"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   gate:
@@ -260,8 +263,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-v2-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
+          key: core-rs-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
           restore-keys: |
+            core-rs-v3-${{ runner.os }}-
             core-rs-v2-${{ runner.os }}-
             core-rs-${{ runner.os }}-
       - name: Reuse Cargo artifacts for unchanged sources
@@ -362,7 +366,9 @@ jobs:
       - name: Record cached source timestamps
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
         working-directory: .
-        run: python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
+        run: |
+          rm -rf packages/core-rs/target/debug/incremental packages/core-rs/target/doc packages/core-rs/target/debug/doc
+          python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
       - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -370,7 +376,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-v2-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
+          key: core-rs-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
 
   core-linux-exports:
     name: core-rs exports (${{ matrix.suite }})
@@ -428,8 +434,10 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-exports${{ matrix.suite == 'workspace' && '-workspace' || '' }}-v2-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
+          key: core-rs-exports${{ matrix.suite == 'workspace' && '-workspace' || '' }}-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/Cargo.toml') }}
           restore-keys: |
+            core-rs-exports${{ matrix.suite == 'workspace' && '-workspace' || '' }}-v3-${{ runner.os }}-
+            core-rs-v3-${{ runner.os }}-
             core-rs-exports${{ matrix.suite == 'workspace' && '-workspace' || '' }}-v2-${{ runner.os }}-
             core-rs-v2-${{ runner.os }}-
             core-rs-${{ runner.os }}-
@@ -488,18 +496,20 @@ jobs:
         if: matrix.suite == 'ffi'
         run: |
           set -euo pipefail
-          CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64 cargo build --locked --release --all-targets -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi
-          python3 -I tests/check_exports.py
+          cargo build --locked --profile release-fast --all-targets -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi
+          python3 -I tests/check_exports.py --profile release-fast
       - name: Exports match headers (workspace-all-features)
         if: matrix.suite == 'workspace'
         run: |
           set -euo pipefail
-          CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64 cargo build --locked --release --workspace --all-targets --all-features
-          python3 -I tests/check_exports.py
+          cargo build --locked --profile release-fast --workspace --all-targets --all-features
+          python3 -I tests/check_exports.py --profile release-fast
       - name: Record cached source timestamps
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         working-directory: .
-        run: python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
+        run: |
+          rm -rf packages/core-rs/target/debug/incremental packages/core-rs/target/doc packages/core-rs/target/debug/doc
+          python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
       - if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -566,8 +576,12 @@ jobs:
           echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
           build=target/boringssl-build-clang
           if [[ ! -s target/boringssl-src/CMakeLists.txt ]] ||
-             ! grep -Fqx "CMAKE_CACHEFILE_DIR:INTERNAL=$PWD/$build" "$build/CMakeCache.txt" 2>/dev/null ||
-             ! ninja -C "$build" -t query crypto ssl rust_wrapper bssl_sys >/dev/null 2>&1; then
+             ! grep -Fqx "CMAKE_CACHEFILE_DIR:INTERNAL=$PWD/$build" "$build/CMakeCache.txt" 2>/dev/null; then
+            rm -rf "$build"
+            exit 0
+          fi
+          command -v ninja >/dev/null || exit 0
+          if ! ninja -C "$build" -t query crypto ssl rust_wrapper bssl_sys >/dev/null 2>&1; then
             rm -rf "$build"
             exit 0
           fi
@@ -689,8 +703,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-v2-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
+          key: core-rs-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
           restore-keys: |
+            core-rs-v3-${{ runner.os }}-
             core-rs-v2-${{ runner.os }}-
             core-rs-${{ runner.os }}-
       - name: Reuse Cargo artifacts for unchanged sources
@@ -720,7 +735,9 @@ jobs:
       - name: Record cached source timestamps
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
         working-directory: .
-        run: python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
+        run: |
+          rm -rf packages/core-rs/target/debug/incremental packages/core-rs/target/doc packages/core-rs/target/debug/doc
+          python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
       - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -728,7 +745,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-v2-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
+          key: core-rs-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
 
   core-windows:
     name: core-rs (windows-latest)
@@ -817,8 +834,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-v2-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
+          key: core-rs-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
           restore-keys: |
+            core-rs-v3-${{ runner.os }}-
             core-rs-v2-${{ runner.os }}-
             core-rs-${{ runner.os }}-
       - name: Reuse Cargo artifacts for unchanged sources
@@ -863,7 +881,10 @@ jobs:
       - name: Record cached source timestamps
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' }}
         working-directory: .
-        run: python -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
+        run: |
+          rm -rf packages/core-rs/target/debug/incremental packages/core-rs/target/doc packages/core-rs/target/debug/doc
+          find packages/core-rs/target -type f \( -name '*.pdb' -o -name '*.ilk' -o -name '*.exp' \) -delete 2>/dev/null || true
+          python -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" packages/core-rs/target/gpui-source-times.json
       - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -871,7 +892,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-v2-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
+          key: core-rs-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
 
   linux-update-helper:
     name: Linux update helper and ardia-update-verify in Debian, Ubuntu and Arch
