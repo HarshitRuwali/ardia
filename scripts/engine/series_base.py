@@ -196,7 +196,8 @@ def require_extensions(manifest, name):
         raise Problem(f"{name}: its record of the files added to it is missing or broken")
     for entry in extensions:
         path, domsub = entry.get("path"), entry.get("domsub")
-        if entry.get("sha256") != manifest["files"].get(path, {}).get("sha256") or not entry.get("origin"):
+        if not isinstance(path, str) or path not in manifest["files"] or not entry.get("origin") or \
+                entry.get("sha256") != manifest["files"][path].get("sha256"):
             raise Problem(f"{name}: its record of the added file {path} doesn't match the file it holds")
         if "domsub" in entry and (not isinstance(domsub, dict) or
                                   domsub.get("helium_chromium") != manifest.get("helium_chromium") or

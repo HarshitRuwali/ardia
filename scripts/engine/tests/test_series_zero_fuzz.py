@@ -1198,7 +1198,8 @@ class Extend(unittest.TestCase):
     def test_a_missing_or_malformed_record_of_added_files_is_refused(self):
         _, self.archive = self.base_archive()
         manifest, out = self.substituted_archive("one")
-        for extensions in (None, [], ["components/store/domsub.cc"]):
+        for extensions in (None, [], ["components/store/domsub.cc"], [{"path": "gone.cc", "origin": "chromium abc"}],
+                           [{"origin": "chromium abc"}], [{"path": ["chrome/f.cc"], "origin": "chromium abc"}]):
             with self.subTest(extensions=extensions):
                 with self.assertRaises(series_base.Problem):
                     series_base.require_provenance(dict(manifest, extensions=extensions), out)
