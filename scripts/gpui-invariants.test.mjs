@@ -5061,6 +5061,9 @@ test("large engine library replies build and serialize away from the UI thread",
   const downloads = engine("downloads");
   const listed = block(downloads, /AC_PROFILE_CALL\(ac_downloads_list\) \{([\s\S]*?)\n\}/, "downloads list");
   assert.match(listed, /\.List\(call\.TakeReply\(\)\)/);
+  assert.doesNotMatch(listed, /\.Send(?:Large)?\(/);
+  assert.match(block(downloads, /void List\(Reply reply\) \{([\s\S]*?)\n  \}/, "downloads list ask"), /Answer\(gate_\.Ask\(std::move\(reply\)\)\)/);
+  assert.match(block(downloads, /void WatchLoaded\(Watch\* watch\) \{([\s\S]*?)\}/, "downloads list loaded"), /Answer\(gate_\.Loaded\(watch\)\)/);
   const answer = block(downloads, /void Answer\(std::vector<Reply> replies\) \{([\s\S]*?)\n  \}/, "downloads list answer");
   assert.match(answer, /\.SendLarge\(/);
   assert.doesNotMatch(answer, /\.Send\(/);
