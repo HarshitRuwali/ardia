@@ -313,6 +313,40 @@ test("gpui.yml combines the draft policy and independent macOS scopes", () => {
   assert.match(text, /case "\$labels" in \*'"full-ci"'\* \| \*'"land"'\*\) ;; \*\) macos=false ;; esac/);
 });
 
+test("macOS film tools promote a working prior week without bundling the launchers as binaries", (t) => {
+  const { steps } = YAML.parse(workflow("gpui.yml")).jobs.macos;
+  const restore = steps.find((step) => step.id === "brew-cache");
+  const bundle = steps.find((step) => step.id === "film-bundle");
+  const save = steps.find((step) => step.with?.path === restore.with.path && step.uses.includes("cache/save"));
+  assert.equal(restore.with["restore-keys"], "homebrew-ffmpeg-v3-macos-arm64-");
+  assert.equal(restore.with.key, restore.with["restore-keys"] + "${{ steps.brew-meta.outputs.week }}");
+  assert.match(bundle.if, /steps\.brew-cache\.outputs\.cache-hit != 'true'/);
+  assert.match(save.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && steps\.film-bundle\.outcome == 'success'/);
+  assert.equal(save.with.key, "${{ steps.brew-cache.outputs.cache-primary-key }}");
+  const dir = mkdtempSync(join(tmpdir(), "film-cache-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin");
+  const cache = join(dir, ".cache/gpui-film-tools");
+  mkdirSync(bin);
+  mkdirSync(cache, { recursive: true });
+  for (const tool of ["ffmpeg", "ffprobe"]) {
+    writeFileSync(join(cache, tool), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  }
+  const install = steps.find((step) => step.name === "Start film tools install").run;
+  const worker = install.split("<<'EOF'\n")[1].split("\nEOF")[0];
+  const run = (script) => spawnSync("bash", ["--norc", "-ec", script.replaceAll("/opt/homebrew/bin", bin), "test", "log", "status"], {
+    cwd: dir, encoding: "utf8", env: { ...process.env, HOME: dir },
+  });
+  assert.equal(run("brew() { exit 42; }\n" + worker).status, 0);
+  for (const tool of ["ffmpeg", "ffprobe"]) assert.equal(realpathSync(join(bin, tool)), realpathSync(join(cache, tool)));
+  assert.equal(run(bundle.run).status, 0);
+  rmSync(join(bin, "ffprobe"));
+  rmSync(join(cache, "ffprobe"));
+  const fallback = run('brew() { echo "$*"; }\n' + worker);
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.equal(readFileSync(join(dir, "log"), "utf8").trim(), "install --overwrite ffmpeg");
+});
+
 test("macOS Clippy runs only in the scoped lint job with Metal and a separate pruned cache", () => {
   const { jobs } = YAML.parse(workflow("gpui.yml"));
   const { plan, macos, "macos-lint": lint, coverage } = jobs;
@@ -332,6 +366,7 @@ test("macOS Clippy runs only in the scoped lint job with Metal and a separate pr
   assert.ok(macEnv < macMetal && macMetal < macBrewMeta && macBrewMeta < macBrewCache && macBrewCache < macFilmInstall && macFilmInstall < macTests);
   assert.equal(macos.steps[macBrewCache]["continue-on-error"], true);
   assert.equal(macos.steps[macBrewCache]["timeout-minutes"], 1);
+  assert.equal(macos.steps[macTests].env.UNIFY_CRATES, "${{ needs.plan.outputs.full != 'true' && (steps.env.outputs.main_lock_hit == 'true' || (needs.plan.outputs.macos_all_tests != 'true' && contains(format(',{0},', env.GPUI_CRATES), ',ardia-app,'))) && needs.plan.outputs.macos_unify_crates_csv || '' }}");
   const macFilmBundle = macos.steps.find((step) => step.id === "film-bundle");
   assert.match(macFilmBundle.if, /steps\.brew-cache\.outcome == 'success'/);
   assert.equal(plan.outputs.macos_lint_crates_csv, "${{ steps.scope.outputs.macos_lint_crates_csv }}");
@@ -353,6 +388,21 @@ test("macOS Clippy runs only in the scoped lint job with Metal and a separate pr
   assert.equal(steps[save].with.crates, "${{ env.GPUI_CRATES }}");
 });
 
+test("macOS Clippy enables incremental queries for app and UI without changing lint targets", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "clippy-args-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "cargo"), '#!/bin/bash\necho "$*"\n', { mode: 0o755 });
+  for (const enabled of ["0", "1"]) {
+    const result = spawnSync("bash", ["--norc", join(REPO, "scripts/gpui-checks.sh"), "--crates", "ardia-app,ardia-test-features", "clippy"], {
+      encoding: "utf8",
+      env: { CI: "1", GIT_DIR: join(dir, "git"), PATH: dir + ":" + process.env.PATH, GPUI_MACOS_CLIPPY_INCREMENTAL: enabled },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const flags = enabled === "1" ? " --config profile.dev.package.ardia-app.incremental=true --config profile.dev.package.ardia-ui.incremental=true" : "";
+    assert.ok(result.stdout.includes("clippy --locked --no-deps -p ardia-app -p ardia-test-features --all-targets" + flags + " -- -D warnings"), result.stdout);
+  }
+});
+
 test("GPUI Clippy keeps full main coverage and unifies only warm PR scopes", () => {
   const { jobs } = YAML.parse(workflow("gpui.yml"));
   for (const [id, scoped, main] of [
@@ -369,11 +419,15 @@ test("GPUI Clippy keeps full main coverage and unifies only warm PR scopes", () 
     const warm = "warm_" + (id === "lint" ? "linux" : id.split("-")[0]) + "_lint_crates_csv";
     assert.equal(jobs.plan.outputs[warm], "${{ steps.scope.outputs." + warm + " }}");
     assert.equal(env.WARM_LINT_CRATES, "${{ needs.plan.outputs." + warm + " }}");
-    assert.equal(clippy.env.GPUI_CRATES, "${{ github.event_name == 'pull_request' && needs.plan.outputs.full != 'true' && steps.env.outputs.main_lock_hit == 'true' && env.WARM_LINT_CRATES || env.GPUI_CRATES }}");
     if (id === "macos-lint") {
-      assert.equal(env.CARGO_INCREMENTAL, "0");
+      assert.equal(clippy.env.GPUI_CRATES, "${{ github.event_name == 'pull_request' && needs.plan.outputs.full != 'true' && steps.env.outputs.matched_key != '' && env.WARM_LINT_CRATES || env.GPUI_CRATES }}");
+      assert.equal(env.CARGO_INCREMENTAL, undefined);
+      assert.equal(env.CARGO_PROFILE_DEV_INCREMENTAL, "false");
+      assert.equal(clippy.env.GPUI_MACOS_CLIPPY_INCREMENTAL, "1");
+      assert.match(clippy.run, /mv target\/clippy-incremental target\/debug\/incremental[\s\S]*scripts\/gpui-checks\.sh/);
       continue;
     }
+    assert.equal(clippy.env.GPUI_CRATES, "${{ github.event_name == 'pull_request' && needs.plan.outputs.full != 'true' && steps.env.outputs.main_lock_hit == 'true' && env.WARM_LINT_CRATES || env.GPUI_CRATES }}");
     const record = steps.find((step) => step.run?.includes("gpui-lock-hash"));
     assert.equal(setup.with.restore_cargo_cache, "false");
     assert.equal(record.env.LOCK, "${{ steps.env.outputs.lock }}");
@@ -2310,12 +2364,18 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
     assert.equal(save.with.key, "${{ steps.verifier.outputs.cache-primary-key }}");
     assert.match(save.if, /steps.verifier.outputs.cache-hit != 'true'/);
     for (const event of ["push", "workflow_dispatch", "workflow_call"]) assert.ok(save.if.includes(`github.event_name == '${event}'`));
-    for (const cached of [null, "", "cached"]) {
+    assert.deepEqual(restore.with.path.trim().split("\n"), [
+      "${{ runner.temp }}/win-verify/ardia-update-verify.exe", "${{ runner.temp }}/win-verify/ardia_update_verify.pdb",
+    ]);
+    assert.match(restore.with.key, /^gpui-win-verifier-v2-/);
+    for (const [cached, cachedPdb, cachedMatches] of [[null, null, true], ["", "symbols", true], ["cached", null, true], ["cached", "stale", false], ["cached", "symbols", true]]) {
       const dir = mkdtempSync(join(tmpdir(), "windows verifier "));
       t.after(() => rmSync(dir, { recursive: true, force: true }));
-      const binary = restore.with.path.replace("${{ runner.temp }}", dir);
+      const [binary, pdb] = restore.with.path.trim().split("\n").map((path) => path.replace("${{ runner.temp }}", dir));
       mkdirSync(dirname(binary), { recursive: true });
       if (cached !== null) writeFileSync(binary, cached);
+      if (cachedPdb !== null) writeFileSync(pdb, cachedPdb);
+      const reused = Boolean(cached) && cachedPdb !== null && cachedMatches;
       const stub = `
         cargo() {
           [[ \${CARGO_PROFILE_CI_PACKAGE_STRIP:-} == none ]] || return 44
@@ -2324,12 +2384,18 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
           echo symbols > "target/$TARGET/$APP_PROFILE/ardia_app_host.pdb"
         }
         node() {
-          [[ $1 == scripts/windows/app-symbols.mjs && $2 == check && $3 == "$RUNNER_TEMP/win-bins/ardia_app_host.dll" && $4 == "$RUNNER_TEMP/win-bins/ardia_app_host.pdb" ]] || return 43
-          echo checked > "$RUNNER_TEMP/symbols-checked"
+          [[ $1 == scripts/windows/app-symbols.mjs && $2 == check ]] || return 43
+          case "$3|$4" in
+            "$RUNNER_TEMP/win-bins/ardia_app_host.dll|$RUNNER_TEMP/win-bins/ardia_app_host.pdb") echo checked > "$RUNNER_TEMP/symbols-checked" ;;
+            "$RUNNER_TEMP/win-bins/ardia-update-verify.exe|$RUNNER_TEMP/win-bins/ardia_update_verify.pdb") echo checked > "$RUNNER_TEMP/verifier-symbols-checked" ;;
+            "$RUNNER_TEMP/win-verify/ardia-update-verify.exe|$RUNNER_TEMP/win-verify/ardia_update_verify.pdb") [[ $(<"$4") != stale ]] || return 1 ;;
+            *) return 43 ;;
+          esac
         }
         pwsh() {
           [[ $3 == scripts/windows/update-verify.ps1 && $5 == "$SLUG" && $6 == -Out ]] || return 42
           echo built > "$7/ardia-update-verify.exe"
+          echo built > "$7/ardia_update_verify.pdb"
         }
         touch "$GITHUB_OUTPUT"
         ${check.run}
@@ -2340,8 +2406,10 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
           GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") },
       });
       assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.equal(readFileSync(join(dir, "win-bins/ardia-update-verify.exe"), "utf8").trim(), cached || "built");
-      assert.equal(existsSync(join(dir, "win-build/verify.log")), !cached);
+      assert.equal(readFileSync(join(dir, "win-bins/ardia-update-verify.exe"), "utf8").trim(), reused ? cached : "built");
+      assert.equal(readFileSync(join(dir, "win-bins/ardia_update_verify.pdb"), "utf8").trim(), reused ? cachedPdb : "built");
+      assert.equal(existsSync(join(dir, "win-build/verify.log")), !reused);
+      assert.ok(existsSync(join(dir, "verifier-symbols-checked")));
       assert.ok(existsSync(join(dir, "win-bins/ardia_app_host.dll")));
       assert.ok(existsSync(join(dir, "win-bins/ardia_app_host.pdb")));
       assert.ok(existsSync(join(dir, "symbols-checked")));
@@ -2373,13 +2441,13 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
   };
   assert.equal(build[upload].with.path, "${{ runner.temp }}/win-bins/*.zst");
   assert.equal(build[upload].with["compression-level"], 0);
-  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe");
+  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
   for (const id of ["gpui-x64", "gpui-x64-smoke"]) {
     const { steps } = jobs[id];
     const download = artifact(steps);
     assert.equal(steps[download].with.path, "${{ runner.temp }}/win-bins");
     assert.equal(steps[download + 1].if, steps[download].if);
-    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst");
+    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
     assert.ok(download + 1 < steps.findIndex((step) => step.id === "assemble"));
   }
 });
@@ -2725,8 +2793,27 @@ function windowsCacheScripts(steps) {
   assert.equal(save.runs.steps[save.runs.steps.indexOf(pack) - 1].name, "Record cached source timestamps");
   assert.ok(save.runs.steps.indexOf(pack) < save.runs.steps.findIndex((step) => step.uses?.startsWith("actions/cache/save@")));
   for (const step of [pack, unpack]) assert.equal(step.env.CACHE_PATHS, "${{ inputs.cache_path }}");
+  for (const action of [restore, save]) assert.equal(action.inputs.windows_cache_zstd.default, "true");
+  assert.equal(pack.env.WINDOWS_CACHE_ZSTD, "${{ inputs.windows_cache_zstd }}");
+  const key = restore.runs.steps.find((step) => step.id === "key");
+  assert.equal(key.env.WINDOWS_CACHE_ZSTD, pack.env.WINDOWS_CACHE_ZSTD);
+  assert.equal(restore.runs.steps.find((step) => step.id === "main-cache").env.ARDIA_PACKED_CACHE, "true");
+  assert.equal(restore.runs.steps.find((step) => step.id === "cache").env.ARDIA_PACKED_CACHE, undefined);
+  const prefix = steps.find((step) => step.id === "env").with.cache_prefix;
+  const enableNative = restore.runs.steps.find((step) => step.name === "Enable native Windows Cargo cache extraction");
+  for (const id of ["main-cache", "cache"]) {
+    assert.equal(restore.runs.steps.find((step) => step.id === id).env.ARDIA_WINDOWS_CACHE_RESTORE,
+      "${{ runner.os == 'Windows' && runner.debug != '1' }}");
+  }
   return {
     setup: `
+      export WINDOWS_CACHE_ZSTD="${save.inputs.windows_cache_zstd.default}"
+      (
+        export RUNNER_OS=Windows TOOLCHAIN=1.100.0 XCODE="" LOCK=abc PREFIX='${prefix}' GITHUB_OUTPUT="$PWD/keys"
+        ${key.run}
+        grep -Fx "previous_base=$PREFIX-rust-1.100.0-tar-v1" keys
+        grep -Fx "base=$PREFIX-rust-1.100.0-tar-zstd-v2" keys
+      )
       export CACHE_PATHS='${cachePaths}' RUNNER_TEMP="$PWD" HOME="$PWD/home dir"
       mkdir -p "$HOME/.cargo/registry/index" "$HOME/.cargo/registry/cache" System32
       echo index > "$HOME/.cargo/registry/index/marker"
@@ -2734,6 +2821,7 @@ function windowsCacheScripts(steps) {
       cygpath() { echo "$PWD"; }
       export -f cygpath
     `,
+    enableNative: enableNative.run.replace("$GITHUB_ACTION_PATH", "$GITHUB_WORKSPACE/.github/actions/rust-env"),
     pack: pack.run.replace("$GITHUB_ACTION_PATH", "$GITHUB_WORKSPACE/.github/actions/rust-cache-save"),
     unpack: unpack.run.replace("$GITHUB_ACTION_PATH", "$GITHUB_WORKSPACE/.github/actions/rust-env"),
   };
@@ -2776,11 +2864,11 @@ test("Windows Cargo cache compresses distant duplicates and restores every compi
     ${cache.setup}
     cp -R target original
     ${cache.pack}
-    test -s target/cargo-cache.tar
+    test -s target/cargo-cache.tar.zst
     test ! -e "$HOME/.cargo/registry/cache"
     test ! -e "$HOME/.cargo/registry/index"
-    tar --format=pax -cf - target | zstd -T2 -q > control.zst
-    tar --format=pax -cf - target | PATH="$(cat paths):$PATH" zstd -T2 -q > cache.zst
+    tar --format=pax -cf - original | zstd -T2 -q > control.zst
+    tar --format=pax -cf - target | PATH="$(cat paths):$PATH" GITHUB_WORKSPACE="$PWD" zstd -T2 -q > cache.zst
     mv target packed
     zstd -dc cache.zst | tar -xf -
     mkdir -p "$HOME/.cargo/registry/index"
@@ -2792,9 +2880,18 @@ test("Windows Cargo cache compresses distant duplicates and restores every compi
     diff -qr original target
   `);
   assert.ok(statSync(join(dir, "cache.zst")).size + 4 * 2 ** 20 < statSync(join(dir, "control.zst")).size);
-  const artifacts = run(build).trim().split("\n").map(JSON.parse).filter((row) => row.reason === "compiler-artifact");
-  assert.ok(artifacts.some((row) => row.profile.test));
-  assert.deepEqual(artifacts.filter((row) => !row.fresh), []);
+  for (const format of ["tar-zstd-v2", "tar-v1"]) {
+    if (format === "tar-v1") run(`
+      ${cache.setup}
+      WINDOWS_CACHE_ZSTD=false ${cache.pack}
+      test -s target/cargo-cache.tar
+      ${cache.unpack}
+    `);
+    const artifacts = run(build).trim().split("\n").map(JSON.parse).filter((row) => row.reason === "compiler-artifact");
+    assert.ok(artifacts.some((row) => row.profile.test));
+    assert.deepEqual(artifacts.filter((row) => !row.fresh), []);
+    t.diagnostic(`${format} restored ${artifacts.length} Cargo units, 0 rebuilt`);
+  }
 });
 
 for (const os of ["macOS", "Windows"]) test(`${os} cache saves prune transient artifacts without disk usage walks and preserve generated outputs`, (t) => {
@@ -3007,13 +3104,7 @@ test("Windows Defender timeout only terminates the matching native worker tree",
 test("Windows package cache restores host and target fingerprints without rebuilding or hiding edits", (t) => {
   const { steps } = YAML.parse(workflow("windows.yml")).jobs["gpui-x64-build"];
   const cache = windowsCacheScripts(steps);
-  const action = YAML.parse(repoFile(".github/actions/rust-env/action.yml"));
-  const tarOptions = "--blocking-factor=2048 --read-full-records";
-  for (const id of ["main-cache", "cache"]) {
-    assert.equal(action.runs.steps.find((step) => step.id === id).env.TAR_OPTIONS,
-      "${{ runner.os == 'Windows' && '" + tarOptions + "' || env.TAR_OPTIONS }}");
-  }
-  const save = steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
+  const prune = YAML.parse(repoFile(".github/actions/rust-cache-save/action.yml")).runs.steps[0];
   const restore = steps.find((step) => step.run?.includes("gpui-cache-times.py restore")).run;
   if (spawnSync("bash", ["-c", "command -v git && command -v tar && command -v zstd && python3 --version && cargo --version && rustc --version"]).status !== 0) {
     return t.skip("requires cargo, rustc, git, tar, zstd and python3");
@@ -3071,18 +3162,35 @@ for root in ("target", "home dir/.cargo/git/db", "home dir/.cargo/registry/index
             print(path, info.st_mode, info.st_nlink, info.st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
 PYTHON
     }
+    touch target/debug/ardia_app_host.pdb target/debug/unrelated.pdb
+    RUNNER_OS=Windows
+    ${prune.run}
+    test -f target/debug/ardia_app_host.pdb
+    test ! -f target/debug/unrelated.pdb
     metadata > before
-    export COPYFILE_DISABLE=1 WINDOWS_CACHE_ZSTD="${save.env.WINDOWS_CACHE_ZSTD}"
+    export COPYFILE_DISABLE=1
     ${cache.pack}
     test "$(find target -mindepth 1)" = target/cargo-cache.tar.zst
     zstd -tq target/cargo-cache.tar.zst
     test ! -e "$HOME/.cargo/registry/index"
     test ! -e "$HOME/.cargo/git/db"
     test -f "$HOME/.cargo/registry/cache/marker"
-    tar --format=pax -cf - target | ZSTD_CLEVEL="${save.env.ZSTD_CLEVEL}" zstd -T2 -q > cache.zst
+    tar --format=pax -cf - target | ZSTD_CLEVEL=1 zstd -T2 -q > cache.zst
     mv target packed
     if tar --version | grep -q "GNU tar"; then
-      TAR_OPTIONS="${tarOptions}" tar -xf cache.zst -P -C "$PWD" --force-local --use-compress-program "zstd -d"
+      ${cache.enableNative}
+      (
+        export PATH="$(cat paths):$PATH" GITHUB_WORKSPACE="$PWD" ARDIA_WINDOWS_CACHE_RESTORE=true ARDIA_PACKED_CACHE=true
+        tar -xf cache.zst -P -C "$PWD" --force-local --use-compress-program "zstd -d" 2> native.log
+        if grep -F "Streaming outer Cargo cache" native.log; then
+          test -d cargo-cache-restore/ready/target
+          test ! -e target
+        else
+          grep -F "Extracting outer Cargo cache with zstd.exe" native.log
+        fi
+        echo invalid > broken.zst
+        if tar -xf broken.zst -P -C "$PWD" --force-local --use-compress-program "zstd -d"; then exit 1; fi
+      )
     else
       zstd -dc cache.zst | tar -xf -
     fi
@@ -3134,14 +3242,7 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.equal(steps[save].with.cache_path, "~/.cargo/registry/index\n~/.cargo/git/db\ntarget\n");
     assert.equal(steps.find((step) => step.id === "env").with.cache_path, steps[save].with.cache_path);
     assert.doesNotMatch(JSON.stringify(steps.slice(save + 1)), /(?<!core-rs\/)\btarget\b/);
-    assert.equal(steps[save].env.WINDOWS_CACHE_ZSTD, "1");
     assert.equal(steps[save].env.ZSTD_CLEVEL, "1");
-    const dll = steps[save - 1];
-    assert.equal(dll.shell, "pwsh");
-    assert.match(dll.if, /APP_PROFILE == 'ci-package'.*outputs.save == 'true'/);
-    assert.ok(dll.run.includes('$profileDir = "target\\$env:TARGET\\$env:APP_PROFILE"'));
-    assert.match(dll.run, /if \(Test-Path -LiteralPath \$profileDir\) \{\s+Get-ChildItem -LiteralPath \$profileDir -Recurse/);
-    assert.match(dll.run, /-Include "ardia_app_host\*\.dll", "ardia_app_host\*\.pdb" -File -ErrorAction SilentlyContinue \| Remove-Item -Force/);
     const cratesRestore = steps.find((step) => step.id === "crates-cache");
     assert.match(cratesRestore.uses, /^actions\/cache\/restore@/);
     assert.equal(cratesRestore.with.path, "~/.cargo/registry/cache");
@@ -3164,6 +3265,8 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.match(steps[start].run, /Get-Service WinDefend.*Status -ne "Running"/);
     assert.match(steps[start].run, /GITHUB_JOB -like "gpui-\*-build"[^}]+CARGO_HOME[^}]+RUSTUP_HOME[^}]+git\.exe[^}]+rustc\.exe[^}]+lld-link\.exe/);
     const build = steps.findIndex((step) => step.id === "build");
+    assert.match(steps[build].run, /if \[\[ -f "\$profile\/deps\/ardia_app_host\.dll" && ! -s "\$profile\/ardia_app_host\.pdb" \]\]; then[\s\S]*Remove-Item[\s\S]*fi\nprofile_env=/);
+    assert.doesNotMatch(JSON.stringify(steps.slice(build + 1, save)), /ardia_app_host\*\.dll/);
     assert.match(steps[build].run, /--profile "\$APP_PROFILE".*--message-format=json-render-diagnostics/);
     assert.equal(steps[save].with.save, "${{ steps.env.outputs.save }}");
     assert.doesNotMatch(JSON.stringify(steps), /rust-cache-save\/windows/);
@@ -4050,7 +4153,48 @@ function cacheKeysMissingCargoPath(files) {
   }));
 }
 
-const allActions = () => Object.fromEntries(globSync(".github/actions/*/action.y*ml", { cwd: REPO }).map((name) => [name, repoFile(name)]));
+const allActions = () => Object.fromEntries(globSync(".github/actions/**/action.y*ml", { cwd: REPO }).map((name) => [name, repoFile(name)]));
+
+function actionPinProblems(files) {
+  const pins = new Map();
+  const problems = [];
+  for (const [file, text] of Object.entries(files)) {
+    const { jobs = {}, runs } = YAML.parse(text, { merge: true });
+    const steps = Object.values(jobs).flatMap((job) => [job, ...(job.steps ?? [])]);
+    for (const { uses } of [...steps, ...(runs?.steps ?? [])]) {
+      if (uses === undefined || uses.startsWith("./") || uses.startsWith("docker://")) continue;
+      const match = /^([^/@]+\/[^/@]+)(?:\/[^@]+)?@([a-f0-9]{40})$/i.exec(uses);
+      if (!match) {
+        problems.push(`${file}: ${uses} needs a full commit SHA`);
+        continue;
+      }
+      const [, repository, sha] = match;
+      const repo = repository.toLowerCase();
+      const pin = pins.get(repo);
+      if (!pin) pins.set(repo, { sha, file });
+      else if (pin.sha !== sha) problems.push(`${file}: ${uses} conflicts with ${pin.file} at ${pin.sha}`);
+    }
+  }
+  return problems;
+}
+
+test("external actions use one full commit SHA per repository across workflows and composite actions", () => {
+  assert.deepEqual(actionPinProblems({ ...allWorkflows(), ...allActions() }), []);
+});
+
+test("action pins group subpaths and reject tags and short SHAs", () => {
+  const sha = "a".repeat(40);
+  const other = "b".repeat(40);
+  const files = {
+    "build.yml": `jobs: { build: { steps: [{ uses: actions/cache/restore@${sha} }] } }`,
+    "action.yml": `runs: { steps: [{ uses: actions/cache/save@${other} }, { uses: actions/checkout@v4 }, { uses: owner/repo@abcd123 }] }`,
+  };
+  assert.deepEqual(actionPinProblems(files), [
+    `action.yml: actions/cache/save@${other} conflicts with build.yml at ${sha}`,
+    "action.yml: actions/checkout@v4 needs a full commit SHA",
+    "action.yml: owner/repo@abcd123 needs a full commit SHA",
+  ]);
+});
 
 test("every cache key hashing a script that sources scripts/lib/cargo-path.sh also hashes the helper", () => {
   assert.deepEqual(cacheKeysMissingCargoPath({ ...allWorkflows(), ...allActions() }), [], `add '${CARGO_PATH}' to the hashFiles list`);
