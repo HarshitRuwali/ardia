@@ -7567,7 +7567,7 @@ mod tests {
         {
             let mut bridge = h.app.bridge.lock();
             bridge.windows.remove_left(&h.window);
-            bridge.windows.insert(private.clone(), private_engine);
+            bridge.windows.insert(private, private_engine);
         }
         assert_eq!(
             h.app.window_for_new_tab_offer(&regular),
@@ -7634,10 +7634,7 @@ mod tests {
             foreground: true,
             ..Default::default()
         };
-        assert_eq!(
-            h.app.window_for_new_tab_offer(&offer),
-            Some(closing.clone())
-        );
+        assert_eq!(h.app.window_for_new_tab_offer(&offer), Some(closing));
         h.app.engine_window_closing(closing_engine);
         assert_eq!(
             h.app.window_for_new_tab_offer(&offer),
