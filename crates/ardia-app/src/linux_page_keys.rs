@@ -56,7 +56,7 @@ impl PageHolds {
 
 pub fn window_left_key(coordinator: &crate::coordinator::AppCoordinator, window: &WindowId) {
     if coordinator.backend() == ardia_engine::EngineBackend::Linux
-        && coordinator.bridge.lock().linux_page_holds.left_key(window)
+        && coordinator.linux_page_holds.lock().left_key(window)
     {
         ardia_telemetry::counts::count("linux_page_shortcut_keys_dropped_on_leaving");
     }
