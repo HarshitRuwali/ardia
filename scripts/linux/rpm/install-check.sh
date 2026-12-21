@@ -96,7 +96,7 @@ if [ ${#recommends[@]} -gt 0 ] && ! install "${recommends[@]}" >/tmp/deps.log 2>
   [ "$install_failure" = dependencies ] || unresolved
   for rec in "${recommends[@]}"; do
     if ! install "$rec" >/tmp/deps.log 2>&1; then
-      if [ "$family" = dnf ] && [ "$(uname -m)" = aarch64 ] && [ "$rec" = "(libvulkan_lvp or mesa-vulkan-drivers)" ]; then
+      if [ "$family" = dnf ] && [ "$(uname -m)" = aarch64 ] && [ "$rec" = "(libvulkan_lvp or mesa-vulkan-drivers)" ] && [ "$install_failure" = dependencies ]; then
         echo "note $rec is unavailable on this aarch64 distro; continuing without optional Vulkan ICD"
         continue
       fi

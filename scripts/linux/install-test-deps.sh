@@ -56,8 +56,9 @@ install_with_dnf() {
     install_failure=$(failure_kind "$output")
     [ "$install_failure" = network ] || return "$status"
     echo "DNF could not download from the distribution's repositories (attempt $try, $((SECONDS - started))s)"
-    if [ "$pause" = 0 ] || (( SECONDS - started + pause > 120 )); then return "$status"; fi
+    [ "$pause" != 0 ] || return "$status"
     sleep "$pause"
+    if (( SECONDS - started > 120 )); then return "$status"; fi
     refresh=(--refresh)
   done
 }

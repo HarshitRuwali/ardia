@@ -288,9 +288,37 @@ family=dnf requires=(libneeded) recommends=(libother libwanted) install_failure=
                 self.assertEqual(result.stdout.splitlines(), ['dnf output', message])
                 self.assertEqual(len((pathlib.Path(scratch) / 'calls').read_text().splitlines()), installs)
 
+    def test_the_rpm_check_skips_the_optional_vulkan_driver_on_arm_only_when_it_is_missing(self):
+        script = (HERE / 'rpm/install-check.sh').read_text()
+        block = script[script.index('unresolved() {\n'):script.index('echo "ok   dependencies resolve')]
+        for kind, status, last_line in (
+            ('dependencies', 0, 'note (libvulkan_lvp or mesa-vulkan-drivers) is unavailable on this aarch64 distro; continuing without optional Vulkan ICD'),
+            ('network', 1, "FAIL dnf could not download from the distribution's repositories, so the dependencies were not checked"),
+            ('disk', 1, 'FAIL dnf ran out of disk space, so the dependencies were not checked'),
+        ):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as scratch:
+                command = """
+set -euo pipefail
+fail() { echo "FAIL $*"; exit 1; }
+uname() { echo aarch64; }
+install() {
+  case "$*" in
+    libneeded) return 0 ;;
+    *vulkan*libother*) install_failure=dependencies; return 1 ;;
+    libother) return 0 ;;
+    *) install_failure=$kind; return 1 ;;
+  esac
+}
+family=dnf requires=(libneeded) recommends=("(libvulkan_lvp or mesa-vulkan-drivers)" libother) install_failure=""
+""" + block.replace('/tmp/deps.log', 'deps.log')
+                result = subprocess.run([shutil.which('bash'), '-c', command], cwd=scratch, env=dict(PATH=os.environ['PATH'], kind=kind),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.splitlines()[-1], last_line)
+
     def test_dnf_starts_no_retry_after_two_minutes(self):
         dnf = "dnf() { echo dnf >> calls; echo 'Curl error (28): Timeout was reached'; return 1; }"
-        for slow, calls in (('45', ['dnf', 'sleep 5', 'dnf', 'sleep 15', 'dnf']), ('130', ['dnf', 'sleep 5', 'dnf'])):
+        for slow, calls in (('45', ['dnf', 'sleep 5', 'dnf', 'sleep 15', 'dnf', 'sleep 30']), ('130', ['dnf', 'sleep 5'])):
             with self.subTest(slow=slow), tempfile.TemporaryDirectory() as scratch:
                 output, seen = self.run_install(scratch, dnf, 'which', slow=slow)
                 self.assertIn('status=1 failure=network', output)
