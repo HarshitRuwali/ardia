@@ -343,3 +343,65 @@ fn a_removal_the_engine_refuses_stays_removed_across_a_restart_and_is_sent_again
     );
     assert_eq!(listed(&h), [guid(0)]);
 }
+
+#[test]
+fn a_listing_asked_for_before_a_removal_never_forgets_that_removal() {
+    let dir = tempfile::tempdir().expect("dir");
+    let history = Arc::new(Mutex::new(vec![row(0)]));
+    let h = launch(dir.path(), &history);
+    h.engine
+        .set_service_handler("ac_downloads_command", |_, _| {
+            Err(ardia_engine::EngineError::failed("profile not loaded"))
+        });
+    settle(
+        &h,
+        |h| listed(h) == [guid(0)] && !h.state().downloads.engine_listed().is_empty(),
+        "the engine's history never reached the list",
+    );
+    let profile = h
+        .state()
+        .downloads
+        .get(&guid(0))
+        .and_then(|d| d.profile.clone());
+    h.engine.gate().hold(|kind| {
+        matches!(kind, ardia_engine::mock_gate::HeldKind::Service { name, .. } if name == "ac_downloads_list")
+    });
+    let tab = EngineTabId::from_raw(9_990).expect("an id");
+    for _ in 0..160 {
+        h.engine.emit(EngineEvent::Unresponsive { tab });
+    }
+    settle(
+        &h,
+        |h| !h.engine.gate().held().is_empty(),
+        "the listing was never asked for",
+    );
+    let mut later = row(5);
+    later["profile"] = json!(profile);
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(serde_json::from_value(later).expect("a download")),
+        })
+        .expect("finished");
+    h.app
+        .dispatch_action(Action::RemoveDownload { id: guid(5) })
+        .expect("removed");
+    for _ in 0..8 {
+        h.pump();
+    }
+    assert!(h.state().downloads.engine_removals().contains_key(&guid(5)));
+    h.engine.gate().stop_holding();
+    h.engine.gate().release_all();
+    settle(
+        &h,
+        |h| h.engine.gate().held().is_empty(),
+        "the listing never answered",
+    );
+    for _ in 0..40 {
+        h.pump();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        h.state().downloads.engine_removals().contains_key(&guid(5)),
+        "a listing asked for before the removal can't say the engine let it go"
+    );
+}

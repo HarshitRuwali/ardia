@@ -338,7 +338,7 @@ impl AppCoordinator {
                     ardia_telemetry::counts::add("downloads_listed_from_engine_history", added);
                     ardia_telemetry::counts::add("downloads_hidden_from_engine_history", hidden);
                     if through.is_some() {
-                        me.retry_engine_removals(&dir, &listed_ids);
+                        me.retry_engine_removals(&dir, &listed_ids, &before);
                     }
                     if let Some(through) = through {
                         me.dispatch_quietly(Action::NoteEngineDownloadsListed {
@@ -365,7 +365,12 @@ impl AppCoordinator {
 }
 
 impl AppCoordinator {
-    fn retry_engine_removals(&self, dir: &str, listed: &std::collections::HashSet<String>) {
+    fn retry_engine_removals(
+        &self,
+        dir: &str,
+        listed: &std::collections::HashSet<String>,
+        asked: &DownloadList,
+    ) {
         let folder = ardia_state::downloads::profile_folder_of(dir);
         let snapshot = self.store().snapshot();
         let (held, gone): (Vec<_>, Vec<_>) = snapshot
@@ -378,6 +383,10 @@ impl AppCoordinator {
         for (id, profile) in held {
             self.remove_from_engine(&profile, &id);
         }
+        let gone: Vec<_> = gone
+            .into_iter()
+            .filter(|(id, profile)| asked.engine_removals().get(id) == Some(profile))
+            .collect();
         if !gone.is_empty() {
             let ids = gone.into_iter().map(|(id, _)| id).collect();
             self.dispatch_quietly(Action::ForgetEngineRemovals { ids });
