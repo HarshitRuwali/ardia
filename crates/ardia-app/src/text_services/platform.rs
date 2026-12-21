@@ -62,7 +62,7 @@ mod tests {
 
     #[gpui::test]
     fn a_hidden_instance_copies_and_pastes_without_the_system_clipboard(cx: &mut TestAppContext) {
-        let _alone = crate::text_services::COMMANDS_IN_TEST.lock();
+        let _commands = crate::text_services::CommandsForTest::hold();
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
             let cx = &mut cx.new_app();
             cx.write_to_clipboard(ClipboardItem::new_string(PERSONS.into()));
@@ -77,7 +77,7 @@ mod tests {
 
     #[gpui::test]
     fn a_visible_instance_copies_to_the_system_clipboard(cx: &mut TestAppContext) {
-        let _alone = crate::text_services::COMMANDS_IN_TEST.lock();
+        let _commands = crate::text_services::CommandsForTest::hold();
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
             let cx = &mut cx.new_app();
             cx.write_to_clipboard(ClipboardItem::new_string(PERSONS.into()));
