@@ -413,6 +413,13 @@ impl std::ops::Index<usize> for DownloadRows<'_> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct EngineListing {
+    pub profile: String,
+    pub through: Option<f64>,
+    pub heard: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DownloadList {
     items: Vec<Arc<Download>>,
     ended: HashSet<DownloadId>,

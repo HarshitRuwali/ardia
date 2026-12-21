@@ -43,10 +43,14 @@ impl Tx<'_> {
 
     pub(super) fn note_engine_downloads_listed(
         &mut self,
-        profile: &str,
-        through: Option<f64>,
-        heard: Vec<String>,
+        listing: crate::downloads::EngineListing,
     ) -> Result<(), ActionError> {
+        let crate::downloads::EngineListing {
+            profile,
+            through,
+            heard,
+        } = listing;
+        let profile = profile.as_str();
         if heard.iter().any(|id| self.s.downloads.restored_unheard(id)) {
             let list = Arc::make_mut(&mut self.s.downloads);
             heard.iter().for_each(|id| list.heard(id));

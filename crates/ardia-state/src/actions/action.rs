@@ -582,11 +582,7 @@ pub enum Action {
     RemoveDownload {
         id: String,
     },
-    NoteEngineDownloadsListed {
-        profile: String,
-        through: Option<f64>,
-        heard: Vec<String>,
-    },
+    NoteEngineDownloadsListed(crate::downloads::EngineListing),
     ForgetEngineRemovals {
         ids: Vec<String>,
     },

@@ -378,11 +378,13 @@ impl AppCoordinator {
                     if through.is_some() {
                         me.retry_engine_removals(&dir, &listed_ids, &before);
                     }
-                    me.dispatch_quietly(Action::NoteEngineDownloadsListed {
-                        profile: dir,
-                        through,
-                        heard: listed_ids.into_iter().collect(),
-                    });
+                    me.dispatch_quietly(Action::NoteEngineDownloadsListed(
+                        ardia_state::downloads::EngineListing {
+                            profile: dir,
+                            through,
+                            heard: listed_ids.into_iter().collect(),
+                        },
+                    ));
                 }
                 Err(problem) => {
                     log::warn!("the engine's downloads weren't listed: {problem}");
