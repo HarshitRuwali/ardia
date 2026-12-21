@@ -58,9 +58,28 @@ impl Tx<'_> {
             return;
         }
         self.out.changes.note(Topics::DOWNLOADS, false);
-        self.out
-            .removed_downloads
-            .extend(removed.into_iter().filter(|d| !d.is_private()));
+        let kept: Vec<Download> = removed.into_iter().filter(|d| !d.is_private()).collect();
+        let pending = kept
+            .iter()
+            .filter(|d| crate::downloads::is_engine_download_id(d.id.as_str()))
+            .map(|d| (d.id.to_string(), d.profile.clone().unwrap_or_default()));
+        Arc::make_mut(&mut self.s.downloads)
+            .engine_removals
+            .extend(pending);
+        self.out.removed_downloads.extend(kept);
+    }
+
+    pub(super) fn forget_engine_removals(&mut self, ids: Vec<String>) -> Result<(), ActionError> {
+        if ids
+            .iter()
+            .any(|id| self.s.downloads.engine_removals().contains_key(id))
+        {
+            let list = Arc::make_mut(&mut self.s.downloads);
+            ids.iter()
+                .for_each(|id| drop(list.engine_removals.remove(id)));
+            self.out.changes.note(Topics::DOWNLOADS, false);
+        }
+        Ok(())
     }
 
     pub(super) fn clear_downloads(&mut self, window: Option<WindowId>) -> Result<(), ActionError> {

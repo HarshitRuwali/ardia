@@ -584,6 +584,9 @@ pub enum Action {
         profile: String,
         through: f64,
     },
+    ForgetEngineRemovals {
+        ids: Vec<String>,
+    },
     ClearDownloads {
         window: Option<WindowId>,
     },

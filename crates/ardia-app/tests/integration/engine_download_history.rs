@@ -288,3 +288,58 @@ fn a_saved_download_moved_elsewhere_keeps_its_destination_when_the_engine_lists_
         .expect("the saved row");
     assert_eq!(shown.path, "/home/me/Moved/3.bin");
 }
+
+#[test]
+fn a_removal_the_engine_refuses_stays_removed_across_a_restart_and_is_sent_again() {
+    let dir = tempfile::tempdir().expect("dir");
+    let history = Arc::new(Mutex::new(vec![row(0), row(1)]));
+    let loaded = Arc::new(AtomicBool::new(false));
+    let refusing = Arc::new(AtomicBool::new(true));
+    let refuse_removals = |h: &Harness| {
+        let (kept, refused) = (history.clone(), refusing.clone());
+        h.engine
+            .set_service_handler("ac_downloads_command", move |_, args| {
+                if refused.load(Ordering::SeqCst) {
+                    return Err(ardia_engine::EngineError::failed("profile not loaded"));
+                }
+                kept.lock().retain(|row| row["id"] != args["id"]);
+                Ok(json!({}))
+            });
+    };
+    {
+        let h = launch_loading(dir.path(), &history, &loaded);
+        refuse_removals(&h);
+        settle(
+            &h,
+            |h| listed(h).len() == 2,
+            "the engine's downloads never came",
+        );
+        h.app
+            .dispatch_action(Action::RemoveDownload { id: guid(1) })
+            .expect("removed");
+        for _ in 0..8 {
+            h.pump();
+        }
+        assert_eq!(history.lock().len(), 2, "the engine refused the removal");
+        assert!(h.app.store().flush(Duration::from_secs(5)));
+    }
+    let h = launch_loading(dir.path(), &history, &loaded);
+    refuse_removals(&h);
+    settle(
+        &h,
+        |h| lists(h) > 0 && listed(h) == [guid(0)],
+        "the refused removal came back",
+    );
+    refusing.store(false, Ordering::SeqCst);
+    loaded.store(true, Ordering::SeqCst);
+    relist_after_lost_events(&h);
+    settle(
+        &h,
+        |h| {
+            history.lock().iter().all(|row| row["id"] != guid(1))
+                && h.state().downloads.engine_removals().is_empty()
+        },
+        "the removal was never sent again once the engine could take it",
+    );
+    assert_eq!(listed(&h), [guid(0)]);
+}

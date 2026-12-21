@@ -42,6 +42,14 @@ pub fn load_downloads(dir: &DataDir) -> (DownloadList, bool) {
         .filter_map(|(folder, through)| Some((folder.clone(), through.as_f64()?)))
         .filter(|(_, through)| through.is_finite())
         .collect();
+    let engine_removals: BTreeMap<String, String> = found
+        .as_ref()
+        .and_then(|doc| doc.get(ENGINE_REMOVALS))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, profile)| Some((id.clone(), profile.as_str()?.to_owned())))
+        .collect();
     let rows = found
         .and_then(|mut doc| doc.shift_remove("downloads"))
         .map(|rows| json::take_rows(Some(rows)))
@@ -57,6 +65,7 @@ pub fn load_downloads(dir: &DataDir) -> (DownloadList, bool) {
     let mut list = DownloadList::from_saved(parsed);
     list.engine_listed = engine_listed;
     list.engine_history_legacy = legacy;
+    list.engine_removals = engine_removals;
     list.loaded_at = launched_at();
     (list, refused)
 }
@@ -73,6 +82,7 @@ fn launched_at() -> Option<f64> {
 
 const ENGINE_LISTED: &str = "engineListed";
 const ENGINE_HISTORY_LEGACY: &str = "engineHistoryLegacy";
+const ENGINE_REMOVALS: &str = "engineRemovals";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +91,8 @@ struct DownloadsDocument<'a> {
     engine_listed: &'a BTreeMap<String, f64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     engine_history_legacy: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    engine_removals: &'a BTreeMap<String, String>,
     version: u64,
 }
 
@@ -127,6 +139,7 @@ pub fn save_downloads(dir: &DataDir, list: &DownloadList) -> Result<Option<usize
             downloads: SavedDownloads(list),
             engine_listed: list.engine_listed(),
             engine_history_legacy: list.engine_history_legacy(),
+            engine_removals: list.engine_removals(),
             version: DOWNLOADS_VERSION,
         },
     )

@@ -420,6 +420,7 @@ pub struct DownloadList {
     pub(crate) engine_listed: BTreeMap<String, f64>,
     pub(crate) engine_history_legacy: bool,
     pub(crate) loaded_at: Option<f64>,
+    pub(crate) engine_removals: BTreeMap<String, String>,
     restored_interrupted: HashSet<DownloadId>,
 }
 
@@ -483,12 +484,16 @@ impl DownloadList {
         self.engine_history_legacy
     }
 
+    pub fn engine_removals(&self) -> &BTreeMap<String, String> {
+        &self.engine_removals
+    }
+
     pub fn adopts_from_engine(&self, download: &Download) -> bool {
         let id = download.id.as_str();
         if self.get(id).is_some() {
             return true;
         }
-        if self.was_removed(id) || self.has_ended(id) {
+        if self.was_removed(id) || self.has_ended(id) || self.engine_removals.contains_key(id) {
             return false;
         }
         if download.is_private() || download.is_active() {
@@ -982,6 +987,15 @@ mod tests {
         ] {
             assert!(!is_engine_download_id(id), "{id}");
         }
+    }
+
+    #[test]
+    fn a_pending_engine_removal_is_never_adopted_again() {
+        let mut list = DownloadList::default();
+        assert!(list.adopts_from_engine(&engine_row(G1, DEFAULT, 1)));
+        list.engine_removals.insert(G1.into(), DEFAULT.into());
+        assert!(!list.adopts_from_engine(&engine_row(G1, DEFAULT, 1)));
+        assert!(list.adopts_from_engine(&engine_row(G2, DEFAULT, 2)));
     }
 
     #[test]

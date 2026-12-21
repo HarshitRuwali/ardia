@@ -936,6 +936,7 @@ impl<'a> Tx<'a> {
             Action::NoteEngineDownloadsListed { profile, through } => {
                 self.note_engine_downloads_listed(&profile, through)
             }
+            Action::ForgetEngineRemovals { ids } => self.forget_engine_removals(ids),
             Action::ClearDownloads { window } => self.clear_downloads(window),
             Action::RecordVisit {
                 profile,

@@ -312,6 +312,8 @@ impl AppCoordinator {
                     let after = me.store().snapshot().downloads.clone();
                     let items = listed_items(&answer);
                     let through = listed_through(&answer, &items);
+                    let listed_ids: std::collections::HashSet<String> =
+                        items.iter().map(|item| item.id.clone()).collect();
                     let (mut added, mut hidden) = (0, 0);
                     for item in items.into_iter().rev() {
                         if !std::sync::Arc::ptr_eq(&before, &after)
@@ -335,6 +337,9 @@ impl AppCoordinator {
                     }
                     ardia_telemetry::counts::add("downloads_listed_from_engine_history", added);
                     ardia_telemetry::counts::add("downloads_hidden_from_engine_history", hidden);
+                    if through.is_some() {
+                        me.retry_engine_removals(&dir, &listed_ids);
+                    }
                     if let Some(through) = through {
                         me.dispatch_quietly(Action::NoteEngineDownloadsListed {
                             profile: dir,
@@ -356,6 +361,27 @@ impl AppCoordinator {
                 }
             }
         });
+    }
+}
+
+impl AppCoordinator {
+    fn retry_engine_removals(&self, dir: &str, listed: &std::collections::HashSet<String>) {
+        let folder = ardia_state::downloads::profile_folder_of(dir);
+        let snapshot = self.store().snapshot();
+        let (held, gone): (Vec<_>, Vec<_>) = snapshot
+            .downloads
+            .engine_removals()
+            .iter()
+            .filter(|(_, profile)| ardia_state::downloads::profile_folder_of(profile) == folder)
+            .map(|(id, profile)| (id.clone(), profile.clone()))
+            .partition(|(id, _)| listed.contains(id));
+        for (id, profile) in held {
+            self.remove_from_engine(&profile, &id);
+        }
+        if !gone.is_empty() {
+            let ids = gone.into_iter().map(|(id, _)| id).collect();
+            self.dispatch_quietly(Action::ForgetEngineRemovals { ids });
+        }
     }
 }
 

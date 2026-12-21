@@ -771,6 +771,20 @@ mod tests {
         save_downloads(&data, &crate::downloads::DownloadList::default()).unwrap();
         let (fresh, _) = load_downloads(&data);
         assert!(!fresh.engine_history_legacy() && fresh.engine_listed().is_empty());
+        let mut pending = crate::downloads::DownloadList::default();
+        pending
+            .engine_removals
+            .insert("g".into(), "/p/Chromium/Work".into());
+        save_downloads(&data, &pending).unwrap();
+        let saved = data
+            .read_json(DOWNLOADS, Limits::DOCUMENT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["engineRemovals"], json!({ "g": "/p/Chromium/Work" }));
+        assert_eq!(
+            load_downloads(&data).0.engine_removals(),
+            &pending.engine_removals
+        );
     }
 
     #[test]

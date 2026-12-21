@@ -187,21 +187,29 @@ impl AppCoordinator {
         });
         for removed in engine_rows {
             let profile = removed.profile.as_deref().unwrap_or_default();
-            let Some(engine) = self.engine() else { return };
-            let reply = Services::new(engine.as_ref(), profile)
-                .downloads()
-                .command(removed.id.as_str(), DownloadCommand::Remove);
-            self.spawn(async move {
-                match reply.await {
-                    Ok(_) => {
-                        ardia_telemetry::counts::count("downloads_removed_from_engine_history")
-                    }
-                    Err(problem) => {
-                        log::debug!("the engine kept a download the list let go of: {problem}")
+            self.remove_from_engine(profile, removed.id.as_str());
+        }
+    }
+
+    pub(crate) fn remove_from_engine(&self, profile: &str, id: &str) {
+        let Some(engine) = self.engine() else { return };
+        let reply = Services::new(engine.as_ref(), profile)
+            .downloads()
+            .command(id, DownloadCommand::Remove);
+        let (me, id) = (self.weak(), id.to_owned());
+        self.spawn(async move {
+            match reply.await {
+                Ok(_) => {
+                    ardia_telemetry::counts::count("downloads_removed_from_engine_history");
+                    if let Some(me) = me.upgrade() {
+                        me.dispatch_quietly(Action::ForgetEngineRemovals { ids: vec![id] });
                     }
                 }
-            });
-        }
+                Err(problem) => {
+                    log::debug!("the engine kept a download the list let go of: {problem}")
+                }
+            }
+        });
     }
 
     fn command_download(&self, download_id: String, profile_dir: String, command: DownloadCommand) {

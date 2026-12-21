@@ -541,3 +541,50 @@ fn removing_or_clearing_hands_back_the_rows_for_the_engine_to_forget() {
         Some(&20.0)
     );
 }
+
+#[test]
+fn a_removed_engine_download_waits_for_the_engine_to_let_it_go() {
+    let mut w = World::new();
+    let engine_id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    upsert(
+        &mut w,
+        download(engine_id, Some("/d/Work"), None, "finished"),
+    );
+    upsert(
+        &mut w,
+        download("not-an-engine-id", Some("/d/Work"), None, "finished"),
+    );
+    w.act(Action::RemoveDownload {
+        id: engine_id.into(),
+    });
+    w.act(Action::RemoveDownload {
+        id: "not-an-engine-id".into(),
+    });
+    let pending = w.state.downloads.engine_removals().clone();
+    assert_eq!(
+        pending.into_iter().collect::<Vec<_>>(),
+        [(engine_id.to_owned(), "/d/Work".to_owned())]
+    );
+    let relisted = download(engine_id, Some("/d/Work"), None, "finished");
+    let restarted = ardia_state::downloads::DownloadList::from_saved(Vec::new());
+    assert!(
+        restarted.adopts_from_engine(&relisted),
+        "a list that never removed it takes it"
+    );
+    assert!(!w.state.downloads.adopts_from_engine(&relisted));
+    assert!(
+        w.act(Action::ForgetEngineRemovals {
+            ids: vec!["other".into()]
+        })
+        .changes
+        .is_empty()
+    );
+    assert!(
+        !w.act(Action::ForgetEngineRemovals {
+            ids: vec![engine_id.into()]
+        })
+        .changes
+        .is_empty()
+    );
+    assert!(w.state.downloads.engine_removals().is_empty());
+}
