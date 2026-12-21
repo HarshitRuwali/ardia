@@ -59,8 +59,9 @@ dnf before it tries another mirror), and an install whose downloads still fail
 is tried up to 4 times, the last try starting within 2 minutes; zypper tries
 each repository refresh 5 times alternating the direct openSUSE
 endpoint and mirrors, and each install 3 times, and each image pull is tried 3 times,
-so one network flake does not fail the test. A missing dependency is not
-retried, and a failed download is reported as one. Images named in
+so one network flake does not fail the test. dnf does not retry a missing
+dependency or a disk with less than 200 MB free, and the failure says whether
+the dependencies, the download or the disk was the cause. Images named in
 ARDIA_PREFETCHED_IMAGES (space-separated, set by CI after it pulls them) are
 not pulled again. It needs openssl on the host.'
 

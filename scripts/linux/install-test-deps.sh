@@ -21,13 +21,24 @@ refresh_opensuse() {
 
 install_failure=""
 
+low_on_disk() {
+  local free
+  while read -r _ _ _ free _; do
+    if [[ $free =~ ^[0-9]+$ ]] && (( free < 204800 )); then return 0; fi
+  done < <(df -Pk /var/cache /var/cache/* 2>/dev/null)
+  return 1
+}
+
 failure_kind() {
+  local kind=dependencies
   case "$1" in
-    *'No match for argument'*|*'Unable to find a match'*|*'nothing provides'*|*'conflicting requests'*|*'conflicts with'*|*"No provider of '"*) echo dependencies ;;
-    *'No space left on device'*|*'more space needed on'*) echo disk ;;
-    *'Curl error'*|*'Failed to download'*|*'Cannot download'*|*'Error downloading packages'*|*'Cannot prepare internal mirrorlist'*|*'Download (curl) error'*|*'Timeout exceeded'*) echo network ;;
-    *) echo dependencies ;;
+    *'No space left on device'*|*'more space needed on'*) kind=disk ;;
+    *'Skipping repository '*) kind=network ;;
+    *'No match for argument'*|*'Unable to find a match'*|*'nothing provides'*|*'conflicting requests'*|*'conflicts with'*|*"No provider of '"*) ;;
+    *'Curl error'*|*'Failed to download'*|*'Cannot download'*|*'Error downloading packages'*|*'Cannot prepare internal mirrorlist'*|*'Download (curl) error'*|*'Timeout exceeded'*) kind=network ;;
   esac
+  if [ "$kind" = network ] && low_on_disk; then kind=disk; fi
+  echo "$kind"
 }
 
 install_with_dnf() {
@@ -81,7 +92,6 @@ install() {
     fi
     printf '%s\n' "$output"
     install_failure=$(failure_kind "$output")
-    case "$output" in *"No provider of '"*) return 1 ;; esac
     echo "openSUSE install failed (attempt $try of 3)" >&2
     if [ "$try" = 1 ]; then
       if grep -q downloadcontent.opensuse.org /etc/zypp/repos.d/*.repo; then opensuse_source download; else opensuse_source downloadcontent; fi

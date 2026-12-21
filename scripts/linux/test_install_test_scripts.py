@@ -295,19 +295,35 @@ family=dnf requires=(libneeded) recommends=(libother libwanted) install_failure=
                 self.assertIn('status=1 failure=network', output)
                 self.assertEqual(seen, calls)
 
+    def test_a_failed_download_on_a_full_disk_is_not_retried(self):
+        dnf = """
+dnf() { echo dnf >> calls; echo 'Curl error (23): Failed writing received data to disk/application'; return 1; }
+df() {
+  echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+  echo '/dev/root 90000000 1 80000000 1% /'
+  echo "tmpfs 300000 1 $space_left 1% /var/cache/libdnf5"
+}
+"""
+        for free, attempts, failure in (('204799', 1, 'disk'), ('204800', 4, 'network')):
+            with self.subTest(free=free), tempfile.TemporaryDirectory() as scratch:
+                output, calls = self.run_install(scratch, dnf, 'which', space_left=free)
+                self.assertIn(f'status=1 failure={failure}', output)
+                self.assertEqual(calls.count('dnf'), attempts)
+
     def test_zypper_reports_why_an_install_failed(self):
         zypper = """
 zypper() { echo zypper >> calls; echo "$message"; return 1; }
 grep() { return 1; }
 """
-        for message, attempts, failure in (
-            ("No provider of 'libgone.so.1' found.", 1, 'dependencies'),
-            ("Problem: 1: nothing provides 'libgone.so.1' needed by the to be installed ardia", 3, 'dependencies'),
-            ("Download (curl) error for 'https://download.opensuse.org/tumbleweed/x.rpm':\nError code: Connection failed", 3, 'network'),
+        for message, failure in (
+            ("No provider of 'libgone.so.1' found.", 'dependencies'),
+            ("Curl error (22)\nWarning: Skipping repository 'repo-oss' because of the above error.\nNo provider of 'libgone.so.1' found.", 'network'),
+            ("Problem: 1: nothing provides 'libgone.so.1' needed by the to be installed ardia", 'dependencies'),
+            ("Download (curl) error for 'https://download.opensuse.org/tumbleweed/x.rpm':\nError code: Connection failed", 'network'),
         ):
             with self.subTest(message=message), tempfile.TemporaryDirectory() as scratch:
                 output, calls = self.run_install(scratch, zypper, 'libgone.so.1', message=message, after='refresh_opensuse() { :; }; opensuse_source() { :; }')
-                self.assertEqual(calls.count('zypper'), attempts)
+                self.assertEqual(calls.count('zypper'), 3)
                 self.assertIn(f'status=1 failure={failure}', output)
 
     def test_dnf5_keeps_fedora_download_settings(self):
