@@ -583,12 +583,10 @@ pub enum Action {
     },
     NoteEngineDownloadsListed {
         profile: String,
-        through: f64,
+        through: Option<f64>,
+        heard: Vec<String>,
     },
     ForgetEngineRemovals {
-        ids: Vec<String>,
-    },
-    NoteDownloadsHeard {
         ids: Vec<String>,
     },
     ClearDownloads {

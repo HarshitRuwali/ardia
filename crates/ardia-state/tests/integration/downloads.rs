@@ -531,7 +531,8 @@ fn removing_or_clearing_hands_back_the_rows_for_the_engine_to_forget() {
     let mark = |w: &mut World, through| {
         w.act(Action::NoteEngineDownloadsListed {
             profile: "/d/Default".into(),
-            through,
+            through: Some(through),
+            heard: Vec::new(),
         })
     };
     assert!(!mark(&mut w, 20.0).changes.is_empty());
@@ -610,8 +611,10 @@ fn a_listing_marks_restored_rows_heard_once_without_copying_per_row() {
         "an identical report leaves the list as it was, with no copy"
     );
     store
-        .dispatch(Action::NoteDownloadsHeard {
-            ids: vec![id.to_owned(), "not-listed".to_owned()],
+        .dispatch(Action::NoteEngineDownloadsListed {
+            profile: String::new(),
+            through: None,
+            heard: vec![id.to_owned(), "not-listed".to_owned()],
         })
         .expect("dispatched");
     assert!(

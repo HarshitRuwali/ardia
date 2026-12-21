@@ -44,8 +44,17 @@ impl Tx<'_> {
     pub(super) fn note_engine_downloads_listed(
         &mut self,
         profile: &str,
-        through: f64,
+        through: Option<f64>,
+        heard: Vec<String>,
     ) -> Result<(), ActionError> {
+        if heard.iter().any(|id| self.s.downloads.restored_unheard(id)) {
+            let list = Arc::make_mut(&mut self.s.downloads);
+            heard.iter().for_each(|id| list.heard(id));
+            self.out.changes.in_memory = true;
+        }
+        let Some(through) = through else {
+            return Ok(());
+        };
         if self.s.downloads.moves_engine_mark(profile, through) {
             Arc::make_mut(&mut self.s.downloads).note_engine_listed(profile, through);
             self.out.changes.note(Topics::DOWNLOADS, false);
@@ -67,15 +76,6 @@ impl Tx<'_> {
             .engine_removals
             .extend(pending);
         self.out.removed_downloads.extend(kept);
-    }
-
-    pub(super) fn note_downloads_heard(&mut self, ids: Vec<String>) -> Result<(), ActionError> {
-        if ids.iter().any(|id| self.s.downloads.restored_unheard(id)) {
-            let list = Arc::make_mut(&mut self.s.downloads);
-            ids.iter().for_each(|id| list.heard(id));
-            self.out.changes.in_memory = true;
-        }
-        Ok(())
     }
 
     pub(super) fn forget_engine_removals(&mut self, ids: Vec<String>) -> Result<(), ActionError> {

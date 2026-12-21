@@ -933,11 +933,12 @@ impl<'a> Tx<'a> {
             Action::DismissToast { window, id } => self.dismiss_toast(window, id),
             Action::UpsertDownload { download } => self.upsert_download(download),
             Action::RemoveDownload { id } => self.remove_download(id),
-            Action::NoteEngineDownloadsListed { profile, through } => {
-                self.note_engine_downloads_listed(&profile, through)
-            }
+            Action::NoteEngineDownloadsListed {
+                profile,
+                through,
+                heard,
+            } => self.note_engine_downloads_listed(&profile, through, heard),
             Action::ForgetEngineRemovals { ids } => self.forget_engine_removals(ids),
-            Action::NoteDownloadsHeard { ids } => self.note_downloads_heard(ids),
             Action::ClearDownloads { window } => self.clear_downloads(window),
             Action::RecordVisit {
                 profile,
