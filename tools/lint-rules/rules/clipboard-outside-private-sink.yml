@@ -41,7 +41,7 @@ rule:
                     regex: ^&&$
                 - has:
                     field: left
-                    regex: ^!\s*app\.hidden_instance\(\)
+                    regex: ^!\s*app\.hidden_instance\(\)$
         - kind: match_arm
           has:
             field: pattern

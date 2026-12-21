@@ -15,3 +15,4 @@ invalid:
   - "impl App {\n    pub fn write_to_clipboard(&self, item: ClipboardItem) {\n        match &self.private_clipboard {\n            Some(private) => self.platform.write_to_clipboard(item),\n            None => self.platform.write_to_clipboard(item),\n        }\n    }\n}"
   - "fn copy(engine: &ActionContext, text: String) -> Option<bool> {\n    engine.on_main(move |app| !app.hidden_instance() || clipboard::copy_concealed(&text))\n}"
   - "fn copy(engine: &ActionContext, kit: TempKit) -> Option<bool> {\n    engine.on_main(move |app| !app.hidden_instance() || kit.path().is_some_and(clipboard::copy_file))\n}"
+  - "fn copy(engine: &ActionContext, text: String) -> Option<bool> {\n    engine.on_main(move |app| !app.hidden_instance() == false && clipboard::copy_concealed(&text))\n}"
