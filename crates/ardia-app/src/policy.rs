@@ -930,16 +930,14 @@ mod tests {
     fn a_popup_passes_over_an_attaching_front_window_and_a_new_browser_does_not() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (app, window) = started_app("attaching-front-window");
-        let opened = app
-            .dispatch_action(ardia_state::Action::NewTab {
-                window: window.clone(),
-                tab: ardia_state::actions::NewTab {
-                    url: Some("https://hosted.example/".into()),
-                    ..ardia_state::actions::NewTab::default()
-                },
-            })
-            .unwrap();
-        let hosted = opened.tab.expect("tab");
+        app.dispatch_action(ardia_state::Action::NewTab {
+            window: window.clone(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://hosted.example/".into()),
+                ..ardia_state::actions::NewTab::default()
+            },
+        })
+        .unwrap();
         for _ in 0..24 {
             if app.pump().rounds == 0 && app.poll_parked() == 0 {
                 break;
@@ -976,7 +974,11 @@ mod tests {
             NewBrowserWindow::Use(engine_window),
             "a popup set to open as a tab joins the window that can take it"
         );
-        app.bridge.lock().tabs.remove_left(&hosted);
+        app.bridge.lock().tabs.clear();
+        assert!(
+            !app.window_hosts_engine_profile(engine_window, profile),
+            "nothing bound in the older window says it hosts the profile"
+        );
         assert_eq!(
             policy.new_browser_window(Some(profile), NewBrowserKind::Normal),
             NewBrowserWindow::Create,
