@@ -927,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn popups_and_new_browsers_pass_over_a_front_window_still_attaching() {
+    fn a_popup_passes_over_an_attaching_front_window_and_a_new_browser_does_not() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (app, window) = started_app("attaching-front-window");
         let opened = app
