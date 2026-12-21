@@ -305,29 +305,7 @@ pub(crate) fn primary_browser_window(state: &BrowserState) -> Option<WindowId> {
         .cloned()
 }
 
-pub fn shown_tabs(state: &BrowserState, window: &BrowserWindow) -> Vec<TabId> {
-    let Some(active) = window.active_tab().filter(|tab| {
-        state
-            .tab(tab.as_str())
-            .is_some_and(|t| t.window_id == window.id && !t.live.peek)
-    }) else {
-        return Vec::new();
-    };
-    let mut shown = vec![active.clone()];
-    if let Some(split) = state.split_of(active.as_str()) {
-        for pane in split.tab_ids() {
-            if !shown.contains(&pane) && state.tab(pane.as_str()).is_some() {
-                shown.push(pane);
-            }
-        }
-    }
-    if let Some(peek) = state.shown_peek(window.id.as_str())
-        && !shown.contains(&peek.tab_id)
-    {
-        shown.push(peek.tab_id.clone());
-    }
-    shown
-}
+pub use ardia_state::tab_use::shown_in as shown_tabs;
 
 pub fn hidden_pages(state: &BrowserState, window: &BrowserWindow, shown: &[TabId]) -> Vec<TabId> {
     window
@@ -393,6 +371,7 @@ impl AppCoordinator {
         self.refresh_profile_bindings(&state);
         self.show_extension_install_notices(&state);
         self.adopt_moved_tabs(&state, &engine);
+        self.announce_vanished_extension_windows(&state, &engine);
         self.close_vanished_tabs(&state, &engine);
         self.close_vanished_windows(&state, &engine);
         self.settle_popup_shares_of_closed_tabs(&state);
@@ -443,6 +422,9 @@ impl AppCoordinator {
         }
         let state = self.store().snapshot();
         self.apply_tab_settings(&state, &engine);
+        self.place_adopted_extension_tabs();
+        let state = self.store().snapshot();
+        self.sync_extension_windows(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);
         self.apply_adaptive_dark(&state, &engine);
@@ -2840,6 +2822,7 @@ impl AppCoordinator {
             if let Some(runtime) = bridge.tab_runtime.get_mut(tab) {
                 runtime.engine = Default::default();
             }
+            bridge.focused_link_frames.remove(tab);
             bridge.media.waiting_for_wake.remove(tab);
             bridge.clear_tab_icon(tab);
             bridge.readers.remove(tab);
@@ -2869,6 +2852,9 @@ impl AppCoordinator {
         };
         if share_idle {
             crate::screen_capture::clear_thumbs();
+        }
+        if closed {
+            self.publish_tab_uses();
         }
         self.clear_recorded_visit(tab);
         if engine_tab.is_some() {
@@ -3174,6 +3160,7 @@ impl crate::coordinator::Bridge {
         });
         let open = |tab: &TabId| state.tab(tab.as_str()).is_some();
         self.tab_icons.retain(|tab, _| open(tab));
+        self.focused_link_frames.retain(|tab, _| open(tab));
         self.site.keep_tabs(open);
         self.prompts.keep_popup_tabs(open);
         self.typed_redirects.keep_tabs(open);
@@ -5976,6 +5963,76 @@ mod tests {
     }
 
     #[test]
+    fn mac_page_returns_to_the_pinned_url_while_the_bridge_is_busy() {
+        use ardia_engine::{KeyEvent, Modifiers};
+        use ardia_state::actions::{NewTab, PageUpdate};
+        use ardia_state::model::TabPin;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Mac, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        let event = KeyEvent {
+            key_code: 36,
+            characters_ignoring_modifiers: "\r".into(),
+            modifiers: Modifiers::COMMAND,
+            ..KeyEvent::default()
+        };
+        let tab = h
+            .app
+            .dispatch_action(Action::NewTab {
+                window: h.window.clone(),
+                tab: NewTab {
+                    url: Some("https://mail.test/#inbox".into()),
+                    pin: Some(TabPin::Row),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        h.pump_all();
+        h.app
+            .dispatch_action(Action::UpdatePage {
+                tab: tab.clone(),
+                update: PageUpdate {
+                    url: Some("https://mail.test/message".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        h.app
+            .apply_counted_events(vec![crate::counted::Counted::new(
+                ardia_engine::EngineEvent::PageMessage {
+                    tab: h.app.engine_tab(&tab).unwrap(),
+                    message: ardia_engine::PageMessage {
+                        kind: "linkFocus".into(),
+                        json: "true".into(),
+                        frame_id: "main".into(),
+                        main_frame: true,
+                        origin: None,
+                    },
+                },
+            )]);
+        h.app.take_effects();
+        let busy = h.app.bridge.lock();
+        assert!(
+            ardia_engine::HostPolicy::pre_handle_key(&policy, engine_window, &event),
+            "the return chord in a focused page reaches Ardia even while a reconcile holds the bridge"
+        );
+        drop(busy);
+        let effects = h.app.take_effects();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [ShellEffect::RunCommand { window, command, .. }]
+                    if window == &h.window && command == "returnToPinnedUrl"
+            ),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
     fn mac_page_key_preflight_reserves_both_tab_switcher_directions() {
         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
         use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
@@ -8459,6 +8516,9 @@ mod tests {
             let mut bridge = world.app.bridge.lock();
             bridge.defer_reload(tab, true);
             bridge.set_link_peek(tab, Instant::now());
+            bridge
+                .focused_link_frames
+                .insert(tab.clone(), "main".into());
             let runtime = bridge.runtime_mut(tab);
             runtime.engine = crate::coordinator::EngineTabState {
                 applied: Some(Default::default()),
@@ -8470,7 +8530,6 @@ mod tests {
                 ))),
                 new_tab: true,
                 theme_stale: true,
-                focused_link_frame: Some("main".into()),
                 home: crate::coordinator::TabHomeState {
                     pending_auto_home: true,
                     document: Some(crate::coordinator::HomeDocument {
@@ -8508,6 +8567,7 @@ mod tests {
         let bridge = world.app.bridge.lock();
         let runtime = &bridge.tab_runtime[tab];
         assert_eq!(runtime.engine, Default::default());
+        assert!(!bridge.focused_link_frames.contains_key(tab));
         assert!(runtime.media_access.is_none());
         assert!(bridge.hard_reload_on_bind(tab));
         assert!(runtime.scrolled_down);
