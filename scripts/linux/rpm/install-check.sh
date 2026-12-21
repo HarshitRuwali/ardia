@@ -32,7 +32,7 @@ else
   family=dnf
   cp /tls/ca.pem /etc/pki/ca-trust/source/anchors/ardia-rpm-test.pem
   update-ca-trust || fail "update-ca-trust"
-  install_file() { dnf install -y -q "$@"; }
+  install_file() { install_with_dnf install -y -q "$@"; }
   install_from_repository() { dnf -y --refresh --disablerepo='*' --enablerepo=ardia install ardia; }
   remove() { dnf remove -y -q "$@"; }
   upgrade() { dnf -y --refresh --disablerepo='*' --enablerepo=ardia upgrade ardia; }

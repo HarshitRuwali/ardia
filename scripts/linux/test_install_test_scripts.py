@@ -244,6 +244,7 @@ dnf() {
             (f'{curl_23}\nProblem: nothing provides libgone.so.1 needed by ardia', 9, ['first'], 1, 'dependencies'),
             (f'{curl_23}\nNo match for argument: libgone.so.1', 9, ['first'], 1, 'dependencies'),
             ('Failed to download metadata: Zchunk error: Error writing data: No space left on device', 9, ['first'], 1, 'disk'),
+            (f'{curl_23}\ninstalling package ardia-1.x86_64 needs 41MB more space on the / filesystem', 9, ['first'], 1, 'disk'),
             ('Transaction failed: Rpm transaction failed.', 9, ['first'], 1, 'dependencies'),
         ):
             with self.subTest(message=message, failures=failures), tempfile.TemporaryDirectory() as scratch:
@@ -309,6 +310,26 @@ df() {
                 output, calls = self.run_install(scratch, dnf, 'which', space_left=free)
                 self.assertIn(f'status=1 failure={failure}', output)
                 self.assertEqual(calls.count('dnf'), attempts)
+
+    def test_zypper_keeps_the_install_failure_when_the_refresh_fails_too(self):
+        zypper = """
+zypper() { echo "No provider of 'libgone.so.1' found."; return 1; }
+grep() { return 1; }
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            output, _ = self.run_install(scratch, zypper, 'libgone.so.1', after='refresh_opensuse() { return 1; }; opensuse_source() { :; }')
+        self.assertIn('status=1 failure=dependencies', output)
+
+    def test_dnf_retries_a_failed_metadata_download_while_installing_the_rpm_file(self):
+        script = (HERE / 'rpm/install-check.sh').read_text()
+        line = next(line.strip() for line in script.splitlines() if line.strip().startswith('install_file() {') and 'dnf' in line)
+        dnf = """
+dnf() { echo dnf >> calls; [ -f failed ] && return 0; : > failed; echo 'Curl error (6): Could not resolve hostname'; return 1; }
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            output, calls = self.run_install(scratch, dnf, '/pkg/older.rpm', after=line + '; install() { install_file "$@"; }')
+        self.assertIn('status=0 failure=\n', output)
+        self.assertEqual(calls, ['dnf', 'sleep 5', 'dnf'])
 
     def test_zypper_reports_why_an_install_failed(self):
         zypper = """

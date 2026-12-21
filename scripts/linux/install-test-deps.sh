@@ -25,14 +25,14 @@ low_on_disk() {
   local free
   while read -r _ _ _ free _; do
     if [[ $free =~ ^[0-9]+$ ]] && (( free < 204800 )); then return 0; fi
-  done < <(df -Pk /var/cache /var/cache/* 2>/dev/null)
+  done < <(df -Pk /var/cache /var/cache/* /var/cache/*/* 2>/dev/null)
   return 1
 }
 
 failure_kind() {
   local kind=dependencies
   case "$1" in
-    *'No space left on device'*|*'more space needed on'*) kind=disk ;;
+    *'No space left on device'*|*' more space '*' filesystem'*) kind=disk ;;
     *'Skipping repository '*) kind=network ;;
     *'No match for argument'*|*'Unable to find a match'*|*'nothing provides'*|*'conflicting requests'*|*'conflicts with'*|*"No provider of '"*) ;;
     *'Curl error'*|*'Failed to download'*|*'Cannot download'*|*'Error downloading packages'*|*'Cannot prepare internal mirrorlist'*|*'Download (curl) error'*|*'Timeout exceeded'*) kind=network ;;
@@ -96,7 +96,7 @@ install() {
     if [ "$try" = 1 ]; then
       if grep -q downloadcontent.opensuse.org /etc/zypp/repos.d/*.repo; then opensuse_source download; else opensuse_source downloadcontent; fi
     elif [ "$try" = 2 ]; then
-      refresh_opensuse || { install_failure=network; return 1; }
+      refresh_opensuse || return 1
     fi
   done
   return 1
