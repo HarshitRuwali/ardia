@@ -4902,11 +4902,17 @@ test("large engine library replies build and serialize away from the UI thread",
   const worker = block(reply, /void Reply::BuildAndSend\([^{]*\{([\s\S]*?)\n\}/, "reply worker");
   assert.match(worker, /ThreadPool::PostTaskAndReplyWithResult\([\s\S]*std::move\(build\)\.Then\(base::BindOnce\(&ToJSON\)\)[\s\S]*reply\.SendJSON\(/);
   assert.match(reply, /void Reply::SendLarge\([^{]*\{\s*BuildAndSend\(/);
-  for (const name of ["bookmarks_tree", "bookmarks_apply", "downloads_list"]) {
+  for (const name of ["bookmarks_tree", "bookmarks_apply"]) {
     const body = block(engine(name.split("_")[0]), new RegExp(`AC_PROFILE_CALL\\(ac_${name}\\) \\{([\\s\\S]*?)\\n\\}`), name);
     assert.match(body, /\.SendLarge\(/);
     assert.doesNotMatch(body, /\.Send\(/);
   }
+  const downloads = engine("downloads");
+  const listed = block(downloads, /AC_PROFILE_CALL\(ac_downloads_list\) \{([\s\S]*?)\n\}/, "downloads list");
+  assert.match(listed, /\.List\(call\.TakeReply\(\)\)/);
+  const answer = block(downloads, /void Answer\(std::vector<Reply> replies\) \{([\s\S]*?)\n  \}/, "downloads list answer");
+  assert.match(answer, /\.SendLarge\(/);
+  assert.doesNotMatch(answer, /\.Send\(/);
 });
 
 test("history changes coalesce before publication and queries decode on workers", () => {
