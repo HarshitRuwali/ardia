@@ -619,12 +619,19 @@ impl AppCoordinator {
     }
 
     pub fn window_for_new_tabs(&self, profile: Option<EngineProfileId>) -> Option<EngineWindowId> {
+        self.windows_for_new_tabs(profile)
+            .iter()
+            .filter_map(|window| self.engine_windows.left(window))
+            .find(|window| !self.closing_engine_windows.contains_key(window))
+    }
+
+    fn windows_for_new_tabs(&self, profile: Option<EngineProfileId>) -> Vec<WindowId> {
         let state = self.store().snapshot();
         let profiles = &self.engine_profiles;
-        let owner = match profile {
-            Some(profile) => Some(profiles.owner(profile)?),
-            None => None,
-        };
+        let owner = profile.and_then(|profile| profiles.owner(profile));
+        if profile.is_some() && owner.is_none() {
+            return Vec::new();
+        }
         state
             .focus_order
             .iter()
@@ -649,8 +656,8 @@ impl AppCoordinator {
                             || !state.view_tabs(w.id.as_str(), Some(owner)).is_empty())
                 }
             })
-            .filter_map(|w| self.engine_windows.left(&w.id))
-            .find(|engine_window| !self.closing_engine_windows.contains_key(engine_window))
+            .map(|w| w.id.clone())
+            .collect()
     }
 
     pub fn engine_window_closing(&self, window: EngineWindowId) {
@@ -923,14 +930,16 @@ mod tests {
     fn popups_and_new_browsers_pass_over_a_front_window_still_attaching() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (app, window) = started_app("attaching-front-window");
-        app.dispatch_action(ardia_state::Action::NewTab {
-            window: window.clone(),
-            tab: ardia_state::actions::NewTab {
-                url: Some("https://hosted.example/".into()),
-                ..ardia_state::actions::NewTab::default()
-            },
-        })
-        .unwrap();
+        let opened = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://hosted.example/".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap();
+        let hosted = opened.tab.expect("tab");
         for _ in 0..24 {
             if app.pump().rounds == 0 && app.poll_parked() == 0 {
                 break;
@@ -967,10 +976,11 @@ mod tests {
             NewBrowserWindow::Use(engine_window),
             "a popup set to open as a tab joins the window that can take it"
         );
+        app.bridge.lock().tabs.remove_left(&hosted);
         assert_eq!(
             policy.new_browser_window(Some(profile), NewBrowserKind::Normal),
             NewBrowserWindow::Create,
-            "the older window already hosts this profile, so a new browser still gets its own"
+            "a new browser never joins an older window, even one whose page has yet to bind"
         );
     }
 
