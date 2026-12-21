@@ -57,7 +57,18 @@ pub fn load_downloads(dir: &DataDir) -> (DownloadList, bool) {
     let mut list = DownloadList::from_saved(parsed);
     list.engine_listed = engine_listed;
     list.engine_history_legacy = legacy;
+    list.loaded_at = launched_at();
     (list, refused)
+}
+
+fn launched_at() -> Option<f64> {
+    static LAUNCHED_AT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *LAUNCHED_AT.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|since| since.as_secs_f64() * 1000.0)
+    })
 }
 
 const ENGINE_LISTED: &str = "engineListed";

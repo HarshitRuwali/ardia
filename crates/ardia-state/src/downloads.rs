@@ -419,6 +419,7 @@ pub struct DownloadList {
     removed: HashSet<DownloadId>,
     pub(crate) engine_listed: BTreeMap<String, f64>,
     pub(crate) engine_history_legacy: bool,
+    pub(crate) loaded_at: Option<f64>,
     restored_interrupted: HashSet<DownloadId>,
 }
 
@@ -498,7 +499,7 @@ impl DownloadList {
         };
         match self.engine_listed.get(&download_profile_folder(download)) {
             Some(through) => start > *through,
-            None => !self.engine_history_legacy,
+            None => !self.engine_history_legacy || self.loaded_at.is_some_and(|at| start >= at),
         }
     }
 
@@ -981,6 +982,23 @@ mod tests {
         ] {
             assert!(!is_engine_download_id(id), "{id}");
         }
+    }
+
+    #[test]
+    fn a_legacy_list_still_adopts_what_started_after_it_loaded() {
+        let mut legacy = DownloadList::from_saved(vec![engine_row(G2, DEFAULT, 2)]);
+        legacy.engine_history_legacy = true;
+        legacy.loaded_at = Some(1_004.0);
+        assert!(
+            !legacy.adopts_from_engine(&engine_row(G1, DEFAULT, 3)),
+            "history from before the launch it lacks stays hidden"
+        );
+        assert!(
+            legacy.adopts_from_engine(&engine_row(G1, DEFAULT, 4)),
+            "a download started this session is never removed history"
+        );
+        legacy.loaded_at = None;
+        assert!(!legacy.adopts_from_engine(&engine_row(G1, DEFAULT, 9)));
     }
 
     #[test]

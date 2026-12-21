@@ -186,15 +186,19 @@ impl AppCoordinator {
                 && !crate::webkit::downloads::handles(d.id.as_str())
         });
         for removed in engine_rows {
-            ardia_telemetry::counts::count("downloads_removed_from_engine_history");
             let profile = removed.profile.as_deref().unwrap_or_default();
             let Some(engine) = self.engine() else { return };
             let reply = Services::new(engine.as_ref(), profile)
                 .downloads()
                 .command(removed.id.as_str(), DownloadCommand::Remove);
             self.spawn(async move {
-                if let Err(problem) = reply.await {
-                    log::debug!("the engine kept a download the list let go of: {problem}");
+                match reply.await {
+                    Ok(_) => {
+                        ardia_telemetry::counts::count("downloads_removed_from_engine_history")
+                    }
+                    Err(problem) => {
+                        log::debug!("the engine kept a download the list let go of: {problem}")
+                    }
                 }
             });
         }
