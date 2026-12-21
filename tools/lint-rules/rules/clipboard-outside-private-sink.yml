@@ -2,7 +2,7 @@ id: clipboard-outside-private-sink
 language: rust
 severity: error
 message: "reaches the system clipboard without passing the private clipboard a hidden instance uses"
-note: "An ARDIA_BACKGROUND=1 instance must never touch the person's clipboard. gpui::App routes every read and write through `private_clipboard` once `isolate_clipboard` ran, so ShellEffect::Copy and ShellEffect::CopyImage end in `cx.write_to_clipboard`, App reaches `self.platform` only from a `match &self.private_clipboard`, and a native write GPUI can't carry (clipboard::copy_concealed, clipboard::copy_file) runs only after `!app.hidden_instance() &&` (#12491)."
+note: "An ARDIA_BACKGROUND=1 instance must never touch the person's clipboard. gpui::App routes every read and write through `private_clipboard` once `isolate_clipboard` ran, so ShellEffect::Copy and ShellEffect::CopyImage end in `cx.write_to_clipboard`, App reaches `self.platform` only from the `None` arm of a `match &self.private_clipboard`, and a native write GPUI can't carry (clipboard::copy_concealed, clipboard::copy_file) runs only after `!app.hidden_instance() &&` (#12491)."
 files:
   - crates/**/src/**/*.rs
   - third_party/gpui/gpui/src/app.rs
@@ -18,19 +18,30 @@ rule:
           not:
             inside:
               stopBy: end
-              kind: match_expression
+              kind: match_arm
               has:
-                field: value
-                regex: ^&self\.private_clipboard$
+                field: pattern
+                regex: ^None$
+              inside:
+                kind: match_block
+                inside:
+                  kind: match_expression
+                  has:
+                    field: value
+                    regex: ^&self\.private_clipboard$
         - kind: scoped_identifier
           regex: ^clipboard::copy_(concealed|file)$
           not:
             inside:
               stopBy: end
               kind: binary_expression
-              has:
-                field: left
-                regex: ^!\s*app\.hidden_instance\(\)
+              all:
+                - has:
+                    field: operator
+                    regex: ^&&$
+                - has:
+                    field: left
+                    regex: ^!\s*app\.hidden_instance\(\)
         - kind: match_arm
           has:
             field: pattern

@@ -15,6 +15,9 @@ pub enum FieldCommand {
 
 static COMMANDS: Mutex<Option<UnboundedSender<FieldCommand>>> = Mutex::new(None);
 
+#[cfg(test)]
+pub(crate) static COMMANDS_IN_TEST: Mutex<()> = Mutex::new(());
+
 pub fn send(command: FieldCommand) -> bool {
     COMMANDS
         .lock()
@@ -101,6 +104,7 @@ mod tests {
 
     #[test]
     fn commands_queue_only_after_install() {
+        let _alone = COMMANDS_IN_TEST.lock();
         *COMMANDS.lock() = None;
         assert!(!send(FieldCommand::Selector("undo:".into())));
         let (sender, mut receiver) = unbounded();
