@@ -7518,6 +7518,8 @@ mod tests {
         let private = open_window(&h, WindowKind::Incognito, None);
         let private_engine = attach_window(&h, &private, 0x40);
         let attaching = open_window(&h, WindowKind::Incognito, None);
+        bring_to_front(&h, &h.window);
+        bring_to_front(&h, &attaching);
         for window in [&private, &attaching] {
             let profile = h
                 .app
@@ -7533,8 +7535,6 @@ mod tests {
                 .profiles
                 .insert(profile, private_engine_profile);
         }
-        bring_to_front(&h, &h.window);
-        bring_to_front(&h, &attaching);
         let offer = ardia_engine::TabOffer {
             id: "ardiacore:83".into(),
             url: "chrome://newtab/".into(),
@@ -7594,13 +7594,13 @@ mod tests {
         attach_window(&h, &work_window, 0x40);
         let attaching = open_window(&h, WindowKind::Main, Some(work.clone()));
         let work_engine_profile = EngineProfileId::from_raw(901).unwrap();
+        bring_to_front(&h, &attaching);
+        bring_to_front(&h, &h.window);
         h.app
             .bridge
             .lock()
             .profiles
             .insert(work, work_engine_profile);
-        bring_to_front(&h, &attaching);
-        bring_to_front(&h, &h.window);
         let offer = ardia_engine::TabOffer {
             id: "ardiacore:84".into(),
             url: "chrome://newtab/".into(),

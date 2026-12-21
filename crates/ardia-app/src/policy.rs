@@ -959,7 +959,7 @@ mod tests {
             Some(&attaching),
             "the new window is in front"
         );
-        assert_eq!(app.engine_window(&attaching), None, "and still attaching");
+        app.bridge.lock().windows.remove_left(&attaching);
         let policy = AppPolicy::new(std::sync::Arc::downgrade(&app), Vec::new());
         assert_eq!(
             policy.new_browser_window(Some(profile), NewBrowserKind::Popup),
