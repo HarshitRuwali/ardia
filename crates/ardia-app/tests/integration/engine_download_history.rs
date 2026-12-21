@@ -467,4 +467,11 @@ fn opening_the_downloads_page_asks_the_engine_again() {
         |h| listed(h).len() == 3,
         "the downloads page never asked again",
     );
+    history.lock().push(row(3));
+    show_downloads(&h, true);
+    settle(
+        &h,
+        |h| listed(h).len() == 4,
+        "the panel opened beside the page never asked again",
+    );
 }

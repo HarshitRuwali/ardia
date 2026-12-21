@@ -5,6 +5,9 @@ impl Tx<'_> {
     pub(super) fn upsert_download(&mut self, download: Box<Download>) -> Result<(), ActionError> {
         let shown = self.s.downloads.get(download.id.as_str());
         if shown == Some(&*download) {
+            if self.s.downloads.restored_unheard(download.id.as_str()) {
+                Arc::make_mut(&mut self.s.downloads).heard(download.id.as_str());
+            }
             return Ok(());
         }
         let listed = shown.is_some();

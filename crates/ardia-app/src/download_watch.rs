@@ -77,16 +77,22 @@ pub fn downloads_panel_opens_for(
     Some((window.clone(), held))
 }
 
-pub fn downloads_shown(state: &BrowserState) -> bool {
-    state.windows.iter().any(|(id, window)| {
-        window.chrome.popover == Some(Popover::Downloads)
-            || state.active_tab(id.as_str()).is_some_and(|tab| {
-                matches!(
-                    ardia_ui::InternalPage::of(&tab.url),
-                    Some(ardia_ui::InternalPage::Downloads)
-                )
-            })
-    })
+pub fn downloads_shown(state: &BrowserState) -> std::collections::HashSet<(String, bool)> {
+    let mut shown = std::collections::HashSet::new();
+    for (id, window) in state.windows.iter() {
+        if window.chrome.popover == Some(Popover::Downloads) {
+            shown.insert((id.to_string(), false));
+        }
+        if state.active_tab(id.as_str()).is_some_and(|tab| {
+            matches!(
+                ardia_ui::InternalPage::of(&tab.url),
+                Some(ardia_ui::InternalPage::Downloads)
+            )
+        }) {
+            shown.insert((id.to_string(), true));
+        }
+    }
+    shown
 }
 
 pub fn closes_little_on_download(
@@ -290,8 +296,14 @@ impl AppCoordinator {
         let shown = downloads_shown(state);
         let opened = {
             let mut bridge = self.bridge.lock();
-            let was = std::mem::replace(&mut bridge.downloads_shown, shown);
-            shown && !was && !bridge.downloads_watched.is_empty()
+            if bridge.downloads_watched.is_empty() {
+                return;
+            }
+            let opened = shown
+                .iter()
+                .any(|surface| !bridge.downloads_shown.contains(surface));
+            bridge.downloads_shown = shown;
+            opened
         };
         if opened {
             ardia_telemetry::counts::count("downloads_relisted_on_open");

@@ -588,3 +588,20 @@ fn a_removed_engine_download_waits_for_the_engine_to_let_it_go() {
     );
     assert!(w.state.downloads.engine_removals().is_empty());
 }
+
+#[test]
+fn an_engine_report_identical_to_a_restored_row_still_marks_it_heard() {
+    let mut w = World::new();
+    let id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    w.state.downloads =
+        std::sync::Arc::new(ardia_state::downloads::DownloadList::from_saved(vec![
+            download(id, Some(""), None, "failed"),
+        ]));
+    assert!(w.state.downloads.restored_unheard(id));
+    let same = w.state.downloads.get(id).expect("restored").clone();
+    upsert(&mut w, same);
+    assert!(
+        !w.state.downloads.restored_unheard(id),
+        "an identical report is still the engine speaking"
+    );
+}

@@ -476,6 +476,10 @@ impl DownloadList {
         self.restored_unheard.contains(id)
     }
 
+    pub fn heard(&mut self, id: &str) {
+        self.restored_unheard.remove(id);
+    }
+
     pub fn engine_listed(&self) -> &BTreeMap<String, f64> {
         &self.engine_listed
     }
