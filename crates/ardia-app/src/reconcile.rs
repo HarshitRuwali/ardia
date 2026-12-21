@@ -1216,6 +1216,7 @@ impl AppCoordinator {
                 bridge.page_holes.remove(&window);
                 bridge.mounted_viewports.remove(&window);
                 bridge.chrome_recoverable.remove(&window);
+                bridge.mirror_escape_facts(&window);
                 bridge.placed_slots.remove(&window);
                 bridge.page_slot_retries.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -5674,6 +5675,63 @@ mod tests {
                 .app
                 .take_linux_page_shortcut(engine_window, &press(0x54, "t", ctrl)),
             "only the Linux engine asks before a page sees its keys"
+        );
+    }
+
+    #[test]
+    fn a_reserved_linux_page_shortcut_is_taken_while_the_bridge_is_busy() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        let key = |key_code: u16, characters: &str, kind: KeyEventKind| KeyEvent {
+            kind,
+            key_code,
+            characters: String::new(),
+            characters_ignoring_modifiers: characters.to_owned(),
+            modifiers: Modifiers::CONTROL,
+            is_repeat: false,
+        };
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        h.app.take_effects();
+        let ctrl_tab = ardia_state::shortcuts::Modifiers {
+            command: true,
+            ..ardia_state::shortcuts::Modifiers::NONE
+        };
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        let busy = h.app.bridge.lock();
+        assert!(
+            ardia_engine::HostPolicy::pre_handle_key(
+                &policy,
+                engine_window,
+                &key(0x54, "t", KeyEventKind::Down)
+            ),
+            "Ctrl+T in a focused page reaches Ardia even while a reconcile holds the bridge"
+        );
+        assert!(
+            h.app
+                .take_linux_page_shortcut(engine_window, &key(0x09, "\t", KeyEventKind::Down))
+        );
+        assert!(
+            !h.app
+                .take_linux_page_shortcut(engine_window, &key(0x11, "", KeyEventKind::Up))
+        );
+        assert_eq!(h.app.linux_page_keys_held(ctrl_tab), None);
+        drop(busy);
+        let effects = h.app.take_effects();
+        let commands: Vec<_> = effects
+            .iter()
+            .map(|effect| match effect {
+                ShellEffect::RunPageShortcut {
+                    window, command, ..
+                } => (window.clone(), command.clone()),
+                other => panic!("only page shortcuts run: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            vec![
+                (h.window.clone(), "newTab".to_owned()),
+                (h.window.clone(), "tabSwitcher:forward".to_owned()),
+            ]
         );
     }
 
