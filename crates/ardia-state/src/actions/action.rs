@@ -588,6 +588,9 @@ pub enum Action {
     ForgetEngineRemovals {
         ids: Vec<String>,
     },
+    NoteDownloadsHeard {
+        ids: Vec<String>,
+    },
     ClearDownloads {
         window: Option<WindowId>,
     },

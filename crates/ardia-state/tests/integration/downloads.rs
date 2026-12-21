@@ -590,7 +590,7 @@ fn a_removed_engine_download_waits_for_the_engine_to_let_it_go() {
 }
 
 #[test]
-fn an_engine_report_identical_to_a_restored_row_still_marks_it_heard() {
+fn a_listing_marks_restored_rows_heard_once_without_copying_per_row() {
     let id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
     let mut state = World::new().state;
     state.downloads = std::sync::Arc::new(ardia_state::downloads::DownloadList::from_saved(vec![
@@ -599,14 +599,23 @@ fn an_engine_report_identical_to_a_restored_row_still_marks_it_heard() {
     let same = state.downloads.get(id).expect("restored").clone();
     let store =
         ardia_state::BrowserStore::in_memory(state, ardia_state::ids::IdGen::with_launch("heard"));
-    assert!(store.snapshot().downloads.restored_unheard(id));
+    let before = store.snapshot().downloads.clone();
     store
         .dispatch(Action::UpsertDownload {
             download: Box::new(same),
         })
         .expect("dispatched");
     assert!(
+        std::sync::Arc::ptr_eq(&before, &store.snapshot().downloads),
+        "an identical report leaves the list as it was, with no copy"
+    );
+    store
+        .dispatch(Action::NoteDownloadsHeard {
+            ids: vec![id.to_owned(), "not-listed".to_owned()],
+        })
+        .expect("dispatched");
+    assert!(
         !store.snapshot().downloads.restored_unheard(id),
-        "an identical report is still the engine speaking, and the store keeps it"
+        "the listing marks every row it reported as heard, and the store keeps it"
     );
 }

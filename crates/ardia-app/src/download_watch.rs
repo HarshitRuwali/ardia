@@ -375,6 +375,9 @@ impl AppCoordinator {
                     }
                     ardia_telemetry::counts::add("downloads_listed_from_engine_history", added);
                     ardia_telemetry::counts::add("downloads_hidden_from_engine_history", hidden);
+                    me.dispatch_quietly(Action::NoteDownloadsHeard {
+                        ids: listed_ids.iter().cloned().collect(),
+                    });
                     if through.is_some() {
                         me.retry_engine_removals(&dir, &listed_ids, &before);
                     }

@@ -5,10 +5,6 @@ impl Tx<'_> {
     pub(super) fn upsert_download(&mut self, download: Box<Download>) -> Result<(), ActionError> {
         let shown = self.s.downloads.get(download.id.as_str());
         if shown == Some(&*download) {
-            if self.s.downloads.restored_unheard(download.id.as_str()) {
-                Arc::make_mut(&mut self.s.downloads).heard(download.id.as_str());
-                self.out.changes.in_memory = true;
-            }
             return Ok(());
         }
         let listed = shown.is_some();
@@ -71,6 +67,15 @@ impl Tx<'_> {
             .engine_removals
             .extend(pending);
         self.out.removed_downloads.extend(kept);
+    }
+
+    pub(super) fn note_downloads_heard(&mut self, ids: Vec<String>) -> Result<(), ActionError> {
+        if ids.iter().any(|id| self.s.downloads.restored_unheard(id)) {
+            let list = Arc::make_mut(&mut self.s.downloads);
+            ids.iter().for_each(|id| list.heard(id));
+            self.out.changes.in_memory = true;
+        }
+        Ok(())
     }
 
     pub(super) fn forget_engine_removals(&mut self, ids: Vec<String>) -> Result<(), ActionError> {
