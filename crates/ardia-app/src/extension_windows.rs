@@ -7,7 +7,7 @@ use ardia_state::windows::BrowserWindow;
 use ardia_state::{BrowserState, TabId, WindowId};
 
 use crate::coordinator::AppCoordinator;
-use crate::maps::BiMap;
+use crate::maps::MirroredBiMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ExtensionWindow {
@@ -54,7 +54,7 @@ pub struct ExtensionWindows {
 fn engine_tab_order(
     state: &BrowserState,
     window: &BrowserWindow,
-    engine_tabs: &BiMap<TabId, EngineTabId>,
+    engine_tabs: &MirroredBiMap<TabId, EngineTabId>,
 ) -> Vec<EngineTabId> {
     let (pinned, rest): (Vec<_>, Vec<_>) = window
         .tab_ids
