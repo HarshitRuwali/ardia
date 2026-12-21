@@ -191,6 +191,8 @@ extern bool (*g_ardia_linux_defer_quit)();
 extern const char* (*g_ardia_linux_window_class)(const BrowserWindowInterface*);
 extern bool (*g_ardia_linux_automation_window)(const BrowserWindowInterface*);
 extern int (*g_ardia_linux_tab_shown)(content::WebContents*);
+extern bool (*g_ardia_show_tab_for_extension)(content::WebContents*,
+                                              base::OnceClosure);
 extern bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*,
                                                bool activate);
 
@@ -587,6 +589,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return TheHost().IsAutomationBrowser(browser);
     };
     g_ardia_linux_tab_shown = &AppTabShownForAutoPictureInPicture;
+    g_ardia_show_tab_for_extension = [](content::WebContents* contents,
+                                        base::OnceClosure shown) {
+      return TheHost().ShowTabForExtension(contents, std::move(shown));
+    };
     g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
       return TheHost().KeepsBrowser(browser);
     };
@@ -726,6 +732,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
+    g_ardia_show_tab_for_extension = nullptr;
     g_ardia_linux_present_companion = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   }
@@ -748,6 +755,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopWatchingBrowsers() {
+    extension_tab_wanted_.clear();
+    for (auto& [id, waiting] : std::exchange(extension_tab_shows_, {})) {
+      if (waiting.second) {
+        std::move(waiting.second).Run();
+      }
+    }
     TabStripModelObserver::StopObservingAll(this);
     hosted_.clear();
     core_.ClearBrowsers();
@@ -1511,6 +1524,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
+    g_ardia_show_tab_for_extension = nullptr;
     g_ardia_linux_present_companion = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
     if (!ui_task_runner_) {
@@ -1670,6 +1684,77 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   Browser* BrowserOf(content::WebContents* contents) const {
     return ardia::desktop::DesktopHostCore::BrowserOf(contents);
+  }
+
+  const std::string& ExtensionTabWanted(const HostedBrowser& hosted) const {
+    auto latest = extension_tab_wanted_.find(hosted.parent);
+    auto pending = latest == extension_tab_wanted_.end()
+                       ? extension_tab_shows_.end()
+                       : extension_tab_shows_.find(latest->second);
+    return pending == extension_tab_shows_.end() ? hosted.shown
+                                                 : pending->second.first;
+  }
+
+  bool ShowTabForExtension(content::WebContents* contents,
+                           base::OnceClosure shown) {
+    AppTabObserver* observer =
+        contents ? AppTabObserver::FromWebContents(contents) : nullptr;
+    Browser* browser = contents ? BrowserOf(contents) : nullptr;
+    auto found = browser ? hosted_.find(browser) : hosted_.end();
+    if (!observer || observer->key().empty() || found == hosted_.end() ||
+        !ui_task_runner_) {
+      return false;
+    }
+    const std::string key = observer->key();
+    const bool pending = ExtensionTabWanted(found->second) == key;
+    if (pending && found->second.shown == key) {
+      return false;
+    }
+    const uint64_t id = ++last_extension_tab_show_;
+    extension_tab_shows_.emplace(id, std::make_pair(key, std::move(shown)));
+    extension_tab_wanted_[found->second.parent] = id;
+    if (!pending) {
+      Emit("bridge", base::DictValue()
+                         .Set("event", "activation")
+                         .Set("key", key)
+                         .Set("reason", "extension"));
+    }
+    ui_task_runner_->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&LinuxAppHost::ExpireExtensionTabShow,
+                       weak_factory_.GetWeakPtr(), id),
+        base::Seconds(1));
+    return true;
+  }
+
+  void ExpireExtensionTabShow(uint64_t id) {
+    auto found = extension_tab_shows_.find(id);
+    if (found == extension_tab_shows_.end()) {
+      return;
+    }
+    base::OnceClosure shown = std::move(found->second.second);
+    extension_tab_shows_.erase(found);
+    if (shown) {
+      std::move(shown).Run();
+    }
+  }
+
+  void FinishExtensionTabShows(const std::string& key) {
+    std::vector<base::OnceClosure> waiting;
+    for (auto it = extension_tab_shows_.begin();
+         it != extension_tab_shows_.end();) {
+      if (it->second.first == key) {
+        waiting.push_back(std::move(it->second.second));
+        it = extension_tab_shows_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    for (base::OnceClosure& shown : waiting) {
+      if (shown) {
+        std::move(shown).Run();
+      }
+    }
   }
 
   Browser* OwnerOf(const TabStripModel* model) const {
@@ -2209,6 +2294,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     NoteAppTabReturnedForAutoPictureInPicture(contents, was_left);
+    FinishExtensionTabShows(key);
     return OkDict();
   }
 
@@ -3130,6 +3216,31 @@ class LinuxAppHost : public BrowserCollectionObserver,
       reply.SendDict(OkDict());
       return;
     }
+    if (verb == "wayland.dragTab") {
+      const auto origin = ParseDecimalUint64(StringArg(args, "origin"));
+      uint32_t serial = 0;
+      if (!origin || !base::StringToUint(StringArg(args, "serial"), &serial)) {
+        reply.SendError("invalid tab drag origin or serial");
+        return;
+      }
+      linux_app::WaylandTabDrag(
+          window_handle, *origin, serial,
+          base::BindOnce(
+              [](AppReply reply, uint64_t surface, float x, float y) {
+                base::DictValue result = OkDict();
+                result.Set("surface", FormatDecimalUint64(surface));
+                result.Set("x", x);
+                result.Set("y", y);
+                reply.SendDict(std::move(result));
+              },
+              std::move(reply)));
+      return;
+    }
+    if (verb == "wayland.cancelTabDrag") {
+      linux_app::WaylandTabDrag(window_handle, 0, 0, {});
+      reply.SendDict(OkDict());
+      return;
+    }
     if (verb == "wayland.watchPages") {
       WatchPages(std::move(reply));
       return;
@@ -3375,6 +3486,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
   };
   std::map<uint64_t, AppAttachment> app_attached_pages_;
   linux_app::WantedKeyboardPages wanted_keyboard_pages_;
+  std::map<uint64_t, std::pair<std::string, base::OnceClosure>>
+      extension_tab_shows_;
+  uint64_t last_extension_tab_show_ = 0;
+  std::map<uint64_t, uint64_t> extension_tab_wanted_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_observation_{this};
   base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};
