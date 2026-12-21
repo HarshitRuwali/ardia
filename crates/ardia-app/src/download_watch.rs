@@ -77,6 +77,18 @@ pub fn downloads_panel_opens_for(
     Some((window.clone(), held))
 }
 
+pub fn downloads_shown(state: &BrowserState) -> bool {
+    state.windows.iter().any(|(id, window)| {
+        window.chrome.popover == Some(Popover::Downloads)
+            || state.active_tab(id.as_str()).is_some_and(|tab| {
+                matches!(
+                    ardia_ui::InternalPage::of(&tab.url),
+                    Some(ardia_ui::InternalPage::Downloads)
+                )
+            })
+    })
+}
+
 pub fn closes_little_on_download(
     kind: WindowKind,
     tabs_in_window: usize,
@@ -241,6 +253,7 @@ impl AppCoordinator {
 
     pub(crate) fn watch_engine_downloads(&self) {
         let state = self.store.snapshot();
+        self.relist_when_downloads_open(&state);
         let needs_check = {
             let bridge = self.bridge.lock();
             !bridge.downloads_relist_pending.is_empty()
@@ -270,6 +283,19 @@ impl AppCoordinator {
             } else if self.bridge.lock().downloads_watched.insert(dir.clone()) {
                 self.list_engine_downloads(engine, dir, true);
             }
+        }
+    }
+
+    fn relist_when_downloads_open(&self, state: &BrowserState) {
+        let shown = downloads_shown(state);
+        let opened = {
+            let mut bridge = self.bridge.lock();
+            let was = std::mem::replace(&mut bridge.downloads_shown, shown);
+            shown && !was && !bridge.downloads_watched.is_empty()
+        };
+        if opened {
+            ardia_telemetry::counts::count("downloads_relisted_on_open");
+            self.relist_engine_downloads();
         }
     }
 
@@ -425,7 +451,7 @@ fn relisted_still_applies(downloads: &DownloadList, item: &DownloadItem) -> bool
     let listed_active = ardia_state::downloads::DownloadState::from_key(&item.state)
         == Some(ardia_state::downloads::DownloadState::Downloading);
     match downloads.get(&item.id) {
-        Some(row) => row.is_active() || !listed_active || downloads.restored_interrupted(&item.id),
+        Some(row) => row.is_active() || !listed_active || downloads.restored_unheard(&item.id),
         None => !downloads.was_removed(&item.id) && !downloads.has_ended(&item.id),
     }
 }
@@ -728,10 +754,10 @@ mod tests {
         .remove(0);
         let restored = DownloadList::from_saved(vec![saved("downloading")]);
         assert!(relisted_still_applies(&restored, &running));
-        let failed = DownloadList::from_saved(vec![saved("failed")]);
+        let loaded = DownloadList::from_saved(vec![saved("downloading").saved()]);
         assert!(
-            !relisted_still_applies(&failed, &running),
-            "a failure the list saw stays"
+            relisted_still_applies(&loaded, &running),
+            "the loader writes a running row as failed, and the engine still says it runs"
         );
         let mut seen = restored;
         seen.upsert(saved("failed"));
