@@ -921,6 +921,7 @@ mod tests {
 
     #[test]
     fn popups_and_new_browsers_pass_over_a_front_window_still_attaching() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, window) = started_app("attaching-front-window");
         app.dispatch_action(ardia_state::Action::NewTab {
             window: window.clone(),
