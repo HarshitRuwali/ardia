@@ -4,10 +4,6 @@ use std::sync::Arc;
 
 pub fn install(cx: &mut App, coordinator: Arc<AppCoordinator>) {
     crate::text_services::install_commands(cx);
-    install_clipboard(cx, coordinator);
-}
-
-fn install_clipboard(cx: &mut App, coordinator: Arc<AppCoordinator>) {
     if coordinator.hidden_instance() {
         cx.isolate_clipboard();
         return;
@@ -69,7 +65,7 @@ mod tests {
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
             let cx = &mut cx.new_app();
             cx.write_to_clipboard(ClipboardItem::new_string(PERSONS.into()));
-            cx.update(|cx| super::install_clipboard(cx, coordinator(true, backend)));
+            cx.update(|cx| super::install(cx, coordinator(true, backend)));
             assert!(!cx.update(|cx| cx.has_global::<EngineClipboard>()));
             assert_eq!(pasted(cx), None);
             cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("a link".into())));
@@ -83,7 +79,7 @@ mod tests {
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
             let cx = &mut cx.new_app();
             cx.write_to_clipboard(ClipboardItem::new_string(PERSONS.into()));
-            cx.update(|cx| super::install_clipboard(cx, coordinator(false, backend)));
+            cx.update(|cx| super::install(cx, coordinator(false, backend)));
             assert_eq!(
                 cx.update(|cx| cx.has_global::<EngineClipboard>()),
                 backend == EngineBackend::Linux
