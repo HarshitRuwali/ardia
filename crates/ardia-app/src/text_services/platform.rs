@@ -7,9 +7,9 @@ pub fn install(cx: &mut App, coordinator: Arc<AppCoordinator>) {
     let linux = coordinator.backend() == ardia_engine::EngineBackend::Linux;
     let hidden = coordinator.hidden_instance();
     if hidden {
-        let coordinator = coordinator.clone();
+        let pages = linux.then(|| coordinator.clone());
         cx.isolate_clipboard(move |item| {
-            if let Some(engine) = coordinator.engine() {
+            if let Some(engine) = pages.as_ref().and_then(|pages| pages.engine()) {
                 let text = ardia_ui::primitives::text_input::pasteboard_text(item);
                 engine.write_private_clipboard_text(&text.unwrap_or_default());
             }
@@ -116,6 +116,22 @@ mod tests {
         assert_eq!(pages.read_clipboard_text(true).block().unwrap(), "");
         assert_eq!(pasted(cx), None);
         assert_eq!(system_text(cx).as_deref(), Some(PERSONS));
+    }
+
+    #[gpui::test]
+    fn a_hidden_windows_instance_never_hands_its_copies_to_the_engine(cx: &mut TestAppContext) {
+        let _commands = crate::text_services::CommandsForTest::hold();
+        let coordinator = with_engine(
+            true,
+            MockBrowserEngine::started()
+                .reporting(EngineBackend::Windows)
+                .with_private_clipboard(),
+        );
+        let engine = coordinator.engine().unwrap();
+        cx.update(|cx| super::install(cx, coordinator));
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("a link".into())));
+        assert_eq!(engine.read_clipboard_text(true).block().unwrap(), "");
+        assert_eq!(pasted(cx).as_deref(), Some("a link"));
     }
 
     #[gpui::test]
