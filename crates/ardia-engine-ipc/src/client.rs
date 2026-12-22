@@ -352,11 +352,13 @@ mod tests {
         assert_eq!(client.submit_command(navigate(2)), Ok(CommandSeq(2)));
         let (done_tx, done_rx) = sync_channel(1);
         std::thread::spawn(move || {
+            let started = Instant::now();
             let answer = client.submit_command(navigate(3));
-            let _ = done_tx.try_send((client, answer));
+            let prompt = started.elapsed() < ROOM_AFTER;
+            let _ = done_tx.try_send((client, answer, prompt));
         });
-        if let Some((client, answer)) = arrives_within(ROOM_AFTER, &done_rx) {
-            return Some((client, host, answer));
+        if let Some((client, answer, prompt)) = arrives_within(ROOM_AFTER, &done_rx) {
+            return prompt.then_some((client, host, answer));
         }
         assert!(host.commands.try_recv().is_ok());
         assert!(
@@ -371,7 +373,7 @@ mod tests {
         let Some((mut client, host, refused)) =
             (0..TRIES).find_map(|_| answer_before_the_queue_has_room())
         else {
-            unreachable!("submit_command only ever returned once the queue had room")
+            unreachable!("submit_command never answered promptly while the queue was full")
         };
         assert_eq!(refused, Err(BackpressureError::Full(navigate(3))));
         assert!(host.commands.try_recv().is_ok());

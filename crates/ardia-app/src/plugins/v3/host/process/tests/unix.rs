@@ -31,7 +31,11 @@ fn close_returns_while_a_write_is_stuck() -> bool {
     writing.recv_timeout(HANG_GUARD).expect("the write starts");
     let (closed, close) = std::sync::mpsc::channel();
     let closer = Arc::clone(&proc);
-    let closing = std::thread::spawn(move || closed.send(closer.close_stdin()));
+    let closing = std::thread::spawn(move || {
+        let started = Instant::now();
+        let was_open = closer.close_stdin();
+        closed.send(was_open && started.elapsed() < FREED_AFTER)
+    });
     let returned = close.recv_timeout(FREED_AFTER);
     assert!(
         proc.stdin.try_lock().is_none(),
@@ -50,7 +54,7 @@ fn close_returns_while_a_write_is_stuck() -> bool {
 fn close_stdin_returns_while_a_stuck_write_still_holds_the_pipe() {
     assert!(
         (0..TRIES).any(|_| close_returns_while_a_write_is_stuck()),
-        "closeStdin only ever returned once the stuck write let go"
+        "closeStdin never returned promptly while the write was stuck"
     );
 }
 
