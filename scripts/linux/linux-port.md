@@ -459,8 +459,8 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   (`ac_desktop_profile_unloading.cc`; `DesktopHostCore::UnloadTabKeepingHistory` closes a tab). A tab closes only when
   it is asleep and its history is on disk, and the app hears one `windowClose` for it. The profile's last window
   closing then destroys the profile with its renderers and extension workers.
-  - It stays loaded for the reasons macOS gives, and for four macOS doesn't check: a posted document, a live WebRTC
-    peer, any unfinished download, blocked ones included, and an open native-messaging port. A port held by a
+  - It stays loaded for the reasons macOS gives, a posted document and a live WebRTC peer included, and for two macOS
+    doesn't check: a download Chrome blocked that hasn't finished, and an open native-messaging port. A port held by a
     background page can't be told apart, so such a page with the `nativeMessaging` permission keeps the profile too.
   - A New Tab nobody used never keeps a profile: the blank page the app opens ahead for it holds nothing. The engine
     creates every tab visible, so the pages of a profile no window shows are marked hidden before Chrome is asked.
