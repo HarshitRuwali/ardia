@@ -2090,6 +2090,10 @@ longer reached from the GPUI app.
   `PageDiscardingHelper`'s own discard. The answer is `[]` when the tab slept, Chrome's `CannotDiscardReason` codes
   when something kept it, and `[-1]` when Chrome's performance manager has no page for it. The hidden time must be
   0 to 7 days. Test: `engine/ardiacore-linux/tests/test_tab_sleep.py`.
+- **Chrome's own discards.** Memory Saver's timer, urgent discards under memory pressure and discards of a frozen page
+  that keeps growing ask the same check first (`AskBeforeLinuxDiscards`, through
+  `chromium-embedder-discard-veto.patch`): a posted document, an unload prompt, a running download or a live WebRTC peer
+  keeps the page. The timer asks again within 10 minutes. Sleep Tab and an extension's `tabs.discard` never ask.
 - **Memory pressure.** Read from PSI, falling back to `MemAvailable`. Power state comes from UPower and
   power-profiles-daemon signals.
 

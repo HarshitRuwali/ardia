@@ -9142,6 +9142,7 @@ void StartLinuxHost() {
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
   g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;
+  ardiacore::AskBeforeLinuxDiscards(&ardia::KeptAwake);
   ardia::InstallCliNetworkRing();
   if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();

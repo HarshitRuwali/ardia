@@ -25,6 +25,9 @@ struct LinuxTabKeptAwake {
   bool download = false;
 };
 
+using LinuxKeepCheck = LinuxTabKeptAwake (*)(content::WebContents*);
+
+void AskBeforeLinuxDiscards(LinuxKeepCheck check);
 std::optional<double> ParseLinuxSleepSeconds(const base::ListValue& args);
 base::ListValue SleepLinuxTabIfHidden(content::WebContents* contents, double seconds, const LinuxTabKeptAwake& kept_awake = {});
 base::ListValue SleepLinuxTabIfUnused(content::WebContents* contents, double seconds, const LinuxTabKeptAwake& kept_awake);

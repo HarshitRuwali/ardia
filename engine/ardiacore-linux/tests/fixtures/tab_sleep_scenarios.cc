@@ -8,6 +8,11 @@
 #include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
 #include "components/performance_manager/public/performance_manager.h"
 
+namespace performance_manager::policies {
+bool (*g_ardia_keeps_page)(const PageNode* page_node) = nullptr;
+bool (*g_ardia_memory_saver_keeps_page)(const PageNode* page_node) = nullptr;
+}
+
 using namespace ardiacore;
 namespace policies = performance_manager::policies;
 using performance_manager::PerformanceManager;
@@ -36,6 +41,9 @@ struct World {
   policies::DiscardEligibilityPolicy eligibility;
   policies::PageDiscardingHelper discarding;
   World() {
+    policies::g_ardia_keeps_page = nullptr;
+    policies::g_ardia_memory_saver_keeps_page = nullptr;
+    page.web_contents = &contents;
     graph.eligibility = &eligibility;
     graph.discarding = &discarding;
     page.graph = &graph;
@@ -154,6 +162,80 @@ void ALiveWebRTCPeerKeepsTheTabUntilItCloses() {
   assert(w.discarding.discarded.size() == 1);
 }
 
+using DiscardReason = policies::DiscardEligibilityPolicy::DiscardReason;
+
+const DiscardReason kChromesOwnDiscards[] = {DiscardReason::URGENT, DiscardReason::PROACTIVE, DiscardReason::SUGGESTED,
+                                             DiscardReason::FROZEN_WITH_GROWING_MEMORY};
+
+LinuxTabKeptAwake g_kept;
+content::WebContents* g_asked = nullptr;
+
+LinuxTabKeptAwake CheckForTesting(content::WebContents* contents) {
+  g_asked = contents;
+  return g_kept;
+}
+
+struct AskedWorld : World {
+  AskedWorld() {
+    g_kept = {};
+    g_asked = nullptr;
+    AskBeforeLinuxDiscards(&CheckForTesting);
+  }
+  bool ChromeDiscards(DiscardReason reason) { return discarding.ImmediatelyDiscardMultiplePages({&page}, reason); }
+  bool MemorySaverTimerRearms() { return policies::g_ardia_memory_saver_keeps_page(&page); }
+};
+
+void ChromesOwnDiscardsSpareEveryKeptPage() {
+  const LinuxTabKeptAwake keeps[] = {{.posted_document = true}, {.before_unload = true}, {.download = true}};
+  for (const LinuxTabKeptAwake& kept : keeps) {
+    AskedWorld w;
+    g_kept = kept;
+    for (const DiscardReason reason : kChromesOwnDiscards) assert(!w.ChromeDiscards(reason));
+    assert(g_asked == &w.contents);
+    assert(w.MemorySaverTimerRearms());
+    assert(w.discarding.discarded.empty());
+    g_kept = {};
+    assert(!w.MemorySaverTimerRearms());
+    for (const DiscardReason reason : kChromesOwnDiscards) assert(w.ChromeDiscards(reason));
+  }
+  AskedWorld w;
+  w.page.uses_web_rtc = true;
+  for (const DiscardReason reason : kChromesOwnDiscards) assert(!w.ChromeDiscards(reason));
+  assert(w.MemorySaverTimerRearms());
+  w.page.uses_web_rtc = false;
+  for (const DiscardReason reason : kChromesOwnDiscards) assert(w.ChromeDiscards(reason));
+}
+
+void AskingForSleepDiscardsAKeptPage() {
+  AskedWorld w;
+  g_kept = {.posted_document = true, .before_unload = true, .download = true};
+  w.page.uses_web_rtc = true;
+  assert(w.ChromeDiscards(DiscardReason::EXTERNAL));
+}
+
+void APageWhoseContentsAreGoneIsNotAsked() {
+  AskedWorld w;
+  g_kept = {.download = true};
+  w.page.web_contents = nullptr;
+  assert(w.ChromeDiscards(DiscardReason::PROACTIVE));
+  assert(!w.MemorySaverTimerRearms());
+  assert(g_asked == nullptr);
+}
+
+void SleepCallsReportTheSameCodesWithTheHookSet() {
+  using R = policies::CannotDiscardReason;
+  AskedWorld w;
+  g_kept = {.posted_document = true, .before_unload = true};
+  assert(Codes(SleepLinuxTabIfHidden(&w.contents, 60, g_kept)) == (std::vector<int>{100, 101}));
+  assert(Codes(SleepLinuxTabIfUnused(&w.contents, 60, g_kept)) == (std::vector<int>{100, 101}));
+  w.eligibility.result = policies::CanDiscardResult::kProtected;
+  w.eligibility.reasons = {R::kFormInteractions};
+  assert(Codes(SleepLinuxTabIfHidden(&w.contents, 60, g_kept)) == (std::vector<int>{100, 101, 26}));
+  assert(Codes(SleepLinuxTabIfUnused(&w.contents, 60, g_kept)) == (std::vector<int>{100, 101, 26}));
+  assert(w.discarding.discarded.empty());
+  assert(!w.ChromeDiscards(DiscardReason::FROZEN_WITH_GROWING_MEMORY));
+}
+
 void UnusedPassesOnlySoftKeeps() {
   using R = policies::CannotDiscardReason;
   {
@@ -200,6 +282,10 @@ int main() {
   UnavailableWithoutChrome();
   HardKeepsRefuseEvenWhenChromeWouldSleep();
   ALiveWebRTCPeerKeepsTheTabUntilItCloses();
+  ChromesOwnDiscardsSpareEveryKeptPage();
+  AskingForSleepDiscardsAKeptPage();
+  APageWhoseContentsAreGoneIsNotAsked();
+  SleepCallsReportTheSameCodesWithTheHookSet();
   UnusedPassesOnlySoftKeeps();
   std::puts("tab sleep scenarios passed");
 }
