@@ -24,13 +24,10 @@ impl PageHolds {
         }
     }
 
-    pub fn left_key(&mut self, window: &WindowId) -> bool {
-        let mut dropped = false;
+    pub fn left_key(&mut self, window: &WindowId) {
         for (_, held) in self.held.values_mut().filter(|(owner, _)| owner == window) {
-            dropped |= *held != Modifiers::NONE;
             *held = Modifiers::NONE;
         }
-        dropped
     }
 
     pub fn activate(&mut self, hold: u64, window_active: bool) {
@@ -55,10 +52,8 @@ impl PageHolds {
 }
 
 pub fn window_left_key(coordinator: &crate::coordinator::AppCoordinator, window: &WindowId) {
-    if coordinator.backend() == ardia_engine::EngineBackend::Linux
-        && coordinator.linux_page_holds.lock().left_key(window)
-    {
-        ardia_telemetry::counts::count("linux_page_shortcut_keys_dropped_on_leaving");
+    if coordinator.backend() == ardia_engine::EngineBackend::Linux {
+        coordinator.linux_page_holds.lock().left_key(window);
     }
 }
 
@@ -350,8 +345,7 @@ mod tests {
     fn a_window_that_left_key_and_came_back_before_the_action_runs_holds_no_keys() {
         let mut holds = PageHolds::default();
         let hold = holds.take(main_window(), Modifiers::CONTROL);
-        assert!(holds.left_key(&main_window()));
-        assert!(!holds.left_key(&main_window()), "nothing is left to drop");
+        holds.left_key(&main_window());
         holds.activate(hold, true);
         assert_eq!(
             holds.active(),
@@ -365,7 +359,7 @@ mod tests {
         let mut holds = PageHolds::default();
         let hold = holds.take(main_window(), Modifiers::CONTROL);
         let other = holds.take(WindowId::new("other"), Modifiers::CONTROL);
-        assert!(holds.left_key(&WindowId::new("other")));
+        holds.left_key(&WindowId::new("other"));
         holds.activate(hold, true);
         assert_eq!(holds.active(), Some(Modifiers::CONTROL));
         holds.finish(hold);
