@@ -997,45 +997,80 @@ proptest! {
 
     #[test]
     fn any_sequence_of_actions_keeps_the_state_consistent(ops in proptest::collection::vec(op(), 1..90)) {
-        let mut w = World::new();
-        w.open();
-        for (step, op) in ops.iter().enumerate() {
-            let Some(action) = action(&w.state, op) else { continue };
-            let before = w.state.session_json();
-            let shown = format!("{action:?}");
-            let held = step.is_multiple_of(2).then(|| {
-                let tabs: Vec<_> = w.state.tabs.iter().map(|(id, tab)| (id.clone(), (**tab).clone())).collect();
-                (w.state.clone(), tabs)
-            });
-            let restored_into = match &action {
-                Action::RestoreLayout { window, .. } if matches!(op, Op::RestoreCrafted(..)) && !has_split_unpinned_group(&w.state, window) => Some(window.clone()),
-                _ => None,
-            };
-            match w.try_act(action) {
-                Ok(_) => {
-                    check_invariants(&w.state);
-                    if let Some(window) = restored_into
-                        && !has_split_across_groups(&w.state, &window)
-                        && !has_multiple_splits_with_loose_and_grouped_panes(&w.state, &window)
-                    {
-                        prop_assert!(!has_split_unpinned_group(&w.state, &window), "{} cut a group in two", shown);
-                    }
-                }
-                Err(_) => prop_assert_eq!(&w.state.session_json(), &before, "{} failed but changed the state", shown),
-            }
-            if let Some((held, tabs)) = held {
-                prop_assert_eq!(&held.session_json(), &before, "{} changed a snapshot taken before it", shown);
-                prop_assert!(
-                    held.tabs.iter().map(|(id, tab)| (id, &**tab)).eq(tabs.iter().map(|(id, tab)| (id, tab))),
-                    "{} changed a tab in a snapshot taken before it", shown
-                );
-            }
-        }
-        let once = reloaded(&w.state, w.now + 1);
-        check_invariants(&once);
-        let twice = reloaded(&once, w.now + 1);
-        prop_assert_eq!(once.session_json(), twice.session_json());
+        keeps_the_state_consistent(&ops)?;
     }
+}
+
+fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
+    let mut w = World::new();
+    w.open();
+    for (step, op) in ops.iter().enumerate() {
+        let Some(action) = action(&w.state, op) else {
+            continue;
+        };
+        let before = w.state.session_json();
+        let shown = format!("{action:?}");
+        let held = step.is_multiple_of(2).then(|| {
+            let tabs: Vec<_> = w
+                .state
+                .tabs
+                .iter()
+                .map(|(id, tab)| (id.clone(), (**tab).clone()))
+                .collect();
+            (w.state.clone(), tabs)
+        });
+        let restored_into = match &action {
+            Action::RestoreLayout { window, .. }
+                if matches!(op, Op::RestoreCrafted(..))
+                    && !has_split_unpinned_group(&w.state, window) =>
+            {
+                Some(window.clone())
+            }
+            _ => None,
+        };
+        match w.try_act(action) {
+            Ok(_) => {
+                check_invariants(&w.state);
+                if let Some(window) = restored_into
+                    && !has_split_across_groups(&w.state, &window)
+                    && !has_multiple_splits_with_loose_and_grouped_panes(&w.state, &window)
+                {
+                    prop_assert!(
+                        !has_split_unpinned_group(&w.state, &window),
+                        "{} cut a group in two",
+                        shown
+                    );
+                }
+            }
+            Err(_) => prop_assert_eq!(
+                &w.state.session_json(),
+                &before,
+                "{} failed but changed the state",
+                shown
+            ),
+        }
+        if let Some((held, tabs)) = held {
+            prop_assert_eq!(
+                &held.session_json(),
+                &before,
+                "{} changed a snapshot taken before it",
+                shown
+            );
+            prop_assert!(
+                held.tabs
+                    .iter()
+                    .map(|(id, tab)| (id, &**tab))
+                    .eq(tabs.iter().map(|(id, tab)| (id, tab))),
+                "{} changed a tab in a snapshot taken before it",
+                shown
+            );
+        }
+    }
+    let once = reloaded(&w.state, w.now + 1);
+    check_invariants(&once);
+    let twice = reloaded(&once, w.now + 1);
+    prop_assert_eq!(once.session_json(), twice.session_json());
+    Ok(())
 }
 
 fn layout_shape(mut layout: SavedLayout) -> SavedLayout {
@@ -1190,20 +1225,7 @@ fn has_split_unpinned_group(state: &BrowserState, window: &WindowId) -> bool {
 }
 
 fn replay(ops: &[Op]) {
-    let mut w = World::new();
-    w.open();
-    for op in ops {
-        let Some(action) = action(&w.state, op) else {
-            continue;
-        };
-        if w.try_act(action).is_ok() {
-            check_invariants(&w.state);
-        }
-    }
-    let once = reloaded(&w.state, w.now + 1);
-    check_invariants(&once);
-    let twice = reloaded(&once, w.now + 1);
-    assert_eq!(once.session_json(), twice.session_json());
+    keeps_the_state_consistent(ops).unwrap();
 }
 
 const LAYOUT_OPS: [&str; 25] = [
@@ -1236,13 +1258,12 @@ const LAYOUT_OPS: [&str; 25] = [
 
 #[derive(Default)]
 struct Reach {
-    generated: usize,
     refused: usize,
     changed: usize,
 }
 
 #[test]
-fn every_generated_op_reaches_the_reducer_and_changes_something() {
+fn every_layout_op_is_generated_and_changes_the_saved_session() {
     let mut runner = TestRunner::deterministic();
     let sequences = proptest::collection::vec(op(), 1..90);
     let mut reach: BTreeMap<String, Reach> = LAYOUT_OPS
@@ -1258,23 +1279,26 @@ fn every_generated_op_reaches_the_reducer_and_changes_something() {
         let mut w = World::new();
         w.open();
         for op in &ops {
-            let shown = format!("{op:?}");
-            let name = shown.split(['(', ' ']).next().unwrap_or_default();
-            let seen = reach.entry(name.to_owned()).or_default();
-            seen.generated += 1;
             let Some(action) = action(&w.state, op) else {
                 continue;
             };
+            let shown = format!("{op:?}");
+            let name = shown.split(['(', ' ']).next().unwrap_or_default();
+            let Some(seen) = reach.get_mut(name) else {
+                let _ = w.try_act(action);
+                continue;
+            };
+            let before = w.state.session_json();
             match w.try_act(action) {
-                Ok(outcome) => seen.changed += usize::from(!outcome.changes.is_empty()),
+                Ok(_) => seen.changed += usize::from(w.state.session_json() != before),
                 Err(_) => seen.refused += 1,
             }
         }
     }
     for (name, seen) in &reach {
         println!(
-            "{name}: {} generated, {} refused, {} changed something",
-            seen.generated, seen.refused, seen.changed
+            "{name}: {} refused, {} changed the session",
+            seen.refused, seen.changed
         );
     }
     let inert: Vec<&String> = reach
