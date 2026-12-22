@@ -317,7 +317,9 @@ fn take_shown_fields(into: &mut Tab, from: &Tab) {
     into.copy_link_from(from);
     into.title = from.title.clone();
     into.favicon = from.favicon.clone();
-    into.pinned_favicon = from.pinned_favicon.clone();
+    if into.pinned_url == from.pinned_url {
+        into.pinned_favicon = from.pinned_favicon.clone();
+    }
     into.muted = from.muted;
     into.live.security = from.live.security;
 }
@@ -331,7 +333,7 @@ fn shown_fields_differ(a: &Tab, b: &Tab) -> bool {
     !a.has_same_link(b)
         || a.title != b.title
         || a.favicon != b.favicon
-        || a.pinned_favicon != b.pinned_favicon
+        || a.pinned_url == b.pinned_url && a.pinned_favicon != b.pinned_favicon
         || a.muted != b.muted
         || a.live.security != b.live.security
 }
@@ -877,6 +879,11 @@ pub(crate) mod tests {
                 assert_eq!(now.pinned_url, was.pinned_url);
                 assert_eq!(now.pinned_favicon, was.pinned_favicon);
             }
+            let settled = settle_shared_pins(&next, &s).unwrap_or(next);
+            for tab in [&settled.tabs[&a], &settled.tabs[&b]] {
+                let icon = tab.pinned_favicon.as_ref().unwrap();
+                assert_eq!(tab.pinned_url, Some(format!("https://{}/", icon.host)));
+            }
         }
     }
 
@@ -971,7 +978,7 @@ pub(crate) mod tests {
         keeper.pinned_url = Some("https://other.example.com/".into());
         let changed = settle_shared_pins(&next, &prev).unwrap();
         assert!(changed.tabs[&a].pinned_favicon.is_none());
-        assert!(changed.tabs[&b].pinned_favicon.is_none());
+        assert_eq!(changed.tabs[&b].pinned_favicon.as_ref(), Some(&home));
         assert!(changed.tabs[&d].pinned_favicon.is_none());
     }
 
