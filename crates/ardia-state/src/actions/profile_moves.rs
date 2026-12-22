@@ -53,7 +53,8 @@ impl Tx<'_> {
                 kept.extend(urls.into_iter().flatten().map(|url| (profile, url)));
             }
         }
-        for t in self.s.tabs.values() {
+        let open = self.s.tabs.values();
+        for t in open.filter(|t| is_regular(self.s.windows.get(&t.window_id))) {
             let was = prev
                 .tabs
                 .get(&t.id)

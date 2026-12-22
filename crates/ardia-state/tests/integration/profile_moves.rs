@@ -915,6 +915,7 @@ fn copies_removed_with_their_own_pages_can_be_reopened() {
         }
         for (kind, profile) in [
             (WindowKind::Incognito, None),
+            (WindowKind::LittleArdia, Some(home.clone())),
             (WindowKind::Main, Some(other)),
         ] {
             let opened = w.act(Action::OpenWindow {
