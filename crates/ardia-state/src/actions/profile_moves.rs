@@ -47,12 +47,12 @@ impl Tx<'_> {
 
     fn keep_pages_left_behind(&mut self, prev: &BrowserState, left: &[(ProfileId, WindowId)]) {
         let parked = self.s.persisted.parked_pins.values();
+        let open = self.s.tabs.values();
         let mut kept: HashSet<&str> = parked
             .flat_map(|pins| pins.tabs.iter().map(|t| &t.snapshot))
-            .chain(self.s.closed.snapshots())
             .flat_map(|t| [Some(t.url.as_str()), t.pinned_url.as_deref()])
             .chain(
-                (self.s.tabs.values())
+                open.filter(|t| !t.profile_id.is_incognito())
                     .flat_map(|t| [Some(t.url.as_str()), t.pinned_url.as_deref()]),
             )
             .flatten()

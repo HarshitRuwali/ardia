@@ -3,6 +3,7 @@ use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, GroupPlace, PageUpdate};
 use ardia_state::groups;
 use ardia_state::model::{Orientation, TabPin};
+use ardia_state::windows::WindowKind;
 use ardia_state::{GroupId, ProfileId, TabId, WindowId};
 
 #[test]
@@ -902,16 +903,29 @@ fn a_copy_removed_with_its_own_page_can_be_reopened() {
             w.act(Action::ActivateTab { tab: blank });
             w.act(Action::SleepTabs { tabs: vec![copy] });
         }
+        let private = w.act(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: Some(OWN.into()),
+            frame: None,
+        });
+        assert!(private.window.is_some());
+        let once = w.open_tab(&kept, OWN);
+        w.act(Action::CloseTabs {
+            tabs: vec![once],
+            last_closes_window: false,
+        });
         let page = show_at(&mut w, &moved, NEWS);
         assert_eq!(urls_in(&w, &kept, &home), [if own { OWN } else { PAGE }]);
         to_profile(&mut w, vec![page], &work, false);
         assert_eq!(urls_in(&w, &moved, &work), [NEWS]);
         assert!(urls_in(&w, &kept, &home).is_empty());
         let closed: Vec<_> = w.state.closed.tabs.iter().map(|c| &c.tab.url).collect();
-        assert_eq!(closed, [OWN][..usize::from(own)].to_vec());
+        assert_eq!(closed, [OWN, OWN][..1 + usize::from(own)].to_vec());
         if own {
             w.act(Action::ReopenClosed { window: None });
-            assert!(w.state.tabs.values().any(|t| t.url == OWN));
+            let mut open = w.state.tabs.values().filter(|t| t.profile_id == home);
+            assert!(open.any(|t| t.url == OWN));
             check_invariants(&w.state);
         }
     }
