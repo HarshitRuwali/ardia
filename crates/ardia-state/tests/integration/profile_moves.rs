@@ -949,8 +949,10 @@ fn copies_removed_with_their_own_pages_can_be_reopened() {
         let closed: HashSet<_> = closed.map(|c| c.tab.url.clone()).collect();
         assert_eq!(closed, (0..pins).map(own_page).collect());
         w.act(Action::ReopenClosed { window: None });
+        let regular =
+            |t: &TabId| w.state.windows[&w.state.tabs[t].window_id].kind == WindowKind::Main;
         let mut open = w.state.tabs.values().filter(|t| t.profile_id == home);
-        assert!(open.any(|t| closed.contains(&t.url)));
+        assert!(open.any(|t| regular(&t.id) && closed.contains(&t.url)));
         check_invariants(&w.state);
     }
 }
