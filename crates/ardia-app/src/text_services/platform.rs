@@ -5,14 +5,14 @@ use std::sync::Arc;
 pub fn install(cx: &mut App, coordinator: Arc<AppCoordinator>) {
     crate::text_services::install_commands(cx);
     let linux = coordinator.backend() == ardia_engine::EngineBackend::Linux;
-    if coordinator.hidden_instance() {
-        let pages = linux.then(|| coordinator.clone());
+    let hidden = coordinator.hidden_instance();
+    if hidden {
+        let coordinator = coordinator.clone();
         cx.isolate_clipboard(move |item| {
-            let Some(engine) = pages.as_ref().and_then(|pages| pages.engine()) else {
-                return;
-            };
-            let text = ardia_ui::primitives::text_input::pasteboard_text(item).unwrap_or_default();
-            engine.write_clipboard_text(&text);
+            if let Some(engine) = coordinator.engine() {
+                let text = ardia_ui::primitives::text_input::pasteboard_text(item);
+                engine.write_private_clipboard_text(&text.unwrap_or_default());
+            }
         });
     }
     if linux {
@@ -20,7 +20,7 @@ pub fn install(cx: &mut App, coordinator: Arc<AppCoordinator>) {
             std::rc::Rc::new(move || {
                 let reply = coordinator
                     .engine()
-                    .map(|engine| engine.read_clipboard_text());
+                    .map(|engine| engine.read_clipboard_text(hidden));
                 futures::FutureExt::boxed_local(async move { reply?.await.ok() })
             }),
         ));
@@ -42,11 +42,15 @@ mod tests {
     const PERSONS: &str = "the person's own copy";
 
     fn coordinator(background: bool, backend: EngineBackend) -> Arc<AppCoordinator> {
+        with_engine(background, MockBrowserEngine::started().reporting(backend))
+    }
+
+    fn with_engine(background: bool, engine: MockBrowserEngine) -> Arc<AppCoordinator> {
         AppCoordinator::new(
             Arc::new(crate::test_fixtures::fresh_store(
                 ardia_state::ids::IdGen::with_launch("hidden-clipboard"),
             )),
-            Arc::new(MockBrowserEngine::started().reporting(backend)),
+            Arc::new(engine),
             crate::CoordinatorConfig {
                 background,
                 scratch: true,
@@ -73,7 +77,9 @@ mod tests {
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
             let cx = &mut cx.new_app();
             cx.write_to_clipboard(ClipboardItem::new_string(PERSONS.into()));
-            cx.update(|cx| super::install(cx, coordinator(true, backend)));
+            let coordinator = coordinator(true, backend);
+            let engine = coordinator.engine().unwrap();
+            cx.update(|cx| super::install(cx, coordinator));
             assert_eq!(
                 cx.update(|cx| cx.has_global::<EngineClipboard>()),
                 backend == EngineBackend::Linux
@@ -81,6 +87,7 @@ mod tests {
             assert_eq!(pasted(cx), None);
             cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("a link".into())));
             assert_eq!(pasted(cx).as_deref(), Some("a link"));
+            assert!(engine.read_clipboard_text(true).block().is_err());
             assert_eq!(system_text(cx).as_deref(), Some(PERSONS));
         }
     }
@@ -89,19 +96,24 @@ mod tests {
     fn a_hidden_linux_instances_ui_and_pages_share_one_clipboard(cx: &mut TestAppContext) {
         let _commands = crate::text_services::CommandsForTest::hold();
         cx.write_to_clipboard(ClipboardItem::new_string(PERSONS.into()));
-        let coordinator = coordinator(true, EngineBackend::Linux);
+        let coordinator = with_engine(
+            true,
+            MockBrowserEngine::started()
+                .reporting(EngineBackend::Linux)
+                .with_private_clipboard(),
+        );
         let pages = coordinator.engine().unwrap();
         cx.update(|cx| super::install(cx, coordinator));
 
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("a link".into())));
-        assert_eq!(pages.read_clipboard_text().block().unwrap(), "a link");
+        assert_eq!(pages.read_clipboard_text(true).block().unwrap(), "a link");
 
-        pages.write_clipboard_text("a page's words");
+        pages.write_private_clipboard_text("a page's words");
         assert_eq!(pasted(cx).as_deref(), Some("a page's words"));
 
         let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1]);
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&picture)));
-        assert_eq!(pages.read_clipboard_text().block().unwrap(), "");
+        assert_eq!(pages.read_clipboard_text(true).block().unwrap(), "");
         assert_eq!(pasted(cx), None);
         assert_eq!(system_text(cx).as_deref(), Some(PERSONS));
     }
@@ -121,7 +133,7 @@ mod tests {
             );
             cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("a link".into())));
             assert_eq!(system_text(cx).as_deref(), Some("a link"));
-            assert!(engine.read_clipboard_text().block().is_err());
+            assert!(engine.read_clipboard_text(true).block().is_err());
         }
     }
 }

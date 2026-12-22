@@ -88,11 +88,11 @@ pub trait BrowserEngine {
         Reply::err(EngineError::Unsupported("pick in macOS's share picker"))
     }
 
-    fn read_clipboard_text(&self) -> Reply<String> {
+    fn read_clipboard_text(&self, _only_private: bool) -> Reply<String> {
         Reply::err(EngineError::Unsupported("read the clipboard"))
     }
 
-    fn write_clipboard_text(&self, _text: &str) {}
+    fn write_private_clipboard_text(&self, _text: &str) {}
 
     fn default_profile(&self) -> EngineResult<EngineProfileId>;
     fn load_profile(&self, directory_name: &str) -> Reply<EngineProfileId>;

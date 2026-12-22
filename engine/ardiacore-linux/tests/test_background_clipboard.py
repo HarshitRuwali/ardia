@@ -3,7 +3,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from support import ROOT
+from support import LINUX, ROOT
 
 PATCHES = ROOT.parent / 'patches'
 NAME = 'chromium-linux-background-clipboard.patch'
@@ -87,6 +87,11 @@ class BackgroundClipboardTest(unittest.TestCase):
         switches = (ROOT.parent / 'ardiacore/src/ardia/core/ac_launch_switches.h').read_text()
         self.assertIn('kBackgroundSwitch[] = "ardia-background"', switches)
         self.assertIn('HasSwitch("ardia-background")', (PATCHES / NAME).read_text())
+
+    def test_the_host_offers_a_shared_clipboard_only_when_it_is_private(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertEqual(host.count('ArdiaShell.privateClipboard'), 1)
+        self.assertIn('if (BackgroundInstance()) {\n      capabilities.Append("ArdiaShell.privateClipboard");', host)
 
 
 if __name__ == '__main__':

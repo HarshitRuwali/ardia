@@ -444,6 +444,14 @@ void MergeLinuxFeaturesUnlessListed(base::CommandLine* command_line,
   }
 }
 
+bool AsksForBackground(const base::CommandLine& command,
+                       std::string_view environment) {
+  const std::string_view value =
+      base::TrimWhitespaceASCII(environment, base::TRIM_ALL);
+  return command.HasSwitch("background") || value == "1" || value == "true" ||
+         value == "yes";
+}
+
 }
 
 void MergeLinuxFeatures(base::CommandLine* command_line,
@@ -472,7 +480,8 @@ void InitializeLinuxLaunchConfig() {
           std::string(linux_app::kDataDirSwitchName)));
   const auto environment = base::Environment::Create();
   if (!command->HasSwitch(kBackgroundSwitch) &&
-      environment->GetVar("ARDIA_BACKGROUND").value_or("") == "1") {
+      AsksForBackground(*command,
+                        environment->GetVar("ARDIA_BACKGROUND").value_or(""))) {
     command->AppendSwitch(kBackgroundSwitch);
   }
   base::FilePath executable_directory;

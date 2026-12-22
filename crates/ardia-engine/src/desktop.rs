@@ -1723,6 +1723,7 @@ pub struct DesktopEngine<T: DesktopTransport> {
     transport: Arc<T>,
     tab_containers: host_info::CapabilityCache,
     extension_windows: host_info::CapabilityCache,
+    private_clipboard: host_info::CapabilityCache,
     owner: ThreadId,
     _stays_on_its_thread: PhantomData<MutexGuard<'static, ()>>,
 }
@@ -1829,6 +1830,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             transport: Arc::new(transport),
             tab_containers: host_info::CapabilityCache::new(),
             extension_windows: host_info::CapabilityCache::new(),
+            private_clipboard: host_info::CapabilityCache::new(),
             owner: std::thread::current().id(),
             _stays_on_its_thread: PhantomData,
         })
@@ -1897,6 +1899,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.transport.abandon_host_calls();
         self.tab_containers.set(None);
         self.extension_windows.set(None);
+        self.private_clipboard.set(None);
         self.transport.stop();
         self.shared.bus.close();
     }
@@ -2788,7 +2791,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         }
     }
 
-    fn read_clipboard_text(&self) -> Reply<String> {
+    fn read_clipboard_text(&self, only_private: bool) -> Reply<String> {
         if self.backend() != EngineBackend::Linux {
             self.shared.note_unsupported_op();
             return Reply::err(EngineError::Unsupported("read the clipboard"));
@@ -2796,6 +2799,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         if let Err(error) = self
             .on_owner()
             .and_then(|_| self.require_host("read the clipboard"))
+            .and_then(|_| self.require_private_clipboard(only_private))
         {
             return Reply::err(error);
         }
@@ -2827,13 +2831,14 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         reply
     }
 
-    fn write_clipboard_text(&self, text: &str) {
+    fn write_private_clipboard_text(&self, text: &str) {
         let ready = if self.backend() != EngineBackend::Linux {
             self.shared.note_unsupported_op();
             Err(EngineError::Unsupported("write the clipboard"))
         } else {
             self.on_owner()
                 .and_then(|_| self.require_host("write the clipboard"))
+                .and_then(|_| self.require_private_clipboard(true))
         };
         if let Err(error) = ready {
             log::warn!("the engine did not take the app's copy: {error}");
@@ -6187,7 +6192,7 @@ mod tests {
         let (engine, host, _, _) = desktop();
         let before = host.calls.lock().len();
         assert!(matches!(
-            engine.read_clipboard_text().block(),
+            engine.read_clipboard_text(false).block(),
             Err(EngineError::Unsupported(_))
         ));
         assert_eq!(host.calls.lock().len(), before);
@@ -6199,7 +6204,7 @@ mod tests {
             json!({ "text": "https://ardia.dev/" }),
         );
         assert_eq!(
-            engine.read_clipboard_text().block().unwrap(),
+            engine.read_clipboard_text(false).block().unwrap(),
             "https://ardia.dev/"
         );
         let (verb, args, _) = host.calls.lock().last().cloned().unwrap();
@@ -6207,26 +6212,49 @@ mod tests {
         assert_eq!(args, json!({ "op": "readClipboardText" }));
         script(&host, "engine.op", "", json!({}));
         assert!(matches!(
-            engine.read_clipboard_text().block(),
+            engine.read_clipboard_text(false).block(),
             Err(EngineError::BadReply(_))
         ));
     }
 
     #[test]
-    fn linux_writes_clipboard_text_through_the_engine() {
-        let (engine, host, _, _) = desktop();
-        let before = host.calls.lock().len();
-        engine.write_clipboard_text("a link");
-        assert_eq!(host.calls.lock().len(), before);
-        *host.linux.lock() = true;
-        script(&host, "engine.op", "", json!({ "ok": true }));
-        engine.write_clipboard_text("a link");
-        let (verb, args, _) = host.calls.lock().last().cloned().unwrap();
-        assert_eq!(verb, "engine.op");
-        assert_eq!(
-            args,
-            json!({ "op": "writeClipboardText", "text": "a link" })
-        );
+    fn a_hidden_instance_shares_text_only_with_a_private_engine_clipboard() {
+        for (linux, capabilities, private) in [
+            (true, json!([]), false),
+            (true, json!(["ArdiaShell.extensionWindows"]), false),
+            (true, json!(["ArdiaShell.privateClipboard"]), true),
+            (false, json!(["ArdiaShell.privateClipboard"]), false),
+        ] {
+            let (engine, host, _, _) = desktop();
+            *host.linux.lock() = linux;
+            host.replies
+                .lock()
+                .insert("host.info:".into(), json!({ "capabilities": capabilities }));
+            script(
+                &host,
+                "engine.op",
+                "",
+                json!({ "ok": true, "text": "a page's words" }),
+            );
+            engine.write_private_clipboard_text("a link");
+            assert_eq!(
+                engine.read_clipboard_text(true).block().is_ok(),
+                private,
+                "{capabilities}"
+            );
+            let sent: Vec<Value> = host
+                .calls
+                .lock()
+                .iter()
+                .filter(|(verb, _, _)| verb == "engine.op")
+                .map(|(_, args, _)| args.clone())
+                .collect();
+            let shared = [
+                json!({ "op": "writeClipboardText", "text": "a link" }),
+                json!({ "op": "readClipboardText" }),
+            ];
+            assert_eq!(sent, if private { &shared[..] } else { &[] });
+        }
     }
 
     #[test]

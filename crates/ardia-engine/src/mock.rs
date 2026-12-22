@@ -480,6 +480,11 @@ impl MockBrowserEngine {
         self
     }
 
+    pub fn with_private_clipboard(self) -> Self {
+        self.state.lock().clipboard = Some(String::new());
+        self
+    }
+
     fn install_builtin_services(&self) {
         let empty_folder = |title: &str| json!({ "id": title, "title": title, "children": [] });
         let tree = json!({ "bar": empty_folder("Bookmarks Bar"), "other": empty_folder("Other Bookmarks") });
@@ -1295,15 +1300,17 @@ impl BrowserEngine for MockBrowserEngine {
         Reply::ok((was && keep).then(|| "/mock/trace.json".to_owned()))
     }
 
-    fn read_clipboard_text(&self) -> Reply<String> {
+    fn read_clipboard_text(&self, _only_private: bool) -> Reply<String> {
         match self.state.lock().clipboard.clone() {
             Some(text) => Reply::ok(text),
             None => Reply::err(EngineError::Unsupported("read the clipboard")),
         }
     }
 
-    fn write_clipboard_text(&self, text: &str) {
-        self.state.lock().clipboard = Some(text.to_owned());
+    fn write_private_clipboard_text(&self, text: &str) {
+        if let Some(clipboard) = &mut self.state.lock().clipboard {
+            *clipboard = text.to_owned();
+        }
     }
 
     fn pick_native_display_source(&self, window: bool) -> Reply<Option<String>> {
