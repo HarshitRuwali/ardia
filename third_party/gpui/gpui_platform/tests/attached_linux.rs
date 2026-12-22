@@ -420,6 +420,7 @@ mod linux_host {
         let page = create_page(&engine);
         page_follows_the_scene_and_takes_routed_input(&host, &platform, &engine, page);
         page_survives_its_window(&host, &platform, &engine, page);
+        a_destroyed_page_gives_its_keys_back_to_its_window(&host, &platform, &engine);
         a_switch_between_unpainted_translucent_pages_stays_opaque(
             &host, &platform, &engine, required,
         );
@@ -1627,6 +1628,100 @@ mod linux_host {
             "the page leaves with its window"
         );
         drop(attachment);
+    }
+
+    fn a_destroyed_page_gives_its_keys_back_to_its_window(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 3);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let scale = window.scale_factor();
+        let keys = Rc::new(Cell::new(0));
+        window.on_input(Box::new({
+            let keys = keys.clone();
+            move |input| {
+                if matches!(input, PlatformInput::KeyDown(_)) {
+                    keys.set(keys.get() + 1);
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        let root = engine.setup().roots[0].root;
+        let focus = || engine.get_input_focus().unwrap().reply().unwrap().focus;
+        let show_page = |id: NativeViewId| {
+            let page = create_page(engine);
+            let view = NonNull::new(page as usize as *mut c_void).unwrap();
+            let attachment =
+                unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+            window.draw(&scene_with_page(id, scale));
+            host.pump_until(|| is_viewable(engine, page), "the page to show");
+            (page, attachment)
+        };
+        let gpui_hears_a_key = |when: &str| {
+            host.pump_for(Duration::from_millis(50));
+            keys.set(0);
+            press_key(engine);
+            host.pump_for(Duration::from_millis(100));
+            assert_eq!(keys.get(), 1, "{when}, X focus is on {:#x}", focus());
+        };
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((790, 590)));
+
+        let mut round = 20;
+        for leaves_keys in [false, true] {
+            for (destroyed, noticed) in [(true, true), (true, false), (false, false)] {
+                focus_window(host, engine, xid);
+                round += 1;
+                let id = NativeViewId::for_test(round);
+                let (page, attachment) = show_page(id);
+                window.set_focused_native_view(Some(id));
+                host.pump_for(Duration::from_millis(50));
+                assert_eq!(focus(), page, "the page has the keys");
+                if destroyed {
+                    engine.destroy_window(page).unwrap();
+                    engine.sync().unwrap();
+                }
+                if noticed {
+                    gpui_hears_a_key("a destroyed page gives its keys back");
+                }
+                drop(attachment);
+                gpui_hears_a_key("a detached page gives its keys back");
+                window.leave_keys_to_pointer(leaves_keys);
+                window.set_focused_native_view(None);
+                gpui_hears_a_key("and GPUI keeps them");
+                window.leave_keys_to_pointer(false);
+                if !destroyed {
+                    engine.destroy_window(page).unwrap();
+                }
+            }
+        }
+
+        let other_app = create_page(engine);
+        engine.map_window(other_app).unwrap();
+        engine.sync().unwrap();
+        let (page, attachment) = show_page(NativeViewId::for_test(30));
+        window.set_focused_native_view(Some(NativeViewId::for_test(30)));
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), page, "the page has the keys");
+        focus_window(host, engine, other_app);
+        assert_eq!(focus(), other_app, "until another app takes them");
+        engine.destroy_window(page).unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(
+            focus(),
+            other_app,
+            "a destroyed page leaves another app's keys alone"
+        );
+        drop(attachment);
+        window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), other_app, "and so does detaching it");
+        engine.destroy_window(other_app).unwrap();
+        focus_window(host, engine, root);
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
     }
 
     fn translucent_page(
