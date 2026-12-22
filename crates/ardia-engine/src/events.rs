@@ -293,6 +293,7 @@ pub enum EngineEvent {
     TabOffered {
         offer: TabOffer,
     },
+    ExtensionWindowRequest(crate::commands::ExtensionWindowRequest),
     PageScroll {
         view: ViewToken,
         ack: PageScrollAck,
@@ -493,6 +494,7 @@ impl EngineEvent {
             PermissionRequested { request, .. } => serialized_weight(request),
             ExtensionInstallPrompt { prompt, .. } => serialized_weight(prompt),
             TabOffered { offer } => offer.id.len() + offer.url.len() + offer.profile.len(),
+            ExtensionWindowRequest(request) => request.weight(),
             DeviceChooser { chooser, .. } => serialized_weight(chooser),
             PasswordPrompt { prompt, .. } => serialized_weight(prompt),
             AutofillPrompt { prompt, .. } => serialized_weight(prompt),
@@ -773,7 +775,7 @@ impl QueueState {
     }
 
     fn insert(&mut self, mut event: EngineEvent, stamp: EventStamp) {
-        if self.finished {
+        if self.finished || self.loss.staged() {
             return;
         }
         let key = event.coalesce_key();
@@ -1589,6 +1591,27 @@ mod tests {
             (ins.tab(), ins.window(), E::Started.tab()),
             (Some(t(3)), Some(w(2)), None)
         );
+    }
+
+    #[test]
+    fn extension_window_requests_count_against_the_byte_budget() {
+        let (bus, ev) = sub(EventBus::with_limits(10, 1024));
+        bus.publish(E::ExtensionWindowRequest(
+            crate::commands::ExtensionWindowRequest::CreateWindow {
+                request: "c1".into(),
+                tabs: Vec::new(),
+                urls: vec![format!("https://a.test/{}", "x".repeat(16 * 1024))],
+                focused: true,
+                state: crate::commands::ExtensionWindowState::Normal,
+                popup: false,
+                profile: None,
+                incognito: false,
+            },
+        ));
+        assert!(matches!(
+            ev.drain().as_slice(),
+            [E::EventsDropped { count: 1, .. }]
+        ));
     }
 
     #[test]

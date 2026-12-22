@@ -33,6 +33,7 @@ mod core;
 mod delivery;
 mod error;
 mod events;
+mod exit_clear;
 mod features;
 mod flight;
 mod groups;
@@ -40,6 +41,7 @@ mod library;
 mod logging;
 mod omnibox;
 mod remote;
+mod remote_suggestions;
 mod site_searches;
 mod sync;
 mod sync_remote;
@@ -78,6 +80,7 @@ pub use crate::core::{
 };
 pub use crate::error::{CoreError, CoreResult, InvalidReason, StorageCode, SyncCode};
 pub use crate::events::{CoreEvent, EventStream};
+pub use crate::exit_clear::{ClearOnExit, ExitClearAttempt};
 pub use crate::features::{
     MobileFeatureArea, MobileFeatureInfo, MobileFeatureSupport, MobilePlatform,
     is_mobile_feature_available, mobile_features_for,
@@ -94,8 +97,8 @@ pub use crate::site_searches::{SearchScopeInfo, SearchScopeKind, SiteSearchInfo,
 pub use crate::sync::{
     CachedSyncView, LocalStore, LocalStoreError, SyncAttention, SyncCycle, SyncFolder,
     SyncFolderError, SyncSearch, SyncSession, SyncSnapshot, SyncStart, SyncStarted, SyncView,
-    sync_check_folder, sync_entropy_of, sync_folder_at, sync_generate_entropy, sync_new_device_id,
-    sync_phrase_of, sync_prepare_fresh, sync_store_at,
+    sync_check_folder, sync_entropy_of, sync_folder_at, sync_generate_entropy, sync_material_of,
+    sync_new_device_id, sync_phrase_of, sync_prepare_fresh, sync_store_at,
 };
 pub use crate::ux::{
     BarFoldInput, BarFoldPolicy, BarGestureKind, BarPresentation, BarSurfaceState, PagerConfig,
@@ -194,6 +197,8 @@ mod bench_tests;
 mod browsing_tests;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod exit_clear_tests;
 #[cfg(test)]
 mod library_tests;
 #[cfg(test)]

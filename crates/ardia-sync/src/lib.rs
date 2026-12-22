@@ -29,6 +29,8 @@ mod crash_tests;
 #[cfg(test)]
 mod growth_invariants;
 #[cfg(test)]
+mod join_claims_tests;
+#[cfg(test)]
 mod phone_interop_tests;
 #[cfg(test)]
 mod pinned_home_tests;
@@ -36,6 +38,8 @@ mod pinned_home_tests;
 mod rebase_tests;
 #[cfg(test)]
 mod settings_commit_tests;
+#[cfg(test)]
+mod skipped_profile_tests;
 #[cfg(test)]
 mod tests;
 
@@ -2992,7 +2996,7 @@ fn run_loop(
             schedule.next_wake = NextWake::None;
             (me, force)
         };
-        me.cycle(false, job);
+        ardia_platform::scheduling::drained(|| me.cycle(false, job));
         let mut schedule = schedule_lock.lock();
         let enabled = me.inner.try_lock().is_none_or(|i| i.doc.lock().enabled);
         schedule.finish_run(enabled, Instant::now(), true);
