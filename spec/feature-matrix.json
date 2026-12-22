@@ -232,7 +232,9 @@
       "iphone": "shared",
       "android": "shared",
       "needs": [
-        "op:profile.unloadIdleProfile"
+        "op:profile.sleepIdleProfile",
+        "op:profile.unloadIdleProfile",
+        "op:tab.unloadKeepingHistory"
       ]
     },
     "tab-groups-and-tidy": {
@@ -1441,7 +1443,8 @@
       "android": "desktop-only:desktop-session-and-resource-policy",
       "needs": [
         "op:profile.sleepIdleProfile",
-        "op:profile.unloadIdleProfile"
+        "op:profile.unloadIdleProfile",
+        "op:tab.unloadKeepingHistory"
       ]
     },
     "unreadHiddenSites": {

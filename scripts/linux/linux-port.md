@@ -464,8 +464,9 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     background page can't be told apart, so such a page with the `nativeMessaging` permission keeps the profile too.
   - A New Tab nobody used never keeps a profile: the blank page the app opens ahead for it holds nothing. The engine
     creates every tab visible, so the pages of a profile no window shows are marked hidden before Chrome is asked.
-  - A profile opened again before it is gone stays loaded, held until a window of it opens. One that is already being
-    destroyed is waited for and then loaded again, so two `Profile` objects never share a folder.
+  - A profile opened again before it is gone stays loaded, held until a window of it opens or the app unloads it
+    again, which takes another full idle delay. One that is already being destroyed is waited for and then loaded
+    again, so two `Profile` objects never share a folder.
   - Test: `engine/ardiacore-desktop/tests/test_profile_unloading.py`. Windows doesn't route these ops yet (#13142).
 - **The window's active engine profile.** The Linux shell tells the host which engine profile the window shows
   (`ArdiaShell.setActiveProfile`, sent by `watchActiveProfile` in `hostWindowProfiles.ts` whenever the window's engine
