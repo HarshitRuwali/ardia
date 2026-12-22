@@ -164,6 +164,20 @@ fn a_resync_after_dropped_engine_events_refreshes_the_icon_devtools_and_full_scr
     assert_eq!(listed(&world).favicon.as_deref(), Some(ICON));
     assert!(listed(&world).live.fullscreen);
     assert!(world.app.devtools_open(&tab));
+    let tool = |world: &World| world.app.bridge.lock().runtime(&tab).engine.devtools_tool;
+    world
+        .app
+        .bridge
+        .lock()
+        .runtime_mut(&tab)
+        .engine
+        .devtools_tool = Some(ardia_ui::DevToolsTool::Console);
+    resync_after_dropped_events(&world);
+    assert_eq!(
+        tool(&world),
+        None,
+        "a lost panel report leaves no tool to close"
+    );
 
     world
         .engine
