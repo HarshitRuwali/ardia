@@ -1,15 +1,22 @@
-use crate::common::{World, check_invariants, reloaded};
-use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
-use ardia_state::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
-use ardia_state::model::{Orientation, PageKind, TabPin};
+use crate::common::{T0, World, check_invariants, reloaded};
+use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfileLane};
+use ardia_state::arrangement::Arrangement;
+use ardia_state::docks::{DockEdge, DockOp};
+use ardia_state::ids::{EntryId, GroupId, IdGen, ProfileId, SplitId, TabId, WindowId};
+use ardia_state::model::{Orientation, PageEngine, PageKind, TabPin};
 use ardia_state::saved_layout::{
     LayoutFolder, LayoutGroup, LayoutPin, LayoutSlot, LayoutSplit, LayoutTab, SavedLayout,
 };
 use ardia_state::settings::{AfterClosingTab, NewTabPosition, SettingsPatch};
-use ardia_state::splits::{PaneDirection, SplitSide};
+use ardia_state::splits::{PaneDirection, SplitSide, SplitSlot};
 use ardia_state::state::BrowserState;
+use ardia_state::tabs::is_new_tab_url;
+use ardia_state::tidy::{Tidied, TidyScope, can_tidy_pins};
 use ardia_state::windows::WindowKind;
 use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::TestRunner;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -70,6 +77,38 @@ enum Op {
     SplitLinkTab(u8, u8),
     RestoreLayout(u8, u8, bool),
     RestoreCrafted(u8, Box<Crafted>, bool),
+    MoveGroupToWindow(u8, u8),
+    MoveTabsToProfile(Vec<u8>, u8, Option<u8>, bool),
+    DropTabsInProfile(Vec<u8>, u8, Option<u8>, Lane),
+    DropPinnedRows(Vec<u8>, Option<u8>),
+    PinTabs(Vec<u8>, u8),
+    TidyPins(u8),
+    MovePage(u8, bool),
+    GroupTabs(Vec<u8>, bool),
+    NewNestedGroup(u8),
+    DropIntoGroup(u8, Vec<u8>),
+    DropIntoSplit(u8, u8, u8),
+    PutTabInPane(u8, u8, u8),
+    ReplaceSplitPane(u8, u8, u8),
+    RemoveEmptySplitPane(u8),
+    RestackSplit(u8, u8),
+    ReverseSplit(u8),
+    LeaveTileFolder(Vec<u8>),
+    ArrangeTabs(u8, Vec<u8>),
+    Rearrange(Box<Op>),
+    UntidyTabs(u8, u8),
+    CleanUpTabs(Vec<u8>),
+    CloseDuplicateTabs(u8),
+    RestoreClosed(u8, Option<u8>),
+    PromotePeekBehind(u8),
+    Dock(u8, u8, u8, u8),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Lane {
+    List(Option<u8>),
+    Row,
+    Tile,
 }
 
 type CraftedTab = (u8, Option<u8>, Option<u8>, Option<u8>, bool);
@@ -218,8 +257,45 @@ fn crafted_layout_as_drawn(spec: &Crafted, pin_keys: &[String]) -> SavedLayout {
     }
 }
 
+fn lane() -> impl Strategy<Value = Lane> {
+    prop_oneof![
+        proptest::option::of(any::<u8>()).prop_map(Lane::List),
+        Just(Lane::Row),
+        Just(Lane::Tile),
+    ]
+}
+
+fn sidebar_move() -> impl Strategy<Value = Op> {
+    let n = any::<u8>();
+    let some = || proptest::collection::vec(any::<u8>(), 1..4);
+    prop_oneof![
+        (n, n, n).prop_map(|(t, w, i)| Op::Move(t, w, i)),
+        (n, some(), proptest::option::of(n)).prop_map(|(w, ts, b)| Op::MoveTabs(w, ts, b)),
+        (n, 0u8..3).prop_map(|(t, p)| Op::Pin(t, p)),
+        (some(), 0u8..3).prop_map(|(ts, p)| Op::PinTabs(ts, p)),
+        (some(), proptest::option::of(n)).prop_map(|(ts, b)| Op::DropPinnedRows(ts, b)),
+        some().prop_map(Op::Group),
+        (some(), any::<bool>()).prop_map(|(ts, pinned)| Op::GroupTabs(ts, pinned)),
+        n.prop_map(Op::LeaveGroups),
+        (n, n).prop_map(|(g, t)| Op::AddToGroup(g, t)),
+        (n, some()).prop_map(|(g, ts)| Op::DropIntoGroup(g, ts)),
+        n.prop_map(Op::Ungroup),
+        (
+            n,
+            proptest::option::of(n),
+            any::<bool>(),
+            proptest::option::of(n)
+        )
+            .prop_map(|(g, b, pin, parent)| Op::MoveGroup(g, b, pin, parent)),
+        (some(), n, proptest::option::of(n)).prop_map(|(ts, onto, b)| Op::TileFolder(ts, onto, b)),
+        some().prop_map(Op::LeaveTileFolder),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let n = any::<u8>();
+    let some = || proptest::collection::vec(any::<u8>(), 1..4);
+    let maybe = || proptest::option::of(any::<u8>());
     prop_oneof![
         3 => (0u8..3, any::<bool>()).prop_map(|(k, url)| Op::OpenWindow(k, url)),
         1 => n.prop_map(Op::CloseWindow),
@@ -278,6 +354,31 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (n, n).prop_map(|(t, p)| Op::SplitLinkTab(t, p)),
         2 => (n, n, any::<bool>()).prop_map(|(from, to, close)| Op::RestoreLayout(from, to, close)),
         2 => (n, crafted(), any::<bool>()).prop_map(|(to, spec, close)| Op::RestoreCrafted(to, Box::new(spec), close)),
+        2 => (n, n).prop_map(|(g, w)| Op::MoveGroupToWindow(g, w)),
+        1 => (some(), n, maybe(), any::<bool>()).prop_map(|(ts, p, b, bg)| Op::MoveTabsToProfile(ts, p, b, bg)),
+        1 => (some(), n, maybe(), lane()).prop_map(|(ts, p, b, lane)| Op::DropTabsInProfile(ts, p, b, lane)),
+        1 => (some(), maybe()).prop_map(|(ts, b)| Op::DropPinnedRows(ts, b)),
+        2 => (some(), 0u8..3).prop_map(|(ts, p)| Op::PinTabs(ts, p)),
+        2 => n.prop_map(Op::TidyPins),
+        1 => (n, any::<bool>()).prop_map(|(t, webkit)| Op::MovePage(t, webkit)),
+        1 => (some(), any::<bool>()).prop_map(|(ts, pinned)| Op::GroupTabs(ts, pinned)),
+        1 => n.prop_map(Op::NewNestedGroup),
+        1 => (n, some()).prop_map(|(g, ts)| Op::DropIntoGroup(g, ts)),
+        3 => (n, n, 0u8..4).prop_map(|(t, anchor, side)| Op::DropIntoSplit(t, anchor, side)),
+        1 => (n, n, n).prop_map(|(s, pane, t)| Op::PutTabInPane(s, pane, t)),
+        1 => (n, n, n).prop_map(|(s, pane, t)| Op::ReplaceSplitPane(s, pane, t)),
+        1 => n.prop_map(Op::RemoveEmptySplitPane),
+        2 => (n, n).prop_map(|(s, r)| Op::RestackSplit(s, r)),
+        1 => n.prop_map(Op::ReverseSplit),
+        2 => some().prop_map(Op::LeaveTileFolder),
+        1 => (n, proptest::collection::vec(n, 2..6)).prop_map(|(w, ts)| Op::ArrangeTabs(w, ts)),
+        1 => sidebar_move().prop_map(|op| Op::Rearrange(Box::new(op))),
+        1 => (n, n).prop_map(|(g, turn)| Op::UntidyTabs(g, turn)),
+        1 => some().prop_map(Op::CleanUpTabs),
+        1 => n.prop_map(Op::CloseDuplicateTabs),
+        1 => (n, maybe()).prop_map(|(e, w)| Op::RestoreClosed(e, w)),
+        1 => n.prop_map(Op::PromotePeekBehind),
+        1 => (n, 0u8..4, 0u8..8, n).prop_map(|(w, edge, kind, k)| Op::Dock(w, edge, kind, k)),
     ]
 }
 
@@ -312,6 +413,107 @@ fn pools(s: &BrowserState) -> Pools {
     }
 }
 
+fn distinct(tabs: impl IntoIterator<Item = TabId>) -> Vec<TabId> {
+    tabs.into_iter().fold(Vec::new(), |mut out, tab| {
+        if !out.contains(&tab) {
+            out.push(tab);
+        }
+        out
+    })
+}
+
+fn split_panes(s: &BrowserState, split: &SplitId, pane: u8) -> Option<TabId> {
+    pick(&s.splits.get(split)?.tab_ids(), pane)
+}
+
+fn closed_entries(s: &BrowserState) -> Vec<EntryId> {
+    let closed = &s.closed;
+    closed
+        .tabs
+        .iter()
+        .chain(&closed.cleaned_tabs)
+        .chain(closed.private_cleaned.values().flatten())
+        .map(|c| c.id.clone())
+        .chain(closed.windows.iter().map(|c| c.id.clone()))
+        .chain(
+            closed
+                .groups
+                .iter()
+                .chain(&closed.deleted_groups)
+                .map(|c| c.id.clone()),
+        )
+        .collect()
+}
+
+fn unused_ids(s: &BrowserState) -> IdGen {
+    let saved = s.session_json();
+    let launch = (0..)
+        .map(|n| format!("moved{n}"))
+        .find(|launch| {
+            let used = format!("-{launch}-");
+            !saved.contains(&used) && !s.groups.keys().any(|g| g.as_str().contains(&used))
+        })
+        .expect("an unused launch name");
+    IdGen::with_launch(launch)
+}
+
+fn rearranged_as_after(s: &BrowserState, op: &Op) -> Option<Action> {
+    let moved = action(s, op)?;
+    let from = Arrangement::touched_by(s, &moved)?;
+    let (after, _) = s.reduce(moved, T0, &unused_ids(s)).ok()?;
+    let to = from.current(&after)?;
+    (from.same_tabs(&to) && from != to).then(|| Action::Rearrange {
+        from: Box::new(from),
+        to: Box::new(to),
+    })
+}
+
+fn tidied_into(s: &BrowserState, group: &GroupId, turn: u8) -> Option<Tidied> {
+    let group = s.groups.get(group)?;
+    let mut order = s.windows.get(&group.window_id)?.tab_ids.clone();
+    let closed: Vec<TabId> = s
+        .closed
+        .tabs
+        .iter()
+        .take(usize::from(turn % 3))
+        .filter_map(|c| c.tab_id.clone())
+        .collect();
+    order.extend(closed.iter().cloned());
+    let by = usize::from(turn) % order.len().max(1);
+    order.rotate_left(by);
+    Some(Tidied {
+        scope: TidyScope::Tabs,
+        window: group.window_id.clone(),
+        order,
+        homes: group.tab_ids.iter().map(|id| (id.clone(), None)).collect(),
+        moved: group.tab_ids.clone(),
+        closed,
+        groups: 1,
+    })
+}
+
+fn dock_op(edge: u8, kind: u8, k: u8) -> DockOp {
+    let edge = DockEdge::ALL[usize::from(edge)];
+    let panel = format!("panel{}", k % 5);
+    match kind {
+        0 => DockOp::Open { edge },
+        1 => DockOp::Collapse { edge },
+        2 => DockOp::Toggle { edge },
+        3 => DockOp::Resize {
+            edge,
+            size: f32::from(k) * 10.0,
+        },
+        4 => DockOp::Activate { edge, panel },
+        5 => DockOp::AddPanel { edge, panel },
+        6 => DockOp::RemovePanel { edge, panel },
+        _ => DockOp::MovePanel {
+            panel,
+            edge,
+            index: usize::from(k) % 4,
+        },
+    }
+}
+
 const SITES: [&str; 6] = [
     "a.com",
     "b.org",
@@ -325,6 +527,24 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
     let p = pools(s);
     let tab = |i: &u8| pick(&p.tabs, *i);
     let window = |i: &u8| pick(&p.windows, *i);
+    let split = |i: &u8| pick(&p.splits, *i);
+    let beside = |lead: &TabId, i: u8| {
+        let lead = s.tabs.get(lead)?;
+        let listed: Vec<TabId> = s
+            .windows
+            .get(&lead.window_id)?
+            .tab_ids
+            .iter()
+            .filter(|t| s.tabs[*t].profile_id == lead.profile_id)
+            .cloned()
+            .collect();
+        pick(&listed, i)
+    };
+    let block = |ts: &[u8]| {
+        let lead = tab(ts.first()?)?;
+        let rest: Vec<TabId> = ts[1..].iter().filter_map(|i| beside(&lead, *i)).collect();
+        Some(distinct(std::iter::once(lead).chain(rest)))
+    };
     Some(match op {
         Op::OpenWindow(kind, url) => Action::OpenWindow {
             kind: [
@@ -602,6 +822,174 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
                 close_others: *close_others,
             }
         }
+        Op::MoveGroupToWindow(g, w) => Action::MoveGroupToWindow {
+            group: pick(&p.groups, *g)?,
+            window: window(w)?,
+        },
+        Op::MoveTabsToProfile(ts, pr, before, background) => Action::MoveTabsToProfile {
+            tabs: distinct(ts.iter().filter_map(tab)),
+            profile: pick(&p.profiles, *pr)?,
+            before: before.as_ref().and_then(tab),
+            background: *background,
+        },
+        Op::DropTabsInProfile(ts, pr, before, lane) => Action::DropTabsInProfile {
+            tabs: distinct(ts.iter().filter_map(tab)),
+            profile: pick(&p.profiles, *pr)?,
+            before: before.as_ref().and_then(tab),
+            lane: match lane {
+                Lane::List(g) => ProfileLane::List(g.and_then(|g| pick(&p.groups, g))),
+                Lane::Row => ProfileLane::Row,
+                Lane::Tile => ProfileLane::Tile,
+            },
+        },
+        Op::DropPinnedRows(ts, before) => {
+            let tabs = block(ts)?;
+            Action::DropPinnedRows {
+                before: before.and_then(|b| beside(&tabs[0], b)),
+                tabs,
+            }
+        }
+        Op::PinTabs(ts, kind) => Action::PinTabs {
+            tabs: block(ts)?,
+            pin: [None, Some(TabPin::TILE), Some(TabPin::Row)][usize::from(*kind)].clone(),
+        },
+        Op::TidyPins(w) => {
+            let untidy: Vec<WindowId> = p
+                .windows
+                .iter()
+                .filter(|w| can_tidy_pins(s, w.as_str()))
+                .cloned()
+                .collect();
+            Action::TidyPins {
+                window: pick(&untidy, *w).or_else(|| window(w))?,
+            }
+        }
+        Op::MovePage(t, webkit) => Action::MovePage {
+            tab: tab(t)?,
+            engine: if *webkit {
+                PageEngine::Webkit
+            } else {
+                PageEngine::Chromium
+            },
+        },
+        Op::GroupTabs(ts, pinned) => Action::GroupTabs {
+            tabs: block(ts)?,
+            name: "H".into(),
+            pinned: *pinned,
+        },
+        Op::NewNestedGroup(g) => Action::NewNestedGroup {
+            parent: pick(&p.groups, *g)?,
+        },
+        Op::DropIntoGroup(g, ts) => {
+            let group = pick(&p.groups, *g)?;
+            let lead = s.groups[&group].tab_ids.first()?;
+            Action::DropIntoGroup {
+                tabs: distinct(ts.iter().filter_map(|i| beside(lead, *i))),
+                group,
+            }
+        }
+        Op::DropIntoSplit(t, anchor, side) => {
+            let panes: Vec<TabId> = s.splits.values().flat_map(|s| s.tab_ids()).collect();
+            let anchor = pick(&panes, *anchor)
+                .filter(|_| anchor % 2 == 0)
+                .or_else(|| tab(anchor))?;
+            Action::DropIntoSplit {
+                tab: beside(&anchor, *t)?,
+                anchor,
+                side: SplitSide::ALL[usize::from(*side)],
+            }
+        }
+        Op::PutTabInPane(sp, pane, t) => {
+            let pane = split_panes(s, &split(sp)?, *pane)?;
+            Action::PutTabInPane {
+                tab: beside(&pane, *t)?,
+                pane,
+            }
+        }
+        Op::ReplaceSplitPane(sp, pane, t) => {
+            let pane = split_panes(s, &split(sp)?, *pane)?;
+            Action::ReplaceSplitPane {
+                tab: beside(&pane, *t)?,
+                pane,
+            }
+        }
+        Op::RemoveEmptySplitPane(t) => {
+            let empty: Vec<TabId> = s
+                .splits
+                .values()
+                .flat_map(|split| split.tab_ids())
+                .filter(|t| is_new_tab_url(&s.tabs[t].url))
+                .collect();
+            Action::RemoveEmptySplitPane {
+                tab: pick(&empty, *t)?,
+            }
+        }
+        Op::RestackSplit(sp, r) => {
+            let stacked: Vec<SplitId> = s
+                .splits
+                .values()
+                .filter(|split| {
+                    split
+                        .slots
+                        .iter()
+                        .any(|slot| matches!(slot, SplitSlot::Stack { .. }))
+                })
+                .map(|split| split.id.clone())
+                .collect();
+            Action::RestackSplit {
+                split: pick(&stacked, *sp)?,
+                stack_sizes: [1.0, f64::from(r % 7)],
+            }
+        }
+        Op::ReverseSplit(sp) => Action::ReverseSplit { split: split(sp)? },
+        Op::LeaveTileFolder(ts) => {
+            let foldered: Vec<TabId> = s
+                .tabs
+                .values()
+                .filter(|t| t.pin.as_ref().is_some_and(|p| p.folder().is_some()))
+                .map(|t| t.id.clone())
+                .collect();
+            Action::LeaveTileFolder {
+                tabs: distinct(ts.iter().filter_map(|i| pick(&foldered, *i))),
+            }
+        }
+        Op::ArrangeTabs(w, ts) => {
+            let window = window(w)?;
+            let listed = &s.windows[&window].tab_ids;
+            let tabs = distinct(ts.iter().filter_map(|i| pick(listed, *i)));
+            Action::ArrangeTabs {
+                window,
+                moved: tabs.clone(),
+                tabs,
+            }
+        }
+        Op::Rearrange(op) => rearranged_as_after(s, op)?,
+        Op::UntidyTabs(g, turn) => Action::UntidyTabs {
+            tidied: tidied_into(s, &pick(&p.groups, *g)?, *turn)?,
+        },
+        Op::CleanUpTabs(ts) => Action::CleanUpTabs {
+            tabs: distinct(ts.iter().filter_map(tab)),
+        },
+        Op::CloseDuplicateTabs(w) => Action::CloseDuplicateTabs { window: window(w)? },
+        Op::RestoreClosed(e, w) => Action::RestoreClosed {
+            id: pick(&closed_entries(s), *e)?,
+            window: w.as_ref().and_then(window),
+        },
+        Op::PromotePeekBehind(w) => {
+            let peeking: Vec<WindowId> = p
+                .windows
+                .iter()
+                .filter(|w| s.windows[*w].chrome.peek.is_some())
+                .cloned()
+                .collect();
+            Action::PromotePeekBehind {
+                window: pick(&peeking, *w)?,
+            }
+        }
+        Op::Dock(w, edge, kind, k) => Action::Dock {
+            window: window(w)?,
+            op: dock_op(*edge, *kind, *k),
+        },
     })
 }
 
@@ -812,6 +1200,180 @@ fn replay(ops: &[Op]) {
         if w.try_act(action).is_ok() {
             check_invariants(&w.state);
         }
+    }
+    let once = reloaded(&w.state, w.now + 1);
+    check_invariants(&once);
+    let twice = reloaded(&once, w.now + 1);
+    assert_eq!(once.session_json(), twice.session_json());
+}
+
+#[derive(Default)]
+struct Reach {
+    generated: usize,
+    refused: usize,
+    changed: usize,
+}
+
+#[test]
+fn every_generated_op_reaches_the_reducer_and_changes_something() {
+    let mut runner = TestRunner::deterministic();
+    let sequences = proptest::collection::vec(op(), 1..90);
+    let mut reach: BTreeMap<String, Reach> = BTreeMap::new();
+    for round in 0..3000 {
+        let settled = reach.values().all(|seen| seen.changed > 0);
+        if round >= 100 && settled {
+            break;
+        }
+        let ops = sequences.new_tree(&mut runner).expect("ops").current();
+        let mut w = World::new();
+        w.open();
+        for op in &ops {
+            let shown = format!("{op:?}");
+            let name = shown.split(['(', ' ']).next().unwrap_or_default();
+            let seen = reach.entry(name.to_owned()).or_default();
+            seen.generated += 1;
+            let Some(action) = action(&w.state, op) else {
+                continue;
+            };
+            match w.try_act(action) {
+                Ok(outcome) => seen.changed += usize::from(!outcome.changes.is_empty()),
+                Err(_) => seen.refused += 1,
+            }
+        }
+    }
+    for (name, seen) in &reach {
+        println!(
+            "{name}: {} generated, {} refused, {} changed something",
+            seen.generated, seen.refused, seen.changed
+        );
+    }
+    let inert: Vec<&String> = reach
+        .iter()
+        .filter(|(_, seen)| seen.changed == 0)
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        inert.is_empty(),
+        "these ops never change anything: {inert:?}"
+    );
+}
+
+#[test]
+fn failures_saved_before_the_regressions_file_went_stale_stay_fixed() {
+    use Op::*;
+    let blank = |group| (0, group, None, None, false);
+    let grouped = blank(Some(0));
+    let loose = blank(None);
+    let crafted = Box::new(Crafted {
+        tabs: vec![grouped, grouped, loose, loose, grouped, loose],
+        groups: vec![(None, false, false)],
+        folders: 0,
+        splits: vec![(false, vec![(2, None), (7, None)])],
+        active: None,
+        wild: false,
+    });
+    for ops in [
+        vec![
+            OpenWindow(2, false),
+            RemovePane(0),
+            Pin(50, 1),
+            Close(vec![187, 158], false),
+            OpenWindow(0, false),
+            Close(vec![89, 26], false),
+            Peek(138),
+            OpenWindow(0, false),
+            CloseWindow(1),
+            CloseWindow(61),
+            TileFolder(vec![80], 45, None),
+        ],
+        vec![
+            Pin(0, 1),
+            CloseWindow(0),
+            OpenWindow(2, true),
+            OpenWindow(0, false),
+            PromoteLittle(14),
+            Close(vec![127], false),
+            TileFolder(vec![108], 109, None),
+        ],
+        vec![
+            Pin(0, 1),
+            Close(vec![0], false),
+            TileFolder(vec![125], 30, None),
+            NewTab(0, false, None, false),
+            NewTab(0, false, None, false),
+            OpenWindow(1, false),
+            Group(vec![87]),
+            NewTab(0, false, None, false),
+            OpenWindow(0, false),
+            Duplicate(0),
+            MoveGroup(0, None, true, None),
+            Navigate(10),
+        ],
+        vec![
+            Pin(0, 1),
+            NewTab(0, false, None, false),
+            NewTab(0, false, None, false),
+            NewTab(0, false, None, false),
+            NewTab(0, false, None, false),
+            Close(vec![26, 37], false),
+            FocusWindow(0),
+            Close(vec![1], false),
+            Reopen(None),
+            SplitPane(0, 0),
+            ClosePeek(0),
+            TearOff(vec![9]),
+            Commit(124, false),
+        ],
+        vec![
+            FocusWindow(0),
+            NewTab(0, false, None, false),
+            NewTab(0, false, None, false),
+            TearOff(vec![0]),
+            TearOff(vec![67]),
+            Close(vec![0], false),
+            FocusWindow(0),
+            NewTab(0, false, None, false),
+            FocusWindow(0),
+            SplitPane(113, 0),
+            Clear(33),
+            Reopen(None),
+            Pin(3, 1),
+            TileFolder(vec![25], 33, None),
+        ],
+        vec![
+            NewTab(0, false, None, false),
+            Duplicate(0),
+            Group(vec![142]),
+            Group(vec![19]),
+            PinGroup(126, true),
+            Navigate(0),
+            DuplicateGroup(44),
+            CloseWindow(0),
+            CreateProfile,
+            CreateProfile,
+            CreateProfile,
+            Reopen(None),
+        ],
+        vec![
+            FocusWindow(0),
+            NewTab(0, false, None, false),
+            RestoreLayout(0, 0, false),
+            RestoreCrafted(0, crafted, false),
+            Close(vec![164], false),
+        ],
+        vec![
+            OpenWindow(0, false),
+            Pin(151, 1),
+            Move(121, 188, 1),
+            Commit(187, false),
+            FocusWindow(0),
+            Sleep(0),
+            Group(vec![16]),
+            MoveGroup(0, None, true, None),
+        ],
+    ] {
+        replay(&ops);
+        restores_each_window_unchanged(&ops).unwrap();
     }
 }
 
