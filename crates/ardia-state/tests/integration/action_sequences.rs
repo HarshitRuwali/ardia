@@ -1,4 +1,4 @@
-use crate::common::{T0, World, check_invariants, reloaded};
+use crate::common::{T0, World, check_invariants, lost_for_good, reloaded};
 use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfileLane};
 use ardia_state::arrangement::Arrangement;
 use ardia_state::docks::{DockEdge, DockOp};
@@ -68,6 +68,9 @@ enum Op {
     Download(u8, u8, u8),
     ClearDownloads(Option<u8>),
     ForgetTabs(Vec<u8>),
+    CloseElsewhere(Vec<u8>, bool),
+    CleanUp(Vec<u8>),
+    CloseDuplicates(u8),
     TearOff(Vec<u8>),
     MoveGroupToProfile(u8, u8, bool),
     Tidy(u8),
@@ -96,9 +99,7 @@ enum Op {
     LeaveTileFolder(Vec<u8>),
     ArrangeTabs(u8, Vec<u8>),
     Rearrange(Box<Op>),
-    UntidyTabs(u8, u8),
-    CleanUpTabs(Vec<u8>),
-    CloseDuplicateTabs(u8),
+    UntidyTabs(u8, u8, bool),
     RestoreClosed(u8, Option<u8>),
     PromotePeekBehind(u8),
     Dock(u8, u8, u8, u8),
@@ -345,6 +346,9 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (n, n, 0u8..4).prop_map(|(id, w, st)| Op::Download(id, w, st)),
         1 => proptest::option::of(n).prop_map(Op::ClearDownloads),
         1 => proptest::collection::vec(n, 1..3).prop_map(Op::ForgetTabs),
+        1 => (proptest::collection::vec(n, 1..4), any::<bool>()).prop_map(|(ts, shared)| Op::CloseElsewhere(ts, shared)),
+        1 => proptest::collection::vec(n, 1..4).prop_map(Op::CleanUp),
+        1 => n.prop_map(Op::CloseDuplicates),
         1 => proptest::collection::vec(n, 1..3).prop_map(Op::TearOff),
         1 => (n, n, any::<bool>()).prop_map(|(g, p, bg)| Op::MoveGroupToProfile(g, p, bg)),
         1 => n.prop_map(Op::Tidy),
@@ -373,9 +377,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => some().prop_map(Op::LeaveTileFolder),
         1 => (n, proptest::collection::vec(n, 2..6)).prop_map(|(w, ts)| Op::ArrangeTabs(w, ts)),
         1 => sidebar_move().prop_map(|op| Op::Rearrange(Box::new(op))),
-        1 => (n, n).prop_map(|(g, turn)| Op::UntidyTabs(g, turn)),
-        1 => some().prop_map(Op::CleanUpTabs),
-        1 => n.prop_map(Op::CloseDuplicateTabs),
+        1 => (n, n, any::<bool>()).prop_map(|(g, turn, pins)| Op::UntidyTabs(g, turn, pins)),
         1 => (n, maybe()).prop_map(|(e, w)| Op::RestoreClosed(e, w)),
         1 => n.prop_map(Op::PromotePeekBehind),
         1 => (n, 0u8..4, 0u8..8, n).prop_map(|(w, edge, kind, k)| Op::Dock(w, edge, kind, k)),
@@ -468,16 +470,24 @@ fn rearranged_as_after(s: &BrowserState, op: &Op) -> Option<Action> {
     })
 }
 
-fn tidied_into(s: &BrowserState, group: &GroupId, turn: u8) -> Option<Tidied> {
+fn tidied_into(s: &BrowserState, group: &GroupId, turn: u8, pins: bool) -> Option<Tidied> {
     let group = s.groups.get(group)?;
     let mut order = s.windows.get(&group.window_id)?.tab_ids.clone();
     let by = usize::from(turn) % order.len().max(1);
     order.rotate_left(by);
     Some(Tidied {
-        scope: TidyScope::Tabs,
+        scope: if pins && group.pinned {
+            TidyScope::Pins
+        } else {
+            TidyScope::Tabs
+        },
         window: group.window_id.clone(),
         order,
-        homes: group.tab_ids.iter().map(|id| (id.clone(), None)).collect(),
+        homes: group
+            .tab_ids
+            .iter()
+            .map(|id| (id.clone(), s.tabs[id].pinned_url.clone()))
+            .collect(),
         moved: group.tab_ids.clone(),
         closed: Vec::new(),
         groups: 1,
@@ -763,6 +773,18 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
         Op::ClearDownloads(w) => Action::ClearDownloads {
             window: w.as_ref().and_then(window),
         },
+        Op::CloseElsewhere(ts, shared) => {
+            let tabs = ts.iter().filter_map(tab).collect();
+            if *shared {
+                Action::CloseSyncedTabs { tabs }
+            } else {
+                Action::CloseTabsClosedElsewhere { tabs }
+            }
+        }
+        Op::CleanUp(ts) => Action::CleanUpTabs {
+            tabs: ts.iter().filter_map(tab).collect(),
+        },
+        Op::CloseDuplicates(w) => Action::CloseDuplicateTabs { window: window(w)? },
         Op::ForgetTabs(ts) => Action::ForgetTabs {
             tabs: ts.iter().filter_map(tab).collect(),
         },
@@ -963,13 +985,9 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             }
         }
         Op::Rearrange(op) => rearranged_as_after(s, op)?,
-        Op::UntidyTabs(g, turn) => Action::UntidyTabs {
-            tidied: tidied_into(s, &pick(&p.groups, *g)?, *turn)?,
+        Op::UntidyTabs(g, turn, pins) => Action::UntidyTabs {
+            tidied: tidied_into(s, &pick(&p.groups, *g)?, *turn, *pins)?,
         },
-        Op::CleanUpTabs(ts) => Action::CleanUpTabs {
-            tabs: distinct(ts.iter().filter_map(tab)),
-        },
-        Op::CloseDuplicateTabs(w) => Action::CloseDuplicateTabs { window: window(w)? },
         Op::RestoreClosed(e, w) => Action::RestoreClosed {
             id: pick(&closed_entries(s), *e)?,
             window: w.as_ref().and_then(window),
@@ -1010,6 +1028,7 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
         };
         let before = w.state.session_json();
         let shown = format!("{action:?}");
+        let asked = (w.state.clone(), action.clone());
         let held = step.is_multiple_of(2).then(|| {
             let tabs: Vec<_> = w
                 .state
@@ -1031,6 +1050,9 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
         match w.try_act(action) {
             Ok(_) => {
                 check_invariants(&w.state);
+                let (was, action) = &asked;
+                let lost = lost_for_good(was, action, &w.state, w.now);
+                prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
                 if let Some(window) = restored_into
                     && !has_split_across_groups(&w.state, &window)
                     && !has_multiple_splits_with_loose_and_grouped_panes(&w.state, &window)
@@ -1249,8 +1271,8 @@ const LAYOUT_OPS: [&str; 25] = [
     "ArrangeTabs",
     "Rearrange",
     "UntidyTabs",
-    "CleanUpTabs",
-    "CloseDuplicateTabs",
+    "CleanUp",
+    "CloseDuplicates",
     "RestoreClosed",
     "PromotePeekBehind",
     "Dock",
