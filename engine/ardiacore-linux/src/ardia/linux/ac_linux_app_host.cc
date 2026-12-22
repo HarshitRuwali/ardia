@@ -1826,15 +1826,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return ardia::desktop::DesktopHostCore::BrowserOf(contents);
   }
 
-  const std::string& ExtensionTabWanted(const HostedBrowser& hosted) const {
-    auto latest = extension_tab_wanted_.find(hosted.parent);
-    auto pending = latest == extension_tab_wanted_.end()
-                       ? extension_tab_shows_.end()
-                       : extension_tab_shows_.find(latest->second);
-    return pending == extension_tab_shows_.end() ? hosted.shown
-                                                 : pending->second.first;
-  }
-
   bool OpenLinkPrivately(content::WebContents* contents, const GURL& url) {
     if (!contents || !url.is_valid() ||
         contents->GetBrowserContext()->IsOffTheRecord()) {
@@ -1853,6 +1844,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        .Set("private", true)
                        .Set("urls", base::ListValue().Append(url.spec())));
     return true;
+  }
+
+  const std::string& ExtensionTabWanted(const HostedBrowser& hosted) const {
+    auto latest = extension_tab_wanted_.find(hosted.parent);
+    auto pending = latest == extension_tab_wanted_.end()
+                       ? extension_tab_shows_.end()
+                       : extension_tab_shows_.find(latest->second);
+    return pending == extension_tab_shows_.end() ? hosted.shown
+                                                 : pending->second.first;
   }
 
   bool ShowTabForExtension(content::WebContents* contents,
