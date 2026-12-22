@@ -1098,6 +1098,13 @@ class Extend(unittest.TestCase):
         with self.assertRaisesRegex(series_base.Problem, "has no domain_regex.list"):
             packer.domain_substituted((self.helium, commit()), pristine)
 
+    def test_files_the_list_does_not_name_never_run_heliums_script(self):
+        pathlib.Path(self.helium, "utils/domain_substitution.py").write_text("raise SystemExit('broken')\n")
+        subprocess.run(["git", "-C", self.helium, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "broken"],
+                       check=True)
+        pristine = {"third/components/store/domsub.cc": (b"google.com\n", 0o755)}
+        self.assertEqual(packer.domain_substituted((self.helium, packer.git_head(self.helium)), pristine), pristine)
+
     def test_a_list_only_the_platform_checkout_carries_still_refuses_its_files(self):
         checkouts = [(self.helium, self.pinned), (self.helium, self.pinned)]
         self.assertEqual(list(packer.step3_blockers(["components/store/domsub.cc"], checkouts, named=set())),

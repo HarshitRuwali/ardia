@@ -360,6 +360,9 @@ def write_files(root, files):
 
 
 def domain_substituted(helium_checkout, pristine):
+    listed = helium_files(*helium_checkout, (DOMSUB_LIST,))[DOMSUB_LIST].decode().splitlines()
+    if pristine.keys().isdisjoint(listed):
+        return dict(pristine)
     step3 = load_step3()
     with tempfile.TemporaryDirectory(prefix="ac-series-domsub-") as scratch:
         root = pathlib.Path(scratch).resolve()
