@@ -115,6 +115,14 @@ void AnIdleProfileSleepsThenUnloadsWithItsHistory() {
   assert(w.Unload() == "released");
 }
 
+void ATabThatOnlyJustFellAsleepSettlesFirst() {
+  World w;
+  content::WebContents* page = w.Tab("page");
+  page->history_saved = true;
+  assert(w.Sleep() == "sleeping" && page->discarded);
+  assert(w.Sleep() == "ready");
+}
+
 void AProfileWithNoTabsIsReleasedAtOnce() {
   World w;
   assert(w.Sleep() == "ready" && w.Unload() == "released" && !w.Loaded());
@@ -319,6 +327,7 @@ void AProfileThatNeverLeftIsNotHeld() {
 
 int main() {
   AnIdleProfileSleepsThenUnloadsWithItsHistory();
+  ATabThatOnlyJustFellAsleepSettlesFirst();
   AProfileWithNoTabsIsReleasedAtOnce();
   WhatKeepsAProfile();
   AKeepThatStartsAfterTheTabsUnloadedKeepsTheProfile();
