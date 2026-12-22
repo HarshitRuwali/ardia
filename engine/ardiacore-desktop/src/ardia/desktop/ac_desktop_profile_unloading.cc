@@ -316,7 +316,9 @@ std::optional<std::string> SleepIdleProfile(
     if (!ardia::CanKeepTabHistory(page)) {
       return "history";
     }
-    page->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
+    if (page->GetVisibility() != content::Visibility::HIDDEN) {
+      page->WasHidden();
+    }
     if (!DesktopTabSleepsOrCanSleep(page, false)) {
       return "page";
     }

@@ -246,9 +246,14 @@ class WebContents {
   NavigationController& GetController() { return controller; }
   bool WasDiscarded() const { return discarded; }
   bool NeedToFireBeforeUnload() const { return before_unload; }
-  void UpdateWebContentsVisibility(Visibility visibility) {
-    if (visibility == Visibility::HIDDEN) std::erase(kept_by, 4);
+  Visibility GetVisibility() const {
+    return std::ranges::count(kept_by, 4) > 0 ? Visibility::VISIBLE : Visibility::HIDDEN;
   }
+  void WasHidden() { std::erase(kept_by, 4); }
+  void UpdateWebContentsVisibility(Visibility visibility) {
+    if (visibility == Visibility::HIDDEN && shown_once) WasHidden();
+  }
+  bool shown_once = false;
   base::WeakPtr<WebContents> GetWeakPtr() { return weak_.GetWeakPtr(); }
   NavigationController controller;
   bool discarded = false;
