@@ -1014,18 +1014,14 @@ impl Tx<'_> {
             g.parent_id = src.parent.as_ref().and_then(|p| group_of.get(p).cloned());
             groups.insert(id, Arc::new(g));
         }
-        let shown: HashSet<TabId> = w.active_tab_ids.values().cloned().collect();
         let leaving: Vec<Arc<Tab>> = mine
             .iter()
             .filter(|t| !used.contains(&t.id))
             .cloned()
             .collect();
-        let off_screen_copy = |t: &Tab| {
-            matches!(t.page.kind, PageKind::Frozen { .. }) && t.profile_id != w.profile_id
-        };
         let demoted: Vec<TabId> = leaving
             .iter()
-            .filter(|t| t.page.has_page() || (shown.contains(&t.id) && !off_screen_copy(t)))
+            .filter(|t| super::dropped_copies::outlives_its_pin(&w, t))
             .map(|t| t.id.clone())
             .collect();
         let gone: Vec<TabId> = leaving
@@ -1102,6 +1098,9 @@ impl Tx<'_> {
         }
         self.reorder_window(window);
         if !gone.is_empty() {
+            let place = local.len();
+            self.dropped_copies
+                .extend(gone.iter().map(|id| (id.clone(), place)));
             self.remove_tabs(&gone, false);
             self.reorder_window(window);
         }
