@@ -45,6 +45,20 @@ impl EngineEvent {
         })
     }
 
+    pub fn is_droppable(&self) -> bool {
+        use EngineEvent::*;
+        let lossy = self.coalesce_key().is_some()
+            || matches!(self, Service(_) | Download(DownloadEvent::Changed { .. }));
+        (lossy && !self.settles_state())
+            || matches!(
+                self,
+                PageMessage { .. }
+                    | PageScroll { .. }
+                    | ContextMenuShown { .. }
+                    | AutofillSuggestionsShown { .. }
+            )
+    }
+
     pub fn settles_state(&self) -> bool {
         match self {
             EngineEvent::Service(service) => {

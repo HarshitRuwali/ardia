@@ -3,6 +3,18 @@ use serde_json::Value;
 use crate::events::EngineEvent;
 use crate::types::*;
 
+impl EngineEvent {
+    pub fn devtools_changed(window: EngineWindowId, tab: EngineTabId, open: bool) -> Self {
+        let panel = None;
+        Self::DevToolsChanged {
+            window,
+            tab,
+            open,
+            panel,
+        }
+    }
+}
+
 fn id<T>(event: &Value, field: &str, make: fn(u64) -> Option<T>) -> Option<T> {
     event.get(field).and_then(Value::as_u64).and_then(make)
 }
