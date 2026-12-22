@@ -1,6 +1,8 @@
 #include "ardia/linux/ac_linux_tab_sleep.h"
 
 #include <cmath>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "ardia/desktop/ac_desktop_sleep_core.h"
@@ -82,6 +84,27 @@ base::ListValue SleepLinuxTabIfUnused(
   base::AutoReset<bool> chrome_reasons_only(&g_chrome_reasons_only, true);
   return ardia::desktop::SleepDesktopTabIfUnused(
       contents, seconds, LinuxKeptAwakeCodes(kept_awake));
+}
+
+std::optional<base::DictValue> AnswerLinuxSleepCall(
+    std::string_view name,
+    content::WebContents* contents,
+    const base::DictValue& args) {
+  const bool unused = name == "sleepIfUnused";
+  if (!unused && name != "sleepIfHidden") {
+    return std::nullopt;
+  }
+  const base::Value* given = args.Find("seconds");
+  const double seconds =
+      given && (given->is_int() || given->is_double()) ? given->GetDouble() : 0;
+  const LinuxTabKeptAwake kept_awake =
+      g_keep_check ? g_keep_check(contents) : LinuxTabKeptAwake();
+  base::DictValue answer;
+  answer.Set("keptBy",
+             base::Value(
+                 unused ? SleepLinuxTabIfUnused(contents, seconds, kept_awake)
+                        : SleepLinuxTabIfHidden(contents, seconds, kept_awake)));
+  return answer;
 }
 
 }

@@ -2834,6 +2834,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     ardia::desktop::DesktopTabCallReply done = AppValueReply(std::move(reply));
+    if (std::optional<base::DictValue> slept = AnswerLinuxSleepCall(
+            StringArg(args, "method"), contents, args)) {
+      std::move(done).Run(base::Value(std::move(*slept)));
+      return;
+    }
     if (!ardia::desktop::DispatchDesktopTabCall(
             contents, StringArg(args, "method"), args, done, TabCallHooks())) {
       std::move(done).Run(
@@ -2853,6 +2858,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     ardia::desktop::DesktopTabCallReply done = AppValueReply(std::move(reply));
+    if (std::optional<base::DictValue> slept = AnswerLinuxSleepCall(
+            StringArg(args, "op"), contents, args)) {
+      std::move(done).Run(base::Value(std::move(*slept)));
+      return;
+    }
     if (!ardia::desktop::DispatchDesktopTabOp(
             contents, StringArg(args, "op"), args, done, TabCallHooks())) {
       std::move(done).Run(

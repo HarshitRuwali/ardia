@@ -2,6 +2,7 @@
 #define ARDIA_LINUX_AC_LINUX_TAB_SLEEP_H_
 
 #include <optional>
+#include <string_view>
 
 #include "ardia/desktop/ac_desktop_sleep_core.h"
 #include "base/values.h"
@@ -31,6 +32,7 @@ void AskBeforeLinuxDiscards(LinuxKeepCheck check);
 std::optional<double> ParseLinuxSleepSeconds(const base::ListValue& args);
 base::ListValue SleepLinuxTabIfHidden(content::WebContents* contents, double seconds, const LinuxTabKeptAwake& kept_awake = {});
 base::ListValue SleepLinuxTabIfUnused(content::WebContents* contents, double seconds, const LinuxTabKeptAwake& kept_awake);
+std::optional<base::DictValue> AnswerLinuxSleepCall(std::string_view name, content::WebContents* contents, const base::DictValue& args);
 
 }
 

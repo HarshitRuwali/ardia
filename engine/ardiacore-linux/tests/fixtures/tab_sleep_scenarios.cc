@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstdio>
 #include <limits>
+#include <string_view>
 #include <vector>
 
 #include "ardia/linux/ac_linux_tab_sleep.h"
@@ -236,6 +237,35 @@ void SleepCallsReportTheSameCodesWithTheHookSet() {
   assert(!w.ChromeDiscards(DiscardReason::FROZEN_WITH_GROWING_MEMORY));
 }
 
+std::vector<int> Answered(std::string_view name, content::WebContents* contents) {
+  auto answer = AnswerLinuxSleepCall(name, contents, base::DictValue().Set("seconds", base::Value(90)));
+  assert(answer && answer->Find("keptBy") && answer->Find("keptBy")->is_list());
+  return Codes(answer->Find("keptBy")->GetList());
+}
+
+void TheAppsSleepCallsKeepWhatTheHookKeeps() {
+  using R = policies::CannotDiscardReason;
+  for (const std::string_view name : {"sleepIfHidden", "sleepIfUnused"}) {
+    AskedWorld w;
+    g_kept = {.posted_document = true, .before_unload = true, .download = true};
+    assert(Answered(name, &w.contents) == (std::vector<int>{100, 101, 102}));
+    assert(g_asked == &w.contents && w.eligibility.asked_seconds == 90);
+    g_kept = {};
+    w.page.uses_web_rtc = true;
+    assert(Answered(name, &w.contents) == (std::vector<int>{104}));
+    w.page.uses_web_rtc = false;
+    assert(w.discarding.discarded.empty());
+    assert(Answered(name, &w.contents).empty());
+    assert(w.discarding.discarded.size() == 1);
+  }
+  AskedWorld w;
+  w.eligibility.result = policies::CanDiscardResult::kProtected;
+  w.eligibility.reasons = {R::kNotificationsEnabled};
+  assert(Answered("sleepIfHidden", &w.contents) == (std::vector<int>{13}));
+  assert(Answered("sleepIfUnused", &w.contents) == (std::vector<int>{kLinuxSleptPastSoftKeeps}));
+  assert(!AnswerLinuxSleepCall("discard", &w.contents, base::DictValue()));
+}
+
 void UnusedPassesOnlySoftKeeps() {
   using R = policies::CannotDiscardReason;
   {
@@ -286,6 +316,7 @@ int main() {
   AskingForSleepDiscardsAKeptPage();
   APageWhoseContentsAreGoneIsNotAsked();
   SleepCallsReportTheSameCodesWithTheHookSet();
+  TheAppsSleepCallsKeepWhatTheHookKeeps();
   UnusedPassesOnlySoftKeeps();
   std::puts("tab sleep scenarios passed");
 }

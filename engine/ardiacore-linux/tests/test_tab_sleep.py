@@ -193,6 +193,14 @@ class TabSleepTests(unittest.TestCase):
         for keep in ('GetHasPostData()', 'NeedToFireBeforeUnload()', 'RunsDownload(contents)'):
             self.assertIn(keep, keeps)
 
+    def test_the_app_answers_its_sleep_calls_with_the_same_keeps(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        for dispatch, name in (('DispatchTabCall', 'method'), ('DispatchTabOp', 'op')):
+            body = host[host.index(f'  void {dispatch}(const base::DictValue& args, AppReply reply) {{'):]
+            body = body[:body.index('\n  }\n')]
+            answered = body.index(f'AnswerLinuxSleepCall(\n            StringArg(args, "{name}"), contents, args)')
+            self.assertLess(answered, body.index(f'ardia::desktop::DispatchDesktop{dispatch[len("Dispatch"):]}('))
+
     def test_every_engine_carries_the_discard_hook_it_sets(self):
         series = (ROOT.parent / 'patches/series').read_text().splitlines()
         lines = [line.split() for line in series if 'chromium-embedder-discard-veto.patch' in line]
