@@ -397,6 +397,10 @@ function extractSharedDesktopCpp() {
     braceBlock(allCpp, /void DispatchDesktopProfileOp\([^)]*\)\s*\{/, "DispatchDesktopProfileOp"),
     "op",
   );
+  const idleProfileOps = parseIfOps(
+    braceBlock(allCpp, /DispatchDesktopIdleProfileOp\([^)]*\)\s*\{/, "DispatchDesktopIdleProfileOp"),
+    "op",
+  );
   const windowOps = parseIfOps(
     braceBlock(allCpp, /DispatchDesktopWindowOp\([^)]*\)\s*\{/, "DispatchDesktopWindowOp"),
     "op",
@@ -413,8 +417,10 @@ function extractSharedDesktopCpp() {
   const tabCallBody = braceBlock(allCpp, /bool DispatchDesktopTabCall\([^)]*\)\s*\{/, "DispatchDesktopTabCall");
   const discardAt = tabCallBody.search(/if\s*\(\s*method\s*==\s*"discard"\s*\)\s*\{/);
   const discardBlock = discardAt < 0 ? "" : braceBlock(tabCallBody.slice(discardAt), /\{/, "shared discard");
-  const sharedRefusesUnload = /FindBool\("unload"\)[\s\S]*?"unsupported"/.test(discardBlock);
-  return { tabCalls, tabOps, profileOps, windowOps, engineOps, hostInfoKeys, sharedTabContainers, sharedRefusesUnload };
+  const unloadNeedsHook =
+    /FindBool\("unload"\)[\s\S]*?!hooks\.unload_keeping_history\)[\s\S]*?"unsupported"/.test(discardBlock);
+  assert.ok(unloadNeedsHook, "the shared discard must refuse unload for a host without unload_keeping_history");
+  return { tabCalls, tabOps, profileOps, idleProfileOps, windowOps, engineOps, hostInfoKeys, sharedTabContainers };
 }
 
 function engineOpHooksOf(source, engineOpBody) {
@@ -526,6 +532,9 @@ function extractLinuxHandledOps(routing, shared) {
         if (!meta.needsServiceCall || hasServiceCall) allProfileOps.add(op);
       }
     }
+    if (profileBody.includes("DispatchDesktopIdleProfileOp(")) {
+      for (const op of shared.idleProfileOps.keys()) allProfileOps.add(op);
+    }
     allProfileOps.delete("release");
     for (const op of allProfileOps) {
       if (CONTAINER_PROFILE_OPS.has(op) && !hasTabContainers) continue;
@@ -562,7 +571,7 @@ function extractLinuxHandledOps(routing, shared) {
   }
   if (tabCallMethods.has("discard")) {
     handled.add("tab.discard");
-    if (!shared.sharedRefusesUnload) handled.add("tab.unloadKeepingHistory");
+    if (hooks.has("unload_keeping_history")) handled.add("tab.unloadKeepingHistory");
   }
   if (speaksV2 && hasVerbCall("tab.op", "DispatchTabOp(")) {
     const linuxTabOps = parseIfOps(tabOpBody, "op");
@@ -689,6 +698,9 @@ function extractWindowsHandledOps(routing, shared) {
         if (!meta.needsServiceCall || hasServiceCall) profileHandled.add(op);
       }
     }
+    if (runProfileBody.includes("DispatchDesktopIdleProfileOp(")) {
+      for (const op of shared.idleProfileOps.keys()) profileHandled.add(op);
+    }
     profileHandled.delete("release");
     for (const op of profileHandled) {
       if (CONTAINER_PROFILE_OPS.has(op) && !hasTabContainers) continue;
@@ -724,7 +736,7 @@ function extractWindowsHandledOps(routing, shared) {
   }
   if (tabCallMethods.has("discard")) {
     handled.add("tab.discard");
-    if (!shared.sharedRefusesUnload) handled.add("tab.unloadKeepingHistory");
+    if (hooks.has("unload_keeping_history")) handled.add("tab.unloadKeepingHistory");
   }
   if (callTabMethodReachable && callTabMethodBody.includes("DispatchDesktopTabOp(")) {
     const isTabOp = callTabMethodBody.match(/const bool is_tab_op\s*=([\s\S]*?);/);

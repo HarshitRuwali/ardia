@@ -11,6 +11,7 @@
 
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_profile_unloading.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "base/base64.h"
 #include "base/base_paths.h"
@@ -259,12 +260,26 @@ void ResolveDesktopProfile(std::string_view name,
     return;
   }
   std::optional<ParsedDesktopProfile> parsed =
-      ParseDesktopProfile(name, std::move(directory));
+      ParseDesktopProfile(name, directory);
   if (!parsed) {
     std::move(done).Run(nullptr);
     return;
   }
   const base::FilePath path = DesktopProfilePath(manager, *parsed);
+  if (IsDesktopProfileEnding(path)) {
+    WhenDesktopProfileEnded(
+        path,
+        base::BindOnce(
+            [](std::string name, bool create_otr, DesktopProfileCallback done,
+               ProfileDirectoryFn directory, std::string session_name) {
+              ResolveDesktopProfile(name, create_otr, std::move(done),
+                                    std::move(directory),
+                                    std::move(session_name));
+            },
+            std::string(name), create_otr_if_needed, std::move(done),
+            std::move(directory), std::move(session_name)));
+    return;
+  }
   if (ardia::IsProfileDeletionPending(path)) {
     std::move(done).Run(nullptr);
     return;
@@ -301,6 +316,7 @@ void ResolveDesktopProfile(std::string_view name,
       session_name.empty() ? std::string(name) : std::move(session_name),
       parsed->off_the_record, create_otr_if_needed, std::move(done));
   if (Profile* loaded = manager->GetProfileByPath(path)) {
+    KeepLeavingDesktopProfile(loaded);
     std::move(finish).Run(loaded);
     return;
   }

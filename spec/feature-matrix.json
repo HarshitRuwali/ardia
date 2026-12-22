@@ -228,7 +228,7 @@
       "core": "ardia-sync-merge, ardia-mobile-store",
       "macos": "shared",
       "windows": "tracked:#13142",
-      "linux": "tracked:#13142",
+      "linux": "shared",
       "iphone": "shared",
       "android": "shared",
       "needs": [
@@ -1436,7 +1436,7 @@
     "unloadProfilesAfter": {
       "macos": "implemented",
       "windows": "tracked:#13142",
-      "linux": "tracked:#13142",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-session-and-resource-policy",
       "android": "desktop-only:desktop-session-and-resource-policy",
       "needs": [
