@@ -3543,6 +3543,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!browser) {
       return;
     }
+    core_.KeepActiveOnlyWhileShown(browser, change, selection);
     if (change.type() == TabStripModelChange::kReplaced) {
       const auto* replace = change.GetReplace();
       ReplaceTabContents(browser, replace->old_contents, replace->new_contents);

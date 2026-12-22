@@ -186,6 +186,9 @@ class DesktopHostCore {
   bool HandleBrowserCreated(BrowserWindowInterface* browser,
                             TabStripModelObserver* observer);
   void HandleBrowserClosed(BrowserWindowInterface* browser);
+  void KeepActiveOnlyWhileShown(Browser* browser,
+                                const TabStripModelChange& change,
+                                const TabStripSelectionChange& selection);
   void HandleTabRemoved(
       Browser* browser,
       const TabStripModelChange::Remove& remove,

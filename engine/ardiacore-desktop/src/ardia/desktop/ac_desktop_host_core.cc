@@ -3,6 +3,7 @@
 #include <memory>
 #include <utility>
 
+#include "ardia/core/ac_host_visibility.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "base/auto_reset.h"
@@ -762,6 +763,30 @@ void DesktopHostCore::HandleBrowserClosed(BrowserWindowInterface* browser) {
   Browser* closed = static_cast<Browser*>(browser);
   foreign_.erase(closed);
   popup_browsers_.erase(closed);
+}
+
+void DesktopHostCore::KeepActiveOnlyWhileShown(
+    Browser* browser,
+    const TabStripModelChange& change,
+    const TabStripSelectionChange& selection) {
+  if (!selection.active_tab_changed() || IsForeignBrowser(browser)) {
+    return;
+  }
+  content::WebContents* selected = selection.new_contents;
+  content::WebContents* left = selection.old_contents;
+  if (change.type() == TabStripModelChange::kReplaced) {
+    if (selected && ardiacore::ShownByHost(left) != true) {
+      performance_manager::PageLiveStateDecorator::SetIsActiveTab(selected,
+                                                                  false);
+    }
+    return;
+  }
+  for (content::WebContents* contents : {left, selected}) {
+    if (contents) {
+      performance_manager::PageLiveStateDecorator::SetIsActiveTab(
+          contents, ardiacore::ShownByHost(contents) == true);
+    }
+  }
 }
 
 void DesktopHostCore::HandleTabRemoved(

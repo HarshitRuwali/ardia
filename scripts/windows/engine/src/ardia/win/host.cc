@@ -2212,6 +2212,7 @@ void Host::OnTabStripModelChanged(TabStripModel* tab_strip_model,
   if (!browser) {
     return;
   }
+  core_.KeepActiveOnlyWhileShown(browser, change, selection);
   if (change.type() == TabStripModelChange::kInserted) {
     for (const auto& inserted : change.GetInsert()->contents) {
       WatchAutoplay(inserted.contents);
