@@ -257,7 +257,7 @@ impl EngineClient {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::surface::SurfaceHandle;
@@ -331,6 +331,17 @@ mod tests {
         );
     }
 
+    fn arrives_within<T>(limit: Duration, answers: &Receiver<T>) -> Option<T> {
+        let started = Instant::now();
+        loop {
+            match answers.try_recv() {
+                Ok(answer) => return Some(answer),
+                Err(TryRecvError::Empty) if started.elapsed() < limit => std::thread::yield_now(),
+                Err(_) => return None,
+            }
+        }
+    }
+
     fn answer_before_the_queue_has_room() -> Option<(
         EngineClient,
         HostSide,
@@ -344,12 +355,12 @@ mod tests {
             let answer = client.submit_command(navigate(3));
             let _ = done_tx.try_send((client, answer));
         });
-        if let Ok((client, answer)) = done_rx.recv_timeout(ROOM_AFTER) {
+        if let Some((client, answer)) = arrives_within(ROOM_AFTER, &done_rx) {
             return Some((client, host, answer));
         }
         assert!(host.commands.try_recv().is_ok());
         assert!(
-            done_rx.recv_timeout(HANG_GUARD).is_ok(),
+            arrives_within(HANG_GUARD, &done_rx).is_some(),
             "submit_command never returned"
         );
         None
