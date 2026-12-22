@@ -352,15 +352,27 @@ impl AppCoordinator {
                     let through = listed_through(&answer, &items);
                     let listed_ids: std::collections::HashSet<String> =
                         items.iter().map(|item| item.id.clone()).collect();
+                    let known: std::collections::HashMap<&str, &Download> = after
+                        .items()
+                        .iter()
+                        .filter(|_| !first)
+                        .map(|row| (row.id.as_str(), row))
+                        .collect();
                     let (mut added, mut hidden) = (0, 0);
                     for item in items.into_iter().rev() {
+                        let download = state_download(Some(dir.clone()), &item);
+                        if known
+                            .get(item.id.as_str())
+                            .is_some_and(|row| relisted_unchanged(row, &download))
+                        {
+                            continue;
+                        }
                         if !std::sync::Arc::ptr_eq(&before, &after)
                             && changed_during_list(&before, &after, &item.id)
                         {
                             continue;
                         }
                         let shown = me.store().snapshot().downloads.clone();
-                        let download = state_download(Some(dir.clone()), &item);
                         if !shown.adopts_from_engine(&download) {
                             hidden += 1;
                             continue;
@@ -452,6 +464,20 @@ fn keeps_saved_destination(saved: &Download, listed: &Download, moved_by_mover: 
         && !listed.is_active()
         && !saved.path.is_empty()
         && saved.path != listed.path
+}
+
+fn relisted_unchanged(row: &Download, listed: &Download) -> bool {
+    if row.is_active() || row.state != listed.state {
+        return false;
+    }
+    let mut same = listed.clone();
+    if keeps_saved_destination(row, listed, false) {
+        same.path.clone_from(&row.path);
+        same.filename.clone_from(&row.filename);
+    }
+    same.file.clone_from(&row.file);
+    same.extra.clone_from(&row.extra);
+    same == *row
 }
 
 fn changed_during_list(before: &DownloadList, after: &DownloadList, id: &str) -> bool {
@@ -772,6 +798,17 @@ mod tests {
             relisted_still_applies(&loaded, &running),
             "the loader writes a running row as failed, and the engine still says it runs"
         );
+        let finished = saved("finished");
+        let mut moved = finished.clone();
+        moved.path = "/moved/kept.bin".into();
+        assert!(relisted_unchanged(&finished, &finished));
+        assert!(
+            relisted_unchanged(&moved, &finished),
+            "a file Ardia moved keeps its own path, so its row is unchanged"
+        );
+        assert!(!relisted_unchanged(&saved("failed"), &finished));
+        let active = saved("downloading");
+        assert!(!relisted_unchanged(&active, &active));
         let mut seen = restored;
         seen.upsert(saved("failed"));
         assert!(
