@@ -398,7 +398,7 @@ impl AppCoordinator {
     }
 
     fn open_link_privately(&self, tab: &TabId, url: String) {
-        let state = self.store.snapshot();
+        let state = self.shown_state();
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
         };
@@ -948,6 +948,12 @@ mod tests {
             WindowKind::Incognito,
             Some(work.clone()),
             "https://work.example/",
+        );
+        open_window(
+            &live,
+            WindowKind::Main,
+            Some(work.clone()),
+            "https://work.example/home",
         );
         assert_eq!(live.app.store().snapshot().last_active_profile(), work);
         let elsewhere = (work, vec!["https://work.example/".to_owned()]);
