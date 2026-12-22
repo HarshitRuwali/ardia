@@ -220,7 +220,8 @@ pub fn lost_for_good(
                 .groups
                 .iter()
                 .chain(&closed.deleted_groups)
-                .any(|g| g.closed_tab_ids.contains(&tab.id))
+                .filter_map(|g| g.tab_ids.as_ref())
+                .any(|pages| pages.contains(&tab.history_key().to_string()))
             || after
                 .persisted
                 .parked_pins

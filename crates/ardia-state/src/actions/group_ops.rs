@@ -457,7 +457,7 @@ impl Tx<'_> {
                 group: ClosedGroup::header_of(&g),
                 tabs,
                 tab_ids: Some(engine_ids),
-                closed_tab_ids: pages.iter().map(|t| t.id.clone()).collect(),
+                closed_tab_ids: g.tab_ids.clone(),
                 nested,
                 window_id: g.window_id.clone(),
                 index: self

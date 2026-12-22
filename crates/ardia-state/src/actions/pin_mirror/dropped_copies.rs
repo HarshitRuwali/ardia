@@ -16,12 +16,9 @@ fn was_opened(tab: &Tab) -> bool {
     tab.page.wake.is_some() || tab.last_active_at > tab.created_at
 }
 
-fn keeps_page_of(copy: &Tab, tab: &Tab) -> bool {
-    let at_home = tab
-        .pinned_url
-        .as_deref()
-        .is_some_and(|home| same_address(home, &tab.url));
-    same_address(&copy.url, &tab.url) || (!was_opened(tab) && at_home && holds_address(copy))
+fn is_untouched(tab: &Tab) -> bool {
+    let home = tab.pinned_url.as_deref();
+    !was_opened(tab) && home.is_some_and(|home| same_address(home, &tab.url))
 }
 
 impl Tx<'_> {
@@ -68,9 +65,8 @@ impl Tx<'_> {
         }
         let mut dropped: Vec<Arc<Tab>> = authored
             .tabs
-            .keys()
-            .filter(|id| !self.s.tabs.contains_key(*id))
-            .filter_map(|id| prev.tabs.get(id))
+            .values()
+            .filter(|tab| !self.s.tabs.contains_key(&tab.id) && prev.tabs.contains_key(&tab.id))
             .filter(|tab| holds_address(tab))
             .cloned()
             .collect();
@@ -81,31 +77,48 @@ impl Tx<'_> {
         let keys: HashSet<&str> = dropped.iter().map(|tab| tab.pin_key()).collect();
         let ids: HashSet<&TabId> = dropped.iter().map(|tab| &tab.id).collect();
         let closed = &self.s.closed;
-        let in_closed_group = |id: &TabId| {
+        let in_closed_group = |tab: &Tab| {
+            let key = tab.history_key();
             let groups = closed.groups.iter().chain(&closed.deleted_groups);
             groups
                 .filter(|g| g.closed_at == self.now)
-                .any(|g| g.closed_tab_ids.contains(id))
+                .filter_map(|g| g.tab_ids.as_ref())
+                .any(|pages| pages.iter().any(|page| page == key.as_str()))
         };
-        let mut kept: Vec<(String, Arc<Tab>)> = prev
+        let mut kept: Vec<(Arc<Tab>, Arc<Tab>)> = prev
             .tabs
             .values()
             .filter(|t| keys.contains(t.pin_key()))
-            .filter(|t| !ids.contains(&t.id) || in_closed_group(&t.id))
+            .filter(|t| !ids.contains(&t.id) || in_closed_group(t))
             .map(|t| {
-                let now = self.s.tabs.get(&t.id).unwrap_or(t);
-                (t.pin_key().to_owned(), Arc::clone(now))
+                (
+                    Arc::clone(t),
+                    Arc::clone(self.s.tabs.get(&t.id).unwrap_or(t)),
+                )
             })
             .collect();
-        let mut entries = Vec::new();
-        for tab in &dropped {
-            let mut copies = kept.iter().filter(|(key, _)| key == tab.pin_key());
-            if copies.any(|(_, copy)| keeps_page_of(copy, tab)) {
-                continue;
+        let is_copy = |a: &Tab, b: &Tab| {
+            a.pin_key() == b.pin_key()
+                && (a.profile_id == b.profile_id
+                    || crate::pin_share::top_apps_shared(prev, &a.profile_id, &b.profile_id))
+        };
+        let mut lost = Vec::new();
+        for tab in dropped {
+            let untouched = is_untouched(&tab) && is_untouched(&prev.tabs[&tab.id]);
+            let keeps_page = |copy: &Tab| {
+                same_address(&copy.url, &tab.url) || (untouched && holds_address(copy))
+            };
+            let mut copies = kept.iter().filter(|(was, _)| is_copy(was, &tab));
+            if !copies.any(|(_, copy)| keeps_page(copy)) {
+                kept.push((Arc::clone(&tab), Arc::clone(&tab)));
+                lost.push(tab);
             }
-            kept.push((tab.pin_key().to_owned(), Arc::clone(tab)));
+        }
+        let batch = (lost.len() > 1).then(|| self.ids.next("batch"));
+        let mut entries = Vec::new();
+        for tab in &lost {
             let at = self.end_of_pins(&tab.window_id, &tab.profile_id);
-            let mut entry = self.closed_entry_at(tab, None, false, at, Some(at));
+            let mut entry = self.closed_entry_at(tab, batch.as_deref(), false, at, Some(at));
             entry.tab.pin = None;
             entry.tab.pinned_url = None;
             entry.tab.pinned_favicon = None;

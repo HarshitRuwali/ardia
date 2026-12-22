@@ -1,7 +1,10 @@
 use crate::common::{World, check_invariants, lost_for_good, reloaded};
 use ardia_state::actions::{Action, GroupPatch, PageUpdate};
-use ardia_state::ids::{GroupId, TabId, WindowId};
-use ardia_state::model::restore_id;
+use ardia_state::closed::MAX_CLOSED_TABS;
+use ardia_state::ids::{GroupId, IdGen, TabId, WindowId};
+use ardia_state::model::{TabPin, restore_id};
+use ardia_state::store::BrowserStore;
+use std::sync::Arc;
 
 const X: &str = "https://x.example/";
 const Y: &str = "https://y.example/";
@@ -170,7 +173,7 @@ fn the_page_of_another_copy_comes_back_in_the_group_with_its_history() {
     for delete in [false, true] {
         let mut c = Copies::holding(&["", Y]);
         let held = c.tab(1);
-        let group = c.group(0).expect("a group");
+        let (own, group) = (c.tab(0), c.group(0).expect("a group"));
         if delete {
             c.act(Action::DeleteGroup { group });
             let id = c.w.state.closed.deleted_groups[0].id.clone();
@@ -178,7 +181,9 @@ fn the_page_of_another_copy_comes_back_in_the_group_with_its_history() {
             check_invariants(&c.w.state);
         } else {
             c.act(Action::CloseGroup { group });
-            c.reopen();
+            let window = Some(c.windows[0].clone());
+            let out = c.w.act(Action::ReopenClosed { window });
+            assert_eq!(out.reopened_tabs, [(own, c.tab(0))]);
         }
         let back = c.w.state.groups[&c.group(0).expect("the group")].clone();
         assert_eq!((back.name.as_str(), back.pinned), ("Reading", true));
@@ -200,7 +205,7 @@ fn the_entry_takes_its_history_from_the_copy_that_was_opened() {
             assert_eq!(c.w.state.tabs[&c.tab(2)].url, Y);
             c.close(from);
             let closed = &c.w.state.closed;
-            let in_group = closed.groups[0].closed_tab_ids.contains(&held);
+            let in_group = closed.groups[0].tab_ids == Some(vec![held.to_string()]);
             let alone = closed.tabs.iter().any(|t| t.tab_id == Some(held.clone()));
             assert!(in_group != alone, "{first:?} closed from window {from}");
             assert_eq!(in_group, from == 2 || first.is_empty());
@@ -324,4 +329,113 @@ fn unpinning_in_one_window_records_the_other_page_its_copy_held() {
         },
     });
     assert_eq!(c.recorded(), recorded(&[], &[Y]));
+}
+
+#[test]
+fn a_batch_records_the_page_a_copy_moved_to_before_the_close() {
+    let mut c = Copies::holding(&[X, Y]);
+    let (tab, group) = (c.tab(1), c.group(0).expect("a group"));
+    let store = BrowserStore::in_memory(c.w.state.clone(), IdGen::with_launch("batch"));
+    let update = PageUpdate {
+        url: Some(Z.into()),
+        ..PageUpdate::default()
+    };
+    let tabs = vec![tab.clone()];
+    store
+        .dispatch_batch(vec![
+            Action::UpdatePage { tab, update },
+            Action::SleepTabs { tabs },
+            Action::CloseGroup { group },
+        ])
+        .expect("a batch");
+    c.w.state = (*store.snapshot()).clone();
+    assert_eq!(c.recorded(), recorded(&[X], &[Z]));
+}
+
+#[test]
+fn a_tab_of_another_profile_with_the_same_key_does_not_hide_a_lost_page() {
+    let mut c = Copies::holding(&[X, Y]);
+    let work = c.w.create_profile("Work");
+    let window = c.windows[0].clone();
+    let other = c.w.tab_in(&window, &work, Y);
+    let key = c.w.state.tabs[&c.tab(1)].pin_key().to_owned();
+    let tabs = Arc::make_mut(&mut c.w.state.tabs);
+    Arc::make_mut(tabs.get_mut(&other).expect("a tab")).pin_key = Some(key);
+    c.close(0);
+    assert_eq!(c.recorded(), recorded(&[X], &[Y]));
+}
+
+#[test]
+fn moving_a_group_to_another_profile_records_only_the_page_that_stays_behind() {
+    for (pages, left) in [([X, X], &[][..]), ([X, Y], &[Y])] {
+        let mut c = Copies::holding(&pages);
+        let (group, profile) = (c.group(0).expect("a group"), c.w.create_profile("Work"));
+        c.act(Action::MoveGroupToProfile {
+            group,
+            profile,
+            background: true,
+            place: None,
+        });
+        assert_eq!(c.recorded(), recorded(&[], left), "{pages:?}");
+    }
+}
+
+#[test]
+fn a_large_group_keeps_every_page_its_copies_held() {
+    let mut w = World::new();
+    let first = w.open();
+    let tabs: Vec<_> = (0..MAX_CLOSED_TABS + 10)
+        .map(|n| w.open_tab(&first, &format!("https://first{n}.example/")))
+        .collect();
+    let group = w
+        .act(Action::GroupTabs {
+            tabs: tabs.clone(),
+            name: "Reading".into(),
+            pinned: true,
+        })
+        .group
+        .expect("a group");
+    let start = w.open_tab(&first, "https://start.example/");
+    w.act(Action::ActivateTab { tab: start });
+    w.act(Action::SleepTabs { tabs });
+    let second = w.open();
+    let copies = w.state.groups.values().find(|g| g.window_id == second);
+    let copies = copies.expect("the group's copy").tab_ids.clone();
+    for (n, tab) in copies.iter().enumerate() {
+        let update = PageUpdate {
+            url: Some(format!("https://second{n}.example/")),
+            ..PageUpdate::default()
+        };
+        let tab = tab.clone();
+        w.act(Action::UpdatePage { tab, update });
+    }
+    let pages = copies.len();
+    w.act(Action::SleepTabs { tabs: copies });
+    w.act(Action::CloseGroup { group });
+    let closed = &w.state.closed.tabs;
+    assert_eq!(closed.len(), pages);
+    for n in 0..pages {
+        let url = format!("https://second{n}.example/");
+        assert!(closed.iter().any(|c| c.tab.url == url), "{url}");
+    }
+}
+
+#[test]
+fn pinning_a_tab_onto_a_pin_with_its_key_records_the_page_it_gives_up() {
+    let mut w = World::new();
+    let window = w.open();
+    let profile = w.default_profile();
+    let pin = w.tab_in(&window, &profile, X);
+    w.set_pin(&pin, Some(TabPin::Row));
+    let tab = w.tab_in(&window, &profile, Y);
+    let tabs = vec![pin.clone(), tab.clone()];
+    w.act(Action::SleepTabs { tabs });
+    let tabs = Arc::make_mut(&mut w.state.tabs);
+    Arc::make_mut(tabs.get_mut(&tab).expect("a tab")).pin_key = Some(pin.to_string());
+    w.set_pin(&tab, Some(TabPin::Row));
+    check_invariants(&w.state);
+    assert_eq!(w.state.tabs[&pin].url, X);
+    assert!(!w.state.tabs.contains_key(&tab));
+    let closed = w.state.closed.tabs.iter().map(|c| c.tab.url.as_str());
+    assert_eq!(closed.collect::<Vec<_>>(), [Y]);
 }
