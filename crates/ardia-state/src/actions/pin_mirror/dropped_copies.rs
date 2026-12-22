@@ -1,5 +1,5 @@
-use super::pin_homes::same_address;
 use super::*;
+use crate::actions::pin_homes::same_address;
 
 pub(super) fn outlives_its_pin(w: &BrowserWindow, t: &Tab) -> bool {
     let shown = w.active_tab_ids.values().any(|active| *active == t.id);
@@ -25,7 +25,7 @@ fn keeps_page_of(copy: &Tab, tab: &Tab) -> bool {
 }
 
 impl Tx<'_> {
-    pub(super) fn closing_page(&self, tab: &Arc<Tab>) -> Arc<Tab> {
+    pub(in crate::actions) fn closing_page(&self, tab: &Arc<Tab>) -> Arc<Tab> {
         let own_page = holds_address(tab);
         if own_page && (was_opened(tab) || tab.page.has_page())
             || !self.s.in_pinned_container(tab.id.as_str())
@@ -51,20 +51,35 @@ impl Tx<'_> {
             .map_or_else(|| Arc::clone(tab), Arc::clone)
     }
 
-    pub(super) fn record_dropped_copies(&mut self, prev: &BrowserState) {
-        let noted = std::mem::take(&mut self.dropped_copies);
-        let mut dropped: Vec<(Arc<Tab>, usize)> = noted
-            .into_iter()
-            .filter(|(id, _)| !self.s.tabs.contains_key(id))
-            .filter_map(|(id, at)| Some((Arc::clone(prev.tabs.get(&id)?), at)))
-            .filter(|(tab, _)| holds_address(tab))
+    fn end_of_pins(&self, window: &WindowId, profile: &ProfileId) -> usize {
+        let order = self.s.windows.get(window).map_or(&[][..], |w| &w.tab_ids);
+        let tabs = order.iter().filter_map(|id| self.s.tabs.get(id));
+        tabs.filter(|t| t.profile_id == *profile && self.s.in_pinned_container(t.id.as_str()))
+            .count()
+    }
+
+    pub(in crate::actions) fn record_dropped_copies(
+        &mut self,
+        prev: &BrowserState,
+        authored: &BrowserState,
+    ) {
+        if Arc::ptr_eq(&self.s.tabs, &authored.tabs) {
+            return;
+        }
+        let mut dropped: Vec<Arc<Tab>> = authored
+            .tabs
+            .keys()
+            .filter(|id| !self.s.tabs.contains_key(*id))
+            .filter_map(|id| prev.tabs.get(id))
+            .filter(|tab| holds_address(tab))
+            .cloned()
             .collect();
         if dropped.is_empty() {
             return;
         }
-        dropped.sort_by_key(|(t, _)| std::cmp::Reverse((was_opened(t), t.last_active_at)));
-        let keys: HashSet<&str> = dropped.iter().map(|(tab, _)| tab.pin_key()).collect();
-        let ids: HashSet<&TabId> = dropped.iter().map(|(tab, _)| &tab.id).collect();
+        dropped.sort_by_key(|t| std::cmp::Reverse((was_opened(t), t.last_active_at)));
+        let keys: HashSet<&str> = dropped.iter().map(|tab| tab.pin_key()).collect();
+        let ids: HashSet<&TabId> = dropped.iter().map(|tab| &tab.id).collect();
         let closed = &self.s.closed;
         let in_closed_group = |id: &TabId| {
             let groups = closed.groups.iter().chain(&closed.deleted_groups);
@@ -83,13 +98,14 @@ impl Tx<'_> {
             })
             .collect();
         let mut entries = Vec::new();
-        for (tab, at) in &dropped {
+        for tab in &dropped {
             let mut copies = kept.iter().filter(|(key, _)| key == tab.pin_key());
             if copies.any(|(_, copy)| keeps_page_of(copy, tab)) {
                 continue;
             }
             kept.push((tab.pin_key().to_owned(), Arc::clone(tab)));
-            let mut entry = self.closed_entry_at(tab, None, false, *at, Some(*at));
+            let at = self.end_of_pins(&tab.window_id, &tab.profile_id);
+            let mut entry = self.closed_entry_at(tab, None, false, at, Some(at));
             entry.tab.pin = None;
             entry.tab.pinned_url = None;
             entry.tab.pinned_favicon = None;

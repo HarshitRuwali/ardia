@@ -30,7 +30,6 @@ mod bookmarks_edit;
 mod changes;
 mod closing;
 mod container_ops;
-mod dropped_copies;
 mod fast_path;
 mod folder_looks;
 mod group_moves;
@@ -129,7 +128,6 @@ pub struct Tx<'a> {
     pub(crate) ids: &'a IdGen,
     pub(crate) out: Outcome,
     sidebar_moves: HashSet<TabId>,
-    dropped_copies: Vec<(TabId, usize)>,
     window_restore: Option<WindowRestore>,
     batch_tail: Option<(TabId, usize)>,
     noted_tabs: HashSet<TabId>,
@@ -207,7 +205,6 @@ impl<'a> Tx<'a> {
             ids,
             out: Outcome::default(),
             sidebar_moves: HashSet::new(),
-            dropped_copies: Vec::new(),
             window_restore: None,
             batch_tail: None,
             noted_tabs: HashSet::new(),

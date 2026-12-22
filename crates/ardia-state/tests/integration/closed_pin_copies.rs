@@ -222,7 +222,6 @@ fn another_page_of_a_copy_comes_back_as_a_regular_tab_in_its_own_window() {
     let tab = c.w.state.active_tab(second.as_str()).expect("a tab");
     assert_eq!(tab.url, Y);
     assert_eq!(tab.page.wake, Some(restore_id(&held)));
-    assert_eq!(tab.pinned_url, None);
     assert!(!c.w.state.in_pinned_container(tab.id.as_str()));
     let order = c.w.order(&second);
     let regular = |t: &&TabId| !c.w.state.in_pinned_container(t.as_str());
@@ -261,6 +260,19 @@ fn a_copy_nobody_opened_at_the_saved_address_adds_no_entry() {
     c.w.act(Action::UpdatePage { tab, update });
     c.close(0);
     assert_eq!(c.recorded(), recorded(&[Z], &[]));
+}
+
+#[test]
+fn a_copys_page_comes_back_without_the_pins_saved_address() {
+    let mut c = Copies::holding(&[X]);
+    let second = c.w.open();
+    c.windows.push(second);
+    let copy = c.visit(1, Y);
+    c.sleep(1);
+    assert_eq!(c.w.state.tabs[&copy].pinned_url.as_deref(), Some(X));
+    c.close(0);
+    assert_eq!(c.recorded(), recorded(&[X], &[Y]));
+    assert_eq!(c.w.state.closed.tabs[0].tab.pinned_url, None);
 }
 
 #[test]

@@ -6,6 +6,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+mod dropped_copies;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Item {
     pub tab: Arc<Tab>,
@@ -1021,7 +1023,7 @@ impl Tx<'_> {
             .collect();
         let demoted: Vec<TabId> = leaving
             .iter()
-            .filter(|t| super::dropped_copies::outlives_its_pin(&w, t))
+            .filter(|t| dropped_copies::outlives_its_pin(&w, t))
             .map(|t| t.id.clone())
             .collect();
         let gone: Vec<TabId> = leaving
@@ -1098,9 +1100,6 @@ impl Tx<'_> {
         }
         self.reorder_window(window);
         if !gone.is_empty() {
-            let place = local.len();
-            self.dropped_copies
-                .extend(gone.iter().map(|id| (id.clone(), place)));
             self.remove_tabs(&gone, false);
             self.reorder_window(window);
         }
