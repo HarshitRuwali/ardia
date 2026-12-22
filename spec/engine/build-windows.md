@@ -466,6 +466,7 @@ a Windows build needs.
 | `chromium-session-ending-hook.patch` | left out (`mac`) | OS-neutral | Its `g_ardia_session_ending` call at the top of `BrowserProcessImpl::EndSession()` is set only by the Mac layer, for the GPUI app's drain when the session ends; Windows has no such app, so the patch would do nothing but move the engine key |
 | `chromium-ardia-linux-layer.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-background-windows.patch` | applies (`linux,win`) | OS-neutral | Its `--ardia-background` check stays `IS_LINUX`, so it is inert on Windows; its launch-config half is `chromium-linux-launch-config.patch`, a `linux` line Windows doesn't take |
+| `chromium-linux-background-clipboard.patch` | left out (`linux`) | OS-neutral | Patches the Ozone clipboard factory, which Windows doesn't build; a hidden Windows instance's pages still use the system clipboard |
 | `chromium-linux-launch-config.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-companion-browsers.patch` | applies (`linux,win`) | OS-neutral | Null hooks (`g_ardia_linux_companion_owner`, `-present_companion`, `-is_companion`, `-window_tab_count`) in `BrowserView`, the unload controller and permission prompts |
 | `chromium-linux-page-agent.patch` | applies (`linux,win`) | OS-neutral | `//ardia/win:page_agent` installs link handling and main-frame theme sampling in `ISOLATED_WORLD_ID_ARDIA_PAGE`. The Windows host binds `PageLinksHost` through `g_ardia_linux_page_host_binder` for watched tabs |

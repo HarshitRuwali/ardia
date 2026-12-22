@@ -2335,8 +2335,9 @@ impl App {
     }
 
     #[allow(missing_docs)]
-    pub fn isolate_clipboard(&mut self) {
-        self.private_clipboard.get_or_insert_default();
+    pub fn isolate_clipboard(&mut self, copied: impl Fn(&ClipboardItem) + 'static) {
+        self.private_clipboard
+            .get_or_insert_with(|| private_clipboard::PrivateClipboard::new(copied));
     }
 
     /// Reads data from the platform clipboard.
@@ -2387,7 +2388,7 @@ impl App {
     /// Writes data to the platform clipboard.
     pub fn write_to_clipboard(&self, item: ClipboardItem) {
         match &self.private_clipboard {
-            Some(private) => private.clipboard.write(item),
+            Some(private) => private.copy(item),
             None => self.platform.write_to_clipboard(item),
         }
     }
@@ -4608,10 +4609,14 @@ mod test {
         cx.update(|cx| cx.write_to_clipboard(item("shared")));
         assert_eq!(cx.read_from_clipboard(), Some(item("shared")));
 
-        cx.update(|cx| cx.isolate_clipboard());
+        let copies = Rc::new(RefCell::new(Vec::new()));
+        let record = copies.clone();
+        cx.update(|cx| cx.isolate_clipboard(move |item| record.borrow_mut().push(item.clone())));
         assert_eq!(cx.update(|cx| cx.read_from_clipboard()), None);
         cx.update(|cx| cx.write_to_clipboard(item("private")));
-        cx.update(|cx| cx.isolate_clipboard());
+        cx.update(|cx| cx.isolate_clipboard(|_| panic!("the first listener stays")));
+        cx.update(|cx| cx.write_to_clipboard(item("private")));
+        assert_eq!(*copies.borrow(), [item("private"), item("private")]);
         assert_eq!(
             cx.update(|cx| cx.read_from_clipboard()),
             Some(item("private"))
@@ -4632,7 +4637,7 @@ mod test {
         cx.update(|cx| cx.write_to_primary(item("shared")));
         assert_eq!(platform.read_from_primary(), Some(item("shared")));
 
-        cx.update(|cx| cx.isolate_clipboard());
+        cx.update(|cx| cx.isolate_clipboard(|_| panic!("a selection is not a copy")));
         assert_eq!(cx.update(|cx| cx.read_from_primary()), None);
         cx.update(|cx| cx.write_to_primary(item("private")));
         assert_eq!(

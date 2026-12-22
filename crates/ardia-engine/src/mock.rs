@@ -123,6 +123,7 @@ struct MockState {
     windows: BTreeMap<EngineWindowId, MockWindow>,
     tabs: BTreeMap<EngineTabId, MockTab>,
     calls: Vec<MockCall>,
+    clipboard: Option<String>,
     scroll_observer: bool,
     auto_pip: bool,
     pip_close_pauses_video: bool,
@@ -1292,6 +1293,21 @@ impl BrowserEngine for MockBrowserEngine {
         let mut state = self.state.lock();
         let was = std::mem::replace(&mut state.tracing, false);
         Reply::ok((was && keep).then(|| "/mock/trace.json".to_owned()))
+    }
+
+    fn read_clipboard_text(&self) -> Reply<String> {
+        match self.state.lock().clipboard.clone() {
+            Some(text) => Reply::ok(text),
+            None => Reply::err(EngineError::Unsupported("read the clipboard")),
+        }
+    }
+
+    fn write_clipboard_text(&self, text: &str) -> EngineResult<()> {
+        if self.backend() != EngineBackend::Linux {
+            return Err(EngineError::Unsupported("write the clipboard"));
+        }
+        self.state.lock().clipboard = Some(text.to_owned());
+        Ok(())
     }
 
     fn pick_native_display_source(&self, window: bool) -> Reply<Option<String>> {
