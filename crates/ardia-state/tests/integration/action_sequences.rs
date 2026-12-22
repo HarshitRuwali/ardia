@@ -1326,6 +1326,8 @@ fn failures_saved_before_the_regressions_file_went_stale_stay_fixed() {
         ],
         vec![
             FocusWindow(0),
+            FocusWindow(0),
+            FocusWindow(0),
             NewTab(0, false, None, false),
             NewTab(0, false, None, false),
             TearOff(vec![0]),
@@ -1333,6 +1335,8 @@ fn failures_saved_before_the_regressions_file_went_stale_stay_fixed() {
             Close(vec![0], false),
             FocusWindow(0),
             NewTab(0, false, None, false),
+            FocusWindow(0),
+            FocusWindow(0),
             FocusWindow(0),
             SplitPane(113, 0),
             Clear(33),
