@@ -17,8 +17,10 @@ impl AppCoordinator {
     }
 
     fn resync_devtools(&self, tab: &TabId, engine_tab: EngineTabId, open: bool) {
-        if self.devtools_open(tab) == open {
+        if open {
             self.bridge.lock().runtime_mut(tab).engine.devtools_tool = None;
+        }
+        if self.devtools_open(tab) == open {
             return;
         }
         self.devtools_moved(tab, engine_tab, open, None);
