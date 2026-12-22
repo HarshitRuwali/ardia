@@ -136,33 +136,31 @@ fn recorded(group: &[&str], tabs: &[&str]) -> (Vec<String>, Vec<String>) {
 
 #[test]
 fn closing_a_pinned_group_records_every_page_its_copies_hold_once() {
-    type Case<'a> = (&'a [&'a str], usize, &'a [&'a str], &'a [&'a str]);
-    let cases: &[Case] = &[
-        (&["", Y], 0, &[Y], &[]),
-        (&["", Y], 1, &[Y], &[]),
-        (&[X, Y], 0, &[X], &[Y]),
-        (&[X, Y], 1, &[Y], &[X]),
-        (&[X, X], 0, &[X], &[]),
-        (&["", ""], 0, &[], &[]),
-        (&["", "", Z], 0, &[Z], &[]),
-        (&["", Y, Z], 0, &[Z], &[Y]),
-        (&["", Y, Y], 0, &[Y], &[]),
-        (&[X, Y, Y], 0, &[X], &[Y]),
-        (&[X, Y, Z], 1, &[Y], &[X, Z]),
-    ];
-    for (pages, from, group, tabs) in cases {
-        let mut c = Copies::holding(pages);
-        c.close(*from);
+    let choices = ["", X, Y, Z];
+    for state in 0..choices.len().pow(3) * 3 {
+        let (from, at) = (state % 3, state / 3);
+        let pages = [at % 4, at / 4 % 4, at / 16].map(|n| choices[n]);
         let name = format!("{pages:?} closed from window {from}");
-        assert_eq!(c.recorded(), recorded(group, tabs), "{name}");
+        let mut c = Copies::holding(&pages);
+        c.close(from);
+        let (group, tabs) = c.recorded();
+        if !pages[from].is_empty() {
+            assert_eq!(group, [pages[from]], "{name}");
+        }
+        let mut held: Vec<&str> = pages.into_iter().filter(|p| !p.is_empty()).collect();
+        held.sort_unstable();
+        held.dedup();
+        let mut all = [group, tabs].concat();
+        all.sort_unstable();
+        assert_eq!(all, held, "{name}");
         assert!(c.w.state.groups.is_empty(), "{name}");
         c.w.state = reloaded(&c.w.state, c.w.now);
-        for _ in 0..usize::from(!group.is_empty()) + tabs.len() {
+        for _ in &held {
             c.reopen();
         }
         assert!(c.w.state.closed.is_empty(), "{name}: all reopened");
-        for page in pages.iter().filter(|p| !p.is_empty()) {
-            let open = c.w.state.tabs.values().any(|t| t.url == *page);
+        for page in held {
+            let open = c.w.state.tabs.values().any(|t| t.url == page);
             assert!(open, "{name}: {page} is back");
         }
     }
@@ -332,24 +330,54 @@ fn unpinning_in_one_window_records_the_other_page_its_copy_held() {
 }
 
 #[test]
-fn a_batch_records_the_page_a_copy_moved_to_before_the_close() {
+fn a_batch_that_moves_a_copy_before_the_close_records_the_pages_held_at_the_close() {
+    for (pages, moved, to, group, tabs) in [
+        ([X, Y], 1, Z, X, &[Z][..]),
+        ([X, Y], 0, Y, Y, &[]),
+        ([X, X], 0, Z, Z, &[X]),
+    ] {
+        let mut c = Copies::holding(&pages);
+        let (tab, closing) = (c.tab(moved), c.group(0).expect("a group"));
+        let store = BrowserStore::in_memory(c.w.state.clone(), IdGen::with_launch("batch"));
+        let update = PageUpdate {
+            url: Some(to.into()),
+            ..PageUpdate::default()
+        };
+        let slept = vec![tab.clone()];
+        store
+            .dispatch_batch(vec![
+                Action::UpdatePage { tab, update },
+                Action::SleepTabs { tabs: slept },
+                Action::CloseGroup { group: closing },
+            ])
+            .expect("a batch");
+        c.w.state = (*store.snapshot()).clone();
+        assert_eq!(c.recorded(), recorded(&[group], tabs), "{pages:?} to {to}");
+    }
+}
+
+#[test]
+fn a_full_batch_of_closed_tabs_keeps_the_page_of_a_copy() {
     let mut c = Copies::holding(&[X, Y]);
-    let (tab, group) = (c.tab(1), c.group(0).expect("a group"));
+    let first = c.windows[0].clone();
+    let tabs: Vec<_> = (0..MAX_CLOSED_TABS)
+        .map(|n| c.w.open_tab(&first, &format!("https://tab{n}.example/")))
+        .collect();
+    let group = c.group(0).expect("a group");
     let store = BrowserStore::in_memory(c.w.state.clone(), IdGen::with_launch("batch"));
-    let update = PageUpdate {
-        url: Some(Z.into()),
-        ..PageUpdate::default()
-    };
-    let tabs = vec![tab.clone()];
     store
         .dispatch_batch(vec![
-            Action::UpdatePage { tab, update },
-            Action::SleepTabs { tabs },
             Action::CloseGroup { group },
+            Action::CloseTabs {
+                tabs,
+                last_closes_window: false,
+            },
         ])
         .expect("a batch");
     c.w.state = (*store.snapshot()).clone();
-    assert_eq!(c.recorded(), recorded(&[X], &[Z]));
+    let (_, listed) = c.recorded();
+    assert_eq!(listed.len(), MAX_CLOSED_TABS + 1);
+    assert!(listed.contains(&Y.to_owned()));
 }
 
 #[test]

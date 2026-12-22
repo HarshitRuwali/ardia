@@ -8,8 +8,12 @@ pub(super) fn outlives_its_pin(w: &BrowserWindow, t: &Tab) -> bool {
     t.page.has_page() || (shown && !off_screen_copy)
 }
 
+fn is_page(url: &str) -> bool {
+    !crate::tabs::is_blank_address(url) && !crate::tabs::is_new_tab_url(url)
+}
+
 fn holds_address(tab: &Tab) -> bool {
-    !crate::tabs::is_blank_address(&tab.url) && !crate::tabs::is_new_tab_url(&tab.url)
+    is_page(&tab.url)
 }
 
 fn was_opened(tab: &Tab) -> bool {
@@ -48,6 +52,23 @@ impl Tx<'_> {
             .map_or_else(|| Arc::clone(tab), Arc::clone)
     }
 
+    fn page_left_by(&self, tab: &Tab) -> String {
+        if let Some(now) = self.s.tabs.get(&tab.id) {
+            return now.url.clone();
+        }
+        let closed = &self.s.closed;
+        let groups = closed.groups.iter().chain(&closed.deleted_groups);
+        let in_group = groups.filter(|g| g.closed_at == self.now).find_map(|g| {
+            g.tabs
+                .get(g.closed_tab_ids.iter().position(|id| *id == tab.id)?)
+        });
+        let mut alone = closed.tabs.iter().rev();
+        let alone = alone.find(|c| c.closed_at == self.now && c.tab_id.as_ref() == Some(&tab.id));
+        in_group
+            .or(alone.map(|c| &c.tab))
+            .map_or_else(|| tab.url.clone(), |page| page.url.clone())
+    }
+
     fn end_of_pins(&self, window: &WindowId, profile: &ProfileId) -> usize {
         let order = self.s.windows.get(window).map_or(&[][..], |w| &w.tab_ids);
         let tabs = order.iter().filter_map(|id| self.s.tabs.get(id));
@@ -76,26 +97,11 @@ impl Tx<'_> {
         dropped.sort_by_key(|t| std::cmp::Reverse((was_opened(t), t.last_active_at)));
         let keys: HashSet<&str> = dropped.iter().map(|tab| tab.pin_key()).collect();
         let ids: HashSet<&TabId> = dropped.iter().map(|tab| &tab.id).collect();
-        let closed = &self.s.closed;
-        let in_closed_group = |tab: &Tab| {
-            let key = tab.history_key();
-            let groups = closed.groups.iter().chain(&closed.deleted_groups);
-            groups
-                .filter(|g| g.closed_at == self.now)
-                .filter_map(|g| g.tab_ids.as_ref())
-                .any(|pages| pages.iter().any(|page| page == key.as_str()))
-        };
-        let mut kept: Vec<(Arc<Tab>, Arc<Tab>)> = prev
+        let mut kept: Vec<(Arc<Tab>, String)> = prev
             .tabs
             .values()
-            .filter(|t| keys.contains(t.pin_key()))
-            .filter(|t| !ids.contains(&t.id) || in_closed_group(t))
-            .map(|t| {
-                (
-                    Arc::clone(t),
-                    Arc::clone(self.s.tabs.get(&t.id).unwrap_or(t)),
-                )
-            })
+            .filter(|t| keys.contains(t.pin_key()) && !ids.contains(&t.id))
+            .map(|t| (Arc::clone(t), self.page_left_by(t)))
             .collect();
         let is_copy = |a: &Tab, b: &Tab| {
             a.pin_key() == b.pin_key()
@@ -105,16 +111,24 @@ impl Tx<'_> {
         let mut lost = Vec::new();
         for tab in dropped {
             let untouched = is_untouched(&tab) && is_untouched(&prev.tabs[&tab.id]);
-            let keeps_page = |copy: &Tab| {
-                same_address(&copy.url, &tab.url) || (untouched && holds_address(copy))
-            };
+            let keeps_page = |url: &str| same_address(url, &tab.url) || (untouched && is_page(url));
             let mut copies = kept.iter().filter(|(was, _)| is_copy(was, &tab));
-            if !copies.any(|(_, copy)| keeps_page(copy)) {
-                kept.push((Arc::clone(&tab), Arc::clone(&tab)));
+            if !copies.any(|(_, url)| keeps_page(url)) {
+                kept.push((Arc::clone(&tab), tab.url.clone()));
                 lost.push(tab);
             }
         }
-        let batch = (lost.len() > 1).then(|| self.ids.next("batch"));
+        if lost.is_empty() {
+            return;
+        }
+        let now = self.now;
+        let recorded = &self.s.closed.tabs;
+        let earlier = recorded.iter().rposition(|c| c.closed_at != now);
+        let first = earlier.map_or(0, |at| at + 1);
+        let batch = recorded
+            .get(first)
+            .and_then(|c| c.close_batch.clone())
+            .or_else(|| (lost.len() > 1).then(|| self.ids.next("batch")));
         let mut entries = Vec::new();
         for tab in &lost {
             let at = self.end_of_pins(&tab.window_id, &tab.profile_id);
@@ -124,12 +138,8 @@ impl Tx<'_> {
             entry.tab.pinned_favicon = None;
             entries.push(entry);
         }
-        if !entries.is_empty() {
-            let now = self.now;
-            let closed = self.closed_mut();
-            let earlier = closed.tabs.iter().rposition(|c| c.closed_at != now);
-            let asked = closed.tabs.split_off(earlier.map_or(0, |at| at + 1));
-            closed.push_tabs(entries.into_iter().rev().chain(asked));
-        }
+        let closed = self.closed_mut();
+        let asked = closed.tabs.split_off(first);
+        closed.push_tabs(entries.into_iter().rev().chain(asked));
     }
 }
