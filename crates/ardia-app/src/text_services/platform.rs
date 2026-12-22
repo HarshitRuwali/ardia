@@ -12,9 +12,7 @@ pub fn install(cx: &mut App, coordinator: Arc<AppCoordinator>) {
                 return;
             };
             let text = ardia_ui::primitives::text_input::pasteboard_text(item).unwrap_or_default();
-            if let Err(error) = engine.write_clipboard_text(&text) {
-                log::warn!("the pages of a hidden instance can't paste the app's copy: {error}");
-            }
+            engine.write_clipboard_text(&text);
         });
     }
     if linux {
@@ -98,7 +96,7 @@ mod tests {
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("a link".into())));
         assert_eq!(pages.read_clipboard_text().block().unwrap(), "a link");
 
-        pages.write_clipboard_text("a page's words").unwrap();
+        pages.write_clipboard_text("a page's words");
         assert_eq!(pasted(cx).as_deref(), Some("a page's words"));
 
         let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1]);

@@ -1302,12 +1302,8 @@ impl BrowserEngine for MockBrowserEngine {
         }
     }
 
-    fn write_clipboard_text(&self, text: &str) -> EngineResult<()> {
-        if self.backend() != EngineBackend::Linux {
-            return Err(EngineError::Unsupported("write the clipboard"));
-        }
+    fn write_clipboard_text(&self, text: &str) {
         self.state.lock().clipboard = Some(text.to_owned());
-        Ok(())
     }
 
     fn pick_native_display_source(&self, window: bool) -> Reply<Option<String>> {

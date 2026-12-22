@@ -2827,13 +2827,18 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         reply
     }
 
-    fn write_clipboard_text(&self, text: &str) -> EngineResult<()> {
-        if self.backend() != EngineBackend::Linux {
+    fn write_clipboard_text(&self, text: &str) {
+        let ready = if self.backend() != EngineBackend::Linux {
             self.shared.note_unsupported_op();
-            return Err(EngineError::Unsupported("write the clipboard"));
+            Err(EngineError::Unsupported("write the clipboard"))
+        } else {
+            self.on_owner()
+                .and_then(|_| self.require_host("write the clipboard"))
+        };
+        if let Err(error) = ready {
+            log::warn!("the engine did not take the app's copy: {error}");
+            return;
         }
-        self.on_owner()?;
-        self.require_host("write the clipboard")?;
         self.transport.host_call(
             "engine.op",
             &json!({ "op": "writeClipboardText", "text": text }),
@@ -2846,7 +2851,6 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 }
             }),
         );
-        Ok(())
     }
 
     fn hold_tabs_for_cli(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept> {
@@ -6212,14 +6216,11 @@ mod tests {
     fn linux_writes_clipboard_text_through_the_engine() {
         let (engine, host, _, _) = desktop();
         let before = host.calls.lock().len();
-        assert!(matches!(
-            engine.write_clipboard_text("a link"),
-            Err(EngineError::Unsupported(_))
-        ));
+        engine.write_clipboard_text("a link");
         assert_eq!(host.calls.lock().len(), before);
         *host.linux.lock() = true;
         script(&host, "engine.op", "", json!({ "ok": true }));
-        engine.write_clipboard_text("a link").unwrap();
+        engine.write_clipboard_text("a link");
         let (verb, args, _) = host.calls.lock().last().cloned().unwrap();
         assert_eq!(verb, "engine.op");
         assert_eq!(
