@@ -5,7 +5,7 @@ use ardia_engine::{BrowserEngine, EngineError, EngineTabId, PageMessage};
 use ardia_state::settings::{PeekModifier, SplitLinkModifier};
 use ardia_state::splits::SplitSide;
 use ardia_state::windows::WindowKind;
-use ardia_state::{Action, BrowserState, ProfileId, TabId};
+use ardia_state::{Action, BrowserState, TabId};
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
@@ -184,10 +184,10 @@ pub fn refusal(mouse: &MouseUp, flag: u8, now: Instant) -> Option<&'static str> 
 }
 
 fn private_link(url: &str) -> bool {
-    let script = url
-        .get(..11)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("javascript:"));
-    !url.is_empty() && !script && url.len() <= MAX_PRIVATE_LINK_URL
+    use ardia_state::omnibox::url::{InputKind, classify};
+    url.len() <= MAX_PRIVATE_LINK_URL
+        && !crate::links::runs_javascript(url)
+        && matches!(classify(url), InputKind::Url(_))
 }
 
 fn http(url: &str) -> bool {
@@ -392,6 +392,11 @@ impl AppCoordinator {
         }
     }
 
+    fn window_is_closing(&self, window: &ardia_state::WindowId) -> bool {
+        self.engine_window(window)
+            .is_some_and(|engine| self.bridge.lock().closing_windows.contains_key(&engine))
+    }
+
     fn open_link_privately(&self, tab: &TabId, url: String) {
         let state = self.store.snapshot();
         let Some(listed) = state.tab(tab.as_str()) else {
@@ -409,7 +414,7 @@ impl AppCoordinator {
             .find(|id| {
                 state.window(id.as_str()).is_some_and(|w| {
                     w.kind == WindowKind::Incognito && w.profile_id.incognito_original() == profile
-                })
+                }) && !self.window_is_closing(id)
             })
             .cloned();
         let action = match &private_window {
@@ -548,6 +553,8 @@ impl AppCoordinator {
 
 #[cfg(test)]
 mod tests {
+    use ardia_state::ProfileId;
+
     use super::*;
 
     #[test]
@@ -976,6 +983,25 @@ mod tests {
     }
 
     #[test]
+    fn a_private_window_that_is_closing_never_takes_a_link_opened_in_incognito() {
+        let live = Live::new("engine-incognito-closing");
+        live.engine_asks("incognito", "https://example.com/one");
+        let closing = live.app.store().snapshot().focus_order[0].clone();
+        let engine_window = live.app.engine_window(&closing).expect("a window");
+        live.app
+            .bridge
+            .lock()
+            .closing_windows
+            .insert(engine_window, crate::counted::token());
+        live.engine_asks("incognito", "https://example.com/two");
+        let urls: Vec<_> = private_windows(&live).into_iter().map(|w| w.1).collect();
+        assert_eq!(
+            urls,
+            [["https://example.com/one"], ["https://example.com/two"]]
+        );
+    }
+
+    #[test]
     fn a_little_ardia_link_opened_in_incognito_opens_a_private_window() {
         let live = Live::new("engine-incognito-little");
         let source = open_window(
@@ -991,7 +1017,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_opened_in_incognito_may_be_a_file_or_a_long_address_but_never_a_script() {
+    fn a_link_opened_in_incognito_may_be_a_file_or_a_long_address_but_never_a_script_or_search() {
         let ask = |url: &str| {
             engine_link_open(
                 &json!({ "url": url, "disposition": "incognito", "userGesture": true }),
@@ -1002,7 +1028,12 @@ mod tests {
             assert_eq!(ask(url), Some((EngineLinkOpen::Private, url.to_owned())));
         }
         let endless = format!("https://example.com/{}", "a".repeat(MAX_PRIVATE_LINK_URL));
-        for url in ["", "javascript:alert(1)", "JavaScript:alert(1)", &endless] {
+        for url in [
+            "",
+            "JavaScript:alert(1)",
+            "magnet:?xt=urn:btih:abc",
+            &endless,
+        ] {
             assert_eq!(ask(url), None);
         }
         assert_eq!(

@@ -154,7 +154,7 @@ struct DictValue {
 using Sent = std::vector<std::pair<std::string, base::DictValue>>;
 struct AppTabObserver {
   std::string key_;
-  Sent sent;
+  Sent sent{};
   static AppTabObserver* FromWebContents(content::WebContents* contents) { return contents->observer; }
   const std::string& key() const { return key_; }
   void Send(const std::string& name, base::DictValue data) { sent.emplace_back(name, std::move(data)); }

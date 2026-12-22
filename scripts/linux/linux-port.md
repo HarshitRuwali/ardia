@@ -488,7 +488,8 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   primary off-the-record profile.
 - **Links opened in incognito.** Chromium never opens its own window for the page menu's Open link in incognito window:
   `g_ardia_linux_off_the_record_navigation` hands the address to the app as the tab's `openWindow` event, and the app
-  opens it in that profile's private window, or in a new one when none is open.
+  opens it in that profile's private window, or in a new one when none is open. A link in a page that isn't a tab, such
+  as an extension popup, always opens a new private window.
 - **Deleting a profile's data.** `profiles.deleteData` takes the engine profile as the call's profile and answers
   `{remaining}`, as on the Mac: an empty list when nothing is left.
   - The default profile answers `["data"]` and a private id answers an empty list; neither is touched. A private
