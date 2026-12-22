@@ -1,10 +1,12 @@
 use crate::common;
 use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, GroupPlace, PageUpdate};
+use ardia_state::closed::MAX_CLOSED_TABS;
 use ardia_state::groups;
 use ardia_state::model::{Orientation, TabPin};
 use ardia_state::windows::WindowKind;
 use ardia_state::{GroupId, ProfileId, TabId, WindowId};
+use std::collections::HashSet;
 
 #[test]
 fn a_tab_moved_to_another_profile_keeps_its_page_and_lands_in_that_profile() {
@@ -874,59 +876,80 @@ fn a_window_whose_last_tab_moved_to_another_profile_gets_none_back() {
 }
 
 #[test]
-fn a_copy_removed_with_its_own_page_can_be_reopened() {
-    const OWN: &str = "https://own.test/";
-    let show_at = |w: &mut World, win: &WindowId, url: &str| {
-        let tab = w.order(win)[0].clone();
+fn copies_removed_with_their_own_pages_can_be_reopened() {
+    let own_page = |i: usize| format!("https://own{i}.test/");
+    let show_at = |w: &mut World, win: &WindowId, i: usize, url: String| {
+        let tab = w.order(win)[i].clone();
         w.act(Action::ActivateTab { tab });
-        let tab = w.order(win)[0].clone();
+        let tab = w.order(win)[i].clone();
         w.act(Action::UpdatePage {
-            tab: tab.clone(),
+            tab,
             update: PageUpdate {
-                url: Some(url.into()),
+                url: Some(url),
                 ..Default::default()
             },
         });
-        tab
     };
-    for own in [true, false] {
+    for (own, pins) in [(true, 1), (false, 1), (true, MAX_CLOSED_TABS + 1)] {
         let mut w = World::new();
         let home = w.default_profile();
         let work = work_profile(&mut w);
-        let (moved, page) = window_on_page(&mut w);
-        w.set_pin(&page, Some(TabPin::Row));
+        let other = w.create_profile("Other");
+        w.set_setting("pinnedTabsReopenAtPinnedUrl", false);
+        let (moved, _) = window_on_page(&mut w);
+        for i in 1..pins {
+            w.open_tab(&moved, &format!("https://a{i}.test/"));
+        }
+        for tab in w.order(&moved) {
+            w.set_pin(&tab, Some(TabPin::Row));
+        }
         let kept = w.open();
         if own {
-            w.set_setting("pinnedTabsReopenAtPinnedUrl", false);
-            let copy = show_at(&mut w, &kept, OWN);
-            let blank = w.order(&kept)[1].clone();
+            for i in 0..pins {
+                show_at(&mut w, &kept, i, own_page(i));
+            }
+            let mut tabs = w.order(&kept);
+            let blank = tabs.pop().expect("the window's own tab");
             w.act(Action::ActivateTab { tab: blank });
-            w.act(Action::SleepTabs { tabs: vec![copy] });
+            w.act(Action::SleepTabs { tabs });
         }
-        let private = w.act(Action::OpenWindow {
-            kind: WindowKind::Incognito,
-            profile: None,
-            url: Some(OWN.into()),
-            frame: None,
-        });
-        assert!(private.window.is_some());
-        let once = w.open_tab(&kept, OWN);
+        for (kind, profile) in [
+            (WindowKind::Incognito, None),
+            (WindowKind::Main, Some(other)),
+        ] {
+            let opened = w.act(Action::OpenWindow {
+                kind,
+                profile,
+                url: Some(own_page(0)),
+                frame: None,
+            });
+            assert!(opened.window.is_some());
+        }
+        let once = w.open_tab(&kept, &own_page(0));
         w.act(Action::CloseTabs {
             tabs: vec![once],
             last_closes_window: false,
         });
-        let page = show_at(&mut w, &moved, NEWS);
-        assert_eq!(urls_in(&w, &kept, &home), [if own { OWN } else { PAGE }]);
-        to_profile(&mut w, vec![page], &work, false);
-        assert_eq!(urls_in(&w, &moved, &work), [NEWS]);
-        assert!(urls_in(&w, &kept, &home).is_empty());
-        let closed: Vec<_> = w.state.closed.tabs.iter().map(|c| &c.tab.url).collect();
-        assert_eq!(closed, [OWN, OWN][..1 + usize::from(own)].to_vec());
-        if own {
-            w.act(Action::ReopenClosed { window: None });
-            let mut open = w.state.tabs.values().filter(|t| t.profile_id == home);
-            assert!(open.any(|t| t.url == OWN));
-            check_invariants(&w.state);
+        assert_eq!(w.state.closed.tabs.len(), 1);
+        for i in 0..pins {
+            show_at(&mut w, &moved, i, format!("https://news{i}.test/"));
         }
+        let before = urls_in(&w, &kept, &home);
+        assert_eq!(before.contains(&own_page(0)), own, "{before:?}");
+        let tabs = w.order(&moved);
+        to_profile(&mut w, tabs, &work, false);
+        assert_eq!(urls_in(&w, &moved, &work).len(), pins);
+        assert!(urls_in(&w, &kept, &home).is_empty());
+        if !own {
+            assert_eq!(w.state.closed.tabs.len(), 1);
+            continue;
+        }
+        let closed = w.state.closed.tabs.iter().rev().take(pins);
+        let closed: HashSet<_> = closed.map(|c| c.tab.url.clone()).collect();
+        assert_eq!(closed, (0..pins).map(own_page).collect());
+        w.act(Action::ReopenClosed { window: None });
+        let mut open = w.state.tabs.values().filter(|t| t.profile_id == home);
+        assert!(open.any(|t| closed.contains(&t.url)));
+        check_invariants(&w.state);
     }
 }

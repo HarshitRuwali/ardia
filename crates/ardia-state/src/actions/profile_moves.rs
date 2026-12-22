@@ -46,24 +46,32 @@ impl Tx<'_> {
     }
 
     fn keep_pages_left_behind(&mut self, prev: &BrowserState, left: &[(ProfileId, WindowId)]) {
-        let parked = self.s.persisted.parked_pins.values();
-        let open = self.s.tabs.values();
-        let mut kept: HashSet<&str> = parked
-            .flat_map(|pins| pins.tabs.iter().map(|t| &t.snapshot))
-            .flat_map(|t| [Some(t.url.as_str()), t.pinned_url.as_deref()])
-            .chain(
-                open.filter(|t| !t.profile_id.is_incognito())
-                    .flat_map(|t| [Some(t.url.as_str()), t.pinned_url.as_deref()]),
-            )
-            .flatten()
-            .collect();
+        let mut kept = HashSet::new();
+        for (profile, pins) in &self.s.persisted.parked_pins {
+            for t in pins.tabs.iter().map(|t| &t.snapshot) {
+                let urls = [Some(t.url.as_str()), t.pinned_url.as_deref()];
+                kept.extend(urls.into_iter().flatten().map(|url| (profile, url)));
+            }
+        }
+        for t in self.s.tabs.values() {
+            let was = prev
+                .tabs
+                .get(&t.id)
+                .map_or(&t.profile_id, |t| &t.profile_id);
+            for profile in [&t.profile_id, was] {
+                let urls = [Some(t.url.as_str()), t.pinned_url.as_deref()];
+                kept.extend(urls.into_iter().flatten().map(|url| (profile, url)));
+            }
+        }
+        let batch = self.ids.next("batch");
         let entries: Vec<ClosedTab> = prev
             .tabs
             .values()
             .filter(|t| left.iter().any(|(profile, _)| *profile == t.profile_id))
             .filter(|t| is_regular(prev.windows.get(&t.window_id)))
             .filter(|t| !crate::tabs::is_blank_address(&t.url))
-            .filter(|t| !crate::tabs::is_new_tab_url(&t.url) && kept.insert(&t.url))
+            .filter(|t| !crate::tabs::is_new_tab_url(&t.url))
+            .filter(|t| kept.insert((&t.profile_id, &t.url)))
             .map(|t| {
                 let mut page = (**t).clone();
                 page.pin = None;
@@ -73,7 +81,7 @@ impl Tx<'_> {
                     tab_id: Some(t.id.clone()).filter(|id| !self.s.tabs.contains_key(id)),
                     group: None,
                     parents: Vec::new(),
-                    ..self.closed_entry(&page, None, false)
+                    ..self.closed_entry(&page, Some(&batch), false)
                 }
             })
             .collect();
