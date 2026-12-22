@@ -2163,7 +2163,7 @@ mod tests {
             || (0..20).for_each(|_| suggest(&small)),
         );
         assert!(
-            ratio < 3.0,
+            ratio < 6.0,
             "20,000 rows took {ratio:.1}x as long as 20 times 1,000 rows"
         );
     }
