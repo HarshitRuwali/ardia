@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
 import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFeatureChecks } from "../verify-packaged-features.mjs";
+import { blockerSeedProblems } from "../ubo/seed.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -47,6 +48,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
      - on X11 (unless --no-menu) and on Wayland, a probe extension loaded with --load-extension: a click on Site Controls
        lists it, a click on it opens its popup over the page once loaded, a click inside reaches the popup and a second
        one closes it with window.close(), and Ardia keeps running (x11-extension-*.png, wayland-extension-*.png)
+     - with --wayland, Ctrl+W on a page with a leave handler closes it, and then the page open before it and one opened
+       afterwards each take a click, a key and a wheel event
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
@@ -71,6 +74,8 @@ Options:
   --allow-chrome-input-gap
                          with --wayland, report Ardia ignoring input while no web page is open as WARN instead of
                          FAIL, for an engine that isn't this commit's own (Linux CI's nearest engine)
+  --no-leave-page        with --wayland, skip closing a page with a leave handler and checking that other pages still take
+                         clicks, keys and wheel events, for an engine that isn't this commit's own
   --record               film the run to an MP4 beside smoke-gpui.md, 30 fps 4:2:0 H.264: wayland-smoke.mp4 from
                          wf-recorder on sway's output with --wayland (-D, since a damage-driven wf-recorder hangs on
                          SIGINT while the screen is still), x11-smoke.mp4 from ffmpeg x11grab on the X display
@@ -108,6 +113,7 @@ export function parseArgs(argv) {
     compositor: false,
     allowUnpainted: false,
     allowChromeInputGap: false,
+    leavePage: true,
     features: true,
     menu: true,
     featuresKnown: [],
@@ -138,6 +144,7 @@ export function parseArgs(argv) {
     else if (flag === "--compositor") options.compositor = true;
     else if (flag === "--allow-unpainted") options.allowUnpainted = true;
     else if (flag === "--allow-chrome-input-gap") options.allowChromeInputGap = true;
+    else if (flag === "--no-leave-page") options.leavePage = false;
     else if (flag === "--record") options.record = true;
     else if (flag === "--no-features") options.features = false;
     else if (flag === "--no-menu") options.menu = false;
@@ -473,8 +480,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 let seq = 0;
 let clicks = 0;
 const field = document.getElementById("field");
-const report = (params) => fetch("/event?" + new URLSearchParams({ ...params, seq: String(seq++) }), { cache: "no-store" }).catch(() => {});
+const report = (params) => fetch("/event?" + new URLSearchParams({ ...params, seq: String(seq++), t: String(Math.round(performance.now())) }), { cache: "no-store" }).catch(() => {});
 document.addEventListener("click", () => report({ type: "click", count: String(++clicks) }));
+document.addEventListener("wheel", () => report({ type: "wheel" }), { passive: true });
 field.addEventListener("focus", () => report({ type: "focus" }));
 field.addEventListener("input", () => report({ type: "input", value: field.value }));
 field.addEventListener("keydown", (event) => {
@@ -495,6 +503,15 @@ addEventListener("resize", () => requestAnimationFrame(() => {
 }));
 </script></body></html>`;
 
+export const LEAVE_PAGE = SMOKE_PAGE.replace("</script>", `field.addEventListener("input", () => {
+  onbeforeunload = (event) => {
+    event.preventDefault();
+    event.returnValue = true;
+  };
+  report({ type: "leaveArmed" });
+});
+</script>`);
+
 function startSmokeServer() {
   let smokeHits = 0;
   const events = [];
@@ -503,13 +520,14 @@ function startSmokeServer() {
     if (url.pathname === "/event") {
       const event = Object.fromEntries(url.searchParams);
       event.seq = Number(event.seq ?? events.length);
+      event.page = new URL(req.headers.referer ?? "http://127.0.0.1/").searchParams.get("page") ?? "";
       events.push(event);
       res.writeHead(204, { "Cache-Control": "no-store" });
       res.end();
       return;
     }
     if (url.pathname === "/smoke") smokeHits += 1;
-    const body = Buffer.from(SMOKE_PAGE, "utf8");
+    const body = Buffer.from(url.pathname === "/leave" ? LEAVE_PAGE : SMOKE_PAGE, "utf8");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": body.length });
     res.end(body);
   });
@@ -519,8 +537,9 @@ function startSmokeServer() {
       const address = server.address();
       resolvePromise({
         url: `http://127.0.0.1:${address.port}/smoke`,
+        leaveUrl: `http://127.0.0.1:${address.port}/leave`,
         hits: () => smokeHits,
-        events: (type) => events.filter((event) => event.type === type).sort((a, b) => a.seq - b.seq),
+        events: (type, page) => events.filter((event) => event.type === type && (page === undefined || event.page === page)).sort((a, b) => a.seq - b.seq),
         close: () =>
           new Promise((done) => {
             server.close(() => done());
@@ -1144,6 +1163,27 @@ export function focusedSwayView(tree) {
   return null;
 }
 
+export function swayViewState(tree, appId = "ardia") {
+  const pending = tree && typeof tree === "object" ? [tree] : [];
+  while (pending.length) {
+    const node = pending.pop();
+    if (SWAY_VIEW_TYPES.has(node.type) && (node.app_id ?? node.window_properties?.class) === appId) {
+      return { fullscreen: node.fullscreen_mode ?? null, focused: node.focused === true, width: node.rect?.width ?? null, height: node.rect?.height ?? null };
+    }
+    for (const child of [...(node.nodes ?? []), ...(node.floating_nodes ?? [])]) if (child && typeof child === "object") pending.push(child);
+  }
+  return null;
+}
+
+export function fullScreenTrail(fullscreen, ready) {
+  const at = (event) => (Number.isFinite(Number(event.t)) && event.t !== undefined ? `@${event.t}ms` : "");
+  const steps = [
+    ...fullscreen.map((event) => ({ seq: event.seq, text: `fullscreen ${event.on}${event.reason ? ` (${event.reason})` : ""}${at(event)}` })),
+    ...ready.map((event) => ({ seq: event.seq, text: `viewport ${event.width}x${event.height}${at(event)}` })),
+  ].sort((a, b) => a.seq - b.seq);
+  return steps.length ? steps.map((step) => step.text).join(" -> ") : "no page events";
+}
+
 function describeSwayFocus(tree) {
   const pending = tree && typeof tree === "object" ? [tree] : [];
   while (pending.length) {
@@ -1258,6 +1298,50 @@ export function latestViewport(reports) {
   return null;
 }
 
+const settledKeys = (...keys) => ["-k", "Shift_L", "-s", "200", ...keys, "-s", "200"];
+export const CLOSE_TAB_KEYS = settledKeys("-M", "ctrl", "-k", "w", "-m", "ctrl");
+export const TYPE_KEYS = settledKeys("-k", "a");
+
+export async function verifyPagesAfterLeavePage({ server, control, locate, click, keys, wheel, exited, results, stageTimeoutMs = 10_000, clock = monotonicClock }) {
+  const count = (type, page) => server.events(type, page).length;
+  const grows = async (page, type, act, what) => {
+    const before = count(type, page);
+    await act();
+    await waitUntil(() => count(type, page) > before, stageTimeoutMs, `leave page: ${what}`, exited, clock);
+  };
+  const tabs = async () => control("list_tabs", {});
+  const open = async (url, page, what) => {
+    let opened;
+    await grows(page, "ready", async () => {
+      opened = await control("new_tab", { url: `${url}?page=${page}` });
+    }, `${what} to load`);
+    return opened.tab;
+  };
+  const kept = (await tabs()).find((tab) => tab.url === server.url)?.id;
+  if (!kept) throw new Error("leave page: the smoke page's tab is gone, so there is no other page to check");
+  const point = await locate();
+  const leaving = await open(server.leaveUrl, "leaving", "the page with a leave handler");
+  await grows("leaving", "click", () => click(point), "a click on the page with a leave handler");
+  await grows("leaving", "leaveArmed", () => keys(TYPE_KEYS), "typing to install its leave handler");
+  await keys(CLOSE_TAB_KEYS);
+  const deadline = clock() + stageTimeoutMs;
+  while ((await tabs()).some((tab) => tab.id === leaving)) {
+    if (clock() >= deadline) throw new Error("leave page: Ctrl+W left the tab with a leave handler open");
+    await waitTick(100);
+  }
+  const takesInput = async (page, what) => {
+    await grows(page, "click", () => click(point), `${what} to take a click after a page with a leave handler closed`);
+    await grows(page, "input", () => keys(TYPE_KEYS), `${what} to take a key after a page with a leave handler closed`);
+    await grows(page, "wheel", () => wheel(point), `${what} to take a wheel event after a page with a leave handler closed`);
+  };
+  await control("activate_tab", { tab: kept });
+  await waitTick(500);
+  await takesInput("", "the page open before it");
+  await open(server.url, "after", "a new page");
+  await takesInput("after", "a page opened afterwards");
+  results.push("PASS  leave page: after Ctrl+W closed the tab of a page with a leave handler, the page open before it and one opened afterwards both took a click, a key and a wheel event");
+}
+
 export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, setSettings = async () => {}, setLook = async () => {}, tools = {} }) {
   const env = clientEnv(sway);
   const clock = tools.clock ?? monotonicClock;
@@ -1314,25 +1398,35 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
 
     const windowed = latestViewport(server.events("ready"));
     const fullScreen = () => server.events("fullscreen").at(-1);
-    const settled = (finished) => waitUntil(() => finished() || fullScreen(), tools.stageTimeoutMs ?? 10_000, "the page's requestFullscreen() after Enter in its field to settle", exited, clock).catch((error) => {
-      throw new Error(`full screen: ${error.message}: no fullscreenchange and no refusal, so the hosted page never took Chromium's full screen`);
+    const fullScreenEvidence = async () => {
+      let window = "sway listed no Ardia window";
+      try {
+        const view = swayViewState(JSON.parse(await swaymsg("-t", "get_tree", "-r")));
+        if (view) window = `sway holds Ardia's window ${view.fullscreen ? "in" : "out of"} full screen (fullscreen_mode ${view.fullscreen}) at ${view.width}x${view.height}${view.focused ? ", focused" : ", unfocused"}`;
+      } catch (error) {
+        window = `swaymsg get_tree failed: ${error.message.slice(0, 200)}`;
+      }
+      return `${window}; page events: ${fullScreenTrail(server.events("fullscreen"), server.events("ready"))}`;
+    };
+    const settled = (finished) => waitUntil(() => finished() || fullScreen(), tools.stageTimeoutMs ?? 10_000, "the page's requestFullscreen() after Enter in its field to settle", exited, clock).catch(async (error) => {
+      throw new Error(`full screen: ${error.message}: no fullscreenchange and no refusal, so the hosted page never took Chromium's full screen (${await fullScreenEvidence()})`);
     });
     await runTool(tools.wtype ?? "wtype", FULL_SCREEN_KEYS, env, "wtype", 30_000, settled);
     const result = fullScreen();
     if (!result) throw new Error("full screen: wtype exited before the page acknowledged Enter");
-    if (result.on === "false") throw new Error(`full screen: Enter in the page's field called requestFullscreen(), and the page left full screen at once`);
-    if (result.on !== "true") throw new Error(`full screen: Enter in the page's field called requestFullscreen(), which was refused (${result.reason ?? result.on}, user activation=${result.active}, focus=${result.focused})`);
+    if (result.on === "false") throw new Error(`full screen: Enter in the page's field called requestFullscreen(), and the page left full screen at once (${await fullScreenEvidence()})`);
+    if (result.on !== "true") throw new Error(`full screen: Enter in the page's field called requestFullscreen(), which was refused (${result.reason ?? result.on}, user activation=${result.active}, focus=${result.focused}) (${await fullScreenEvidence()})`);
     const output = sway.output;
-    await waitUntil(() => fullScreen().on === "true" && fillsOutput(latestViewport(server.events("ready")), output), tools.stageTimeoutMs ?? 10_000, `the full-screen page to fill the ${output.width}x${output.height} output`, exited, clock).catch((error) => {
+    await waitUntil(() => fullScreen().on === "true" && fillsOutput(latestViewport(server.events("ready")), output), tools.stageTimeoutMs ?? 10_000, `the full-screen page to fill the ${output.width}x${output.height} output`, exited, clock).catch(async (error) => {
       const now = latestViewport(server.events("ready"));
-      throw new Error(`full screen: ${error.message}: the page is ${fullScreen().on === "true" ? "in" : "out of"} full screen and its viewport is ${now ? `${now.width}x${now.height}` : "unknown"}`);
+      throw new Error(`full screen: ${error.message}: the page is ${fullScreen().on === "true" ? "in" : "out of"} full screen and its viewport is ${now ? `${now.width}x${now.height}` : "unknown"} (${await fullScreenEvidence()})`);
     });
     if (fullScreen().on !== "true") throw new Error(`full screen: the page left full screen before Escape`);
     results.push(`PASS  full screen: Enter in the page's field called requestFullscreen(), the page went full screen and fills the ${output.width}x${output.height} output`);
     await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
-    await waitUntil(() => fullScreen().on === "false" && sameViewport(latestViewport(server.events("ready")), windowed), tools.stageTimeoutMs ?? 10_000, `Escape to leave full screen with the page back at its ${windowed.width}x${windowed.height} viewport`, exited, clock).catch((error) => {
+    await waitUntil(() => fullScreen().on === "false" && sameViewport(latestViewport(server.events("ready")), windowed), tools.stageTimeoutMs ?? 10_000, `Escape to leave full screen with the page back at its ${windowed.width}x${windowed.height} viewport`, exited, clock).catch(async (error) => {
       const now = latestViewport(server.events("ready"));
-      throw new Error(`full screen: ${error.message}: the page is ${fullScreen().on === "false" ? "out of" : "still in"} full screen at ${now ? `${now.width}x${now.height}` : "an unknown size"}`);
+      throw new Error(`full screen: ${error.message}: the page is ${fullScreen().on === "false" ? "out of" : "still in"} full screen at ${now ? `${now.width}x${now.height}` : "an unknown size"} (${await fullScreenEvidence()})`);
     });
     const shoot = async () => {
       rmSync(capture.path, { force: true });
@@ -2372,6 +2466,11 @@ export async function runSmoke(options) {
     }
     const info = checkLayout(layout, { requireUbo: options.requireUbo });
     results.push(`PASS  layout verified (${layout.format}, libardia_app.so present, ubo=${info.hasUbo})`);
+    if (options.requireUbo) {
+      const unseeded = await blockerSeedProblems(join(layout.runtime, "Resources/Extensions/ublock"));
+      if (unseeded.length) throw new Error(`the packaged uBlock Origin is not precompiled, so a new profile's first page waits for it to compile every list: ${unseeded.join("; ")}`);
+      results.push("PASS  uBlock Origin ships its precompiled default filters (ardia-seed/storage.json)");
+    }
 
     if (options.layoutOnly) {
       if (options.record) results.push("SKIP  recording -> --layout-only launches nothing to film");
@@ -2606,6 +2705,32 @@ export async function runSmoke(options) {
             click: async ({ x, y }) => {
               for (const [args, pause] of [[["set", String(x), String(y)], 150], [["press", "button1"], 50], [["release", "button1"], 0]]) await seat(...args).then(() => waitTick(pause));
             } });
+        } finally {
+          pointer.close();
+        }
+        keyboard.check();
+      }
+      if (options.leavePage === false) results.push("SKIP  leave page: --no-leave-page");
+      else if (options.leavePage) {
+        const env = clientEnv(sway);
+        const cursor = (...args) => runTool(options.swaymsg ?? "swaymsg", ["-s", sway.ipc, "seat", "-", "cursor", ...args], env, "swaymsg");
+        const press = async ({ x, y }, button) => {
+          for (const args of [["set", String(x), String(y)], ["press", button], ["release", button]]) await cursor(...args).then(() => waitTick(100));
+        };
+        const frame = join(sway.runtimeDir, "leave.ppm");
+        const pointer = await holdVirtualPointer(sway);
+        try {
+          await verifyPagesAfterLeavePage({ server, control: extensionStage.control, exited: () => exitInfo, results, stageTimeoutMs: options.stageTimeoutMs, clock: options.stageClock,
+            locate: async () => {
+              rmSync(frame, { force: true });
+              await runTool(options.grim ?? "grim", ["-t", "ppm", frame], env, "grim");
+              const found = findPage(parsePpm(readFileSync(frame)), latestViewport(server.events("ready")));
+              if (!found.ok) throw new Error(`leave page: ${found.why}`);
+              return { x: found.field.x + Math.floor(found.field.width / 2), y: found.field.y + Math.floor(found.field.height / 2) };
+            },
+            click: (point) => press(point, "button1"),
+            wheel: (point) => press(point, "button5"),
+            keys: (args) => runTool(options.wtype ?? "wtype", args, env, "wtype") });
         } finally {
           pointer.close();
         }
