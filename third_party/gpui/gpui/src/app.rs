@@ -2334,15 +2334,12 @@ impl App {
         self.platform.text_scale_factor()
     }
 
-    /// Keeps every later clipboard and primary selection read and write inside this app.
-    ///
-    /// The platform clipboard is neither read nor written from then on.
+    #[allow(missing_docs)]
     pub fn isolate_clipboard(&mut self) {
         self.private_clipboard.get_or_insert_default();
     }
 
-    /// Reads data from the platform clipboard, or from the app's own after
-    /// [`App::isolate_clipboard`].
+    /// Reads data from the platform clipboard.
     pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         match &self.private_clipboard {
             Some(private) => private.clipboard.read(),
@@ -2387,8 +2384,7 @@ impl App {
         self.power_mode = power_mode;
     }
 
-    /// Writes data to the platform clipboard, or to the app's own after
-    /// [`App::isolate_clipboard`].
+    /// Writes data to the platform clipboard.
     pub fn write_to_clipboard(&self, item: ClipboardItem) {
         match &self.private_clipboard {
             Some(private) => private.clipboard.write(item),
