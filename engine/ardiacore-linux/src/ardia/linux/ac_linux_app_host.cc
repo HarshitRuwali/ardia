@@ -2347,6 +2347,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (page_xid == 0) {
       return ErrorDict("the browser has no window");
     }
+    const base::ScopedClosureRunner settle = core_.SettleActiveOnceShown();
     TabStripModel* model = browser->GetTabStripModel();
     const int index = model->GetIndexOfWebContents(contents);
     if (index != TabStripModel::kNoTab && index != model->active_index()) {

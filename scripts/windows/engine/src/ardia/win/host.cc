@@ -1023,6 +1023,7 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   if (!::IsWindow(parent)) {
     return Error("no window");
   }
+  const base::ScopedClosureRunner settle = core_.SettleActiveOnceShown();
   if (!Fits(found->second, parent, key)) {
     Browser* page = FreePageFor(
         parent, Profile::FromBrowserContext(contents->GetBrowserContext()),
