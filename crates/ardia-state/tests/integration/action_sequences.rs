@@ -446,7 +446,7 @@ fn closed_entries(s: &BrowserState) -> Vec<EntryId> {
 }
 
 fn unused_ids(s: &BrowserState) -> IdGen {
-    let saved = s.session_json();
+    let saved = format!("{}{:?}", s.session_json(), s.closed);
     let launch = (0..)
         .map(|n| format!("moved{n}"))
         .find(|launch| {
@@ -471,14 +471,6 @@ fn rearranged_as_after(s: &BrowserState, op: &Op) -> Option<Action> {
 fn tidied_into(s: &BrowserState, group: &GroupId, turn: u8) -> Option<Tidied> {
     let group = s.groups.get(group)?;
     let mut order = s.windows.get(&group.window_id)?.tab_ids.clone();
-    let closed: Vec<TabId> = s
-        .closed
-        .tabs
-        .iter()
-        .take(usize::from(turn % 3))
-        .filter_map(|c| c.tab_id.clone())
-        .collect();
-    order.extend(closed.iter().cloned());
     let by = usize::from(turn) % order.len().max(1);
     order.rotate_left(by);
     Some(Tidied {
@@ -487,7 +479,7 @@ fn tidied_into(s: &BrowserState, group: &GroupId, turn: u8) -> Option<Tidied> {
         order,
         homes: group.tab_ids.iter().map(|id| (id.clone(), None)).collect(),
         moved: group.tab_ids.clone(),
-        closed,
+        closed: Vec::new(),
         groups: 1,
     })
 }
@@ -957,10 +949,17 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             let window = window(w)?;
             let listed = &s.windows[&window].tab_ids;
             let tabs = distinct(ts.iter().filter_map(|i| pick(listed, *i)));
+            let moved = listed
+                .iter()
+                .filter(|t| tabs.contains(t))
+                .zip(&tabs)
+                .filter(|(was, now)| was != now)
+                .map(|(_, now)| now.clone())
+                .collect();
             Action::ArrangeTabs {
                 window,
-                moved: tabs.clone(),
                 tabs,
+                moved,
             }
         }
         Op::Rearrange(op) => rearranged_as_after(s, op)?,
@@ -1207,6 +1206,34 @@ fn replay(ops: &[Op]) {
     assert_eq!(once.session_json(), twice.session_json());
 }
 
+const LAYOUT_OPS: [&str; 25] = [
+    "MoveGroupToWindow",
+    "MoveTabsToProfile",
+    "DropTabsInProfile",
+    "DropPinnedRows",
+    "PinTabs",
+    "TidyPins",
+    "MovePage",
+    "GroupTabs",
+    "NewNestedGroup",
+    "DropIntoGroup",
+    "DropIntoSplit",
+    "PutTabInPane",
+    "ReplaceSplitPane",
+    "RemoveEmptySplitPane",
+    "RestackSplit",
+    "ReverseSplit",
+    "LeaveTileFolder",
+    "ArrangeTabs",
+    "Rearrange",
+    "UntidyTabs",
+    "CleanUpTabs",
+    "CloseDuplicateTabs",
+    "RestoreClosed",
+    "PromotePeekBehind",
+    "Dock",
+];
+
 #[derive(Default)]
 struct Reach {
     generated: usize,
@@ -1218,7 +1245,10 @@ struct Reach {
 fn every_generated_op_reaches_the_reducer_and_changes_something() {
     let mut runner = TestRunner::deterministic();
     let sequences = proptest::collection::vec(op(), 1..90);
-    let mut reach: BTreeMap<String, Reach> = BTreeMap::new();
+    let mut reach: BTreeMap<String, Reach> = LAYOUT_OPS
+        .iter()
+        .map(|name| ((*name).to_owned(), Reach::default()))
+        .collect();
     for round in 0..3000 {
         let settled = reach.values().all(|seen| seen.changed > 0);
         if round >= 100 && settled {
