@@ -1,6 +1,6 @@
 use crate::common;
 use crate::common::{World, check_invariants};
-use ardia_state::actions::{Action, GroupPlace};
+use ardia_state::actions::{Action, GroupPlace, PageUpdate};
 use ardia_state::groups;
 use ardia_state::model::{Orientation, TabPin};
 use ardia_state::{GroupId, ProfileId, TabId, WindowId};
@@ -869,5 +869,50 @@ fn a_window_whose_last_tab_moved_to_another_profile_gets_none_back() {
         };
         to_profile(&mut w, tabs, &work, false);
         assert_eq!(urls_in(&w, &moved, &home).len(), 0, "{both_windows}");
+    }
+}
+
+#[test]
+fn a_copy_removed_with_its_own_page_can_be_reopened() {
+    const OWN: &str = "https://own.test/";
+    let show_at = |w: &mut World, win: &WindowId, url: &str| {
+        let tab = w.order(win)[0].clone();
+        w.act(Action::ActivateTab { tab });
+        let tab = w.order(win)[0].clone();
+        w.act(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                url: Some(url.into()),
+                ..Default::default()
+            },
+        });
+        tab
+    };
+    for own in [true, false] {
+        let mut w = World::new();
+        let home = w.default_profile();
+        let work = work_profile(&mut w);
+        let (moved, page) = window_on_page(&mut w);
+        w.set_pin(&page, Some(TabPin::Row));
+        let kept = w.open();
+        if own {
+            w.set_setting("pinnedTabsReopenAtPinnedUrl", false);
+            let copy = show_at(&mut w, &kept, OWN);
+            let blank = w.order(&kept)[1].clone();
+            w.act(Action::ActivateTab { tab: blank });
+            w.act(Action::SleepTabs { tabs: vec![copy] });
+        }
+        let page = show_at(&mut w, &moved, NEWS);
+        assert_eq!(urls_in(&w, &kept, &home), [if own { OWN } else { PAGE }]);
+        to_profile(&mut w, vec![page], &work, false);
+        assert_eq!(urls_in(&w, &moved, &work), [NEWS]);
+        assert!(urls_in(&w, &kept, &home).is_empty());
+        let closed: Vec<_> = w.state.closed.tabs.iter().map(|c| &c.tab.url).collect();
+        assert_eq!(closed, [OWN][..usize::from(own)].to_vec());
+        if own {
+            w.act(Action::ReopenClosed { window: None });
+            assert!(w.state.tabs.values().any(|t| t.url == OWN));
+            check_invariants(&w.state);
+        }
     }
 }

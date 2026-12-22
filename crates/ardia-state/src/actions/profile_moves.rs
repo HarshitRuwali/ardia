@@ -1,3 +1,5 @@
+use super::pin_mirror::is_regular;
+use super::tab_mirror::regular_order;
 use super::*;
 
 type Arrivals = HashMap<(WindowId, u8), TabId>;
@@ -31,6 +33,55 @@ pub(super) fn windows_moved_out(
 }
 
 impl Tx<'_> {
+    pub(super) fn settle_shared_tabs(&mut self, prev: &BrowserState) {
+        let left = if Arc::ptr_eq(&self.s.tabs, &prev.tabs) {
+            Vec::new()
+        } else {
+            windows_moved_out(self.s, prev, &regular_order(self.s))
+        };
+        self.mirror_tabs(prev);
+        if !left.is_empty() {
+            self.keep_pages_left_behind(prev, &left);
+        }
+    }
+
+    fn keep_pages_left_behind(&mut self, prev: &BrowserState, left: &[(ProfileId, WindowId)]) {
+        let parked = self.s.persisted.parked_pins.values();
+        let mut kept: HashSet<&str> = parked
+            .flat_map(|pins| pins.tabs.iter().map(|t| &t.snapshot))
+            .chain(self.s.closed.snapshots())
+            .flat_map(|t| [Some(t.url.as_str()), t.pinned_url.as_deref()])
+            .chain(
+                (self.s.tabs.values())
+                    .flat_map(|t| [Some(t.url.as_str()), t.pinned_url.as_deref()]),
+            )
+            .flatten()
+            .collect();
+        let entries: Vec<ClosedTab> = prev
+            .tabs
+            .values()
+            .filter(|t| left.iter().any(|(profile, _)| *profile == t.profile_id))
+            .filter(|t| is_regular(prev.windows.get(&t.window_id)))
+            .filter(|t| !crate::tabs::is_blank_address(&t.url))
+            .filter(|t| !crate::tabs::is_new_tab_url(&t.url) && kept.insert(&t.url))
+            .map(|t| {
+                let mut page = (**t).clone();
+                page.pin = None;
+                page.pinned_url = None;
+                page.pin_key = None;
+                ClosedTab {
+                    tab_id: Some(t.id.clone()).filter(|id| !self.s.tabs.contains_key(id)),
+                    group: None,
+                    parents: Vec::new(),
+                    ..self.closed_entry(&page, None, false)
+                }
+            })
+            .collect();
+        if !entries.is_empty() {
+            self.closed_mut().push_tabs(entries);
+        }
+    }
+
     pub(super) fn move_tabs_to_profile(
         &mut self,
         tabs: &[TabId],
