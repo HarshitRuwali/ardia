@@ -1061,6 +1061,12 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                 let (was, action) = &asked;
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
+                if let Action::Rearrange { to, .. } = action
+                    && !has_split_across_groups(&w.state, &to.window)
+                {
+                    let landed = to.current(&w.state);
+                    prop_assert_eq!(landed.as_ref(), Some(&**to), "{} missed its target", shown);
+                }
                 if let Some(window) = restored_into
                     && !has_split_across_groups(&w.state, &window)
                     && !has_multiple_splits_with_loose_and_grouped_panes(&w.state, &window)
