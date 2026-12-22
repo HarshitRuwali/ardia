@@ -376,11 +376,13 @@ fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
         let mut moved = (*holder).clone();
         moved.move_to_window(&to);
         moved.move_to_profile(copy.profile_id.clone());
+        moved.take_pin_of(&copy);
         tabs.insert(a.clone(), Arc::new(moved));
         let mut frozen = (*copy).clone();
         take_shown_fields(&mut frozen, &holder);
         frozen.move_to_window(&from);
         frozen.move_to_profile(holder.profile_id.clone());
+        frozen.take_pin_of(&holder);
         next.frozen_count += usize::from(!is_frozen(&copy));
         frozen.page = frozen_on(&copy, &a);
         tabs.insert(b.clone(), Arc::new(frozen));
@@ -851,6 +853,27 @@ pub(crate) mod tests {
             vec![TabId::new("a"), TabId::new("b")]
         );
         assert_eq!(frozen_copies_of(&next, &TabId::new("a")).len(), 1);
+    }
+
+    #[test]
+    fn a_handed_off_page_leaves_each_pin_in_its_own_place() {
+        let mut s = two_windows();
+        let (a, b) = (TabId::new("a"), TabId::new("b"));
+        let tabs = Arc::make_mut(&mut s.tabs);
+        Arc::make_mut(tabs.get_mut(&a).unwrap()).pin = Some(TabPin::Row);
+        let tile = Arc::make_mut(tabs.get_mut(&b).unwrap());
+        tile.pinned_url = Some("https://mail.example.com/home".into());
+        tile.favicon = Some("https://cdn.example/mail.ico".into());
+        tile.remember_pinned_favicon();
+        assert!(tile.pinned_favicon.is_some());
+        let next = swap_pin_page(&s, &b).unwrap().state;
+        for (now, was) in [(&a, &b), (&b, &a)] {
+            let (now, was) = (&next.tabs[now], &s.tabs[was]);
+            assert_eq!(now.window_id, was.window_id);
+            assert_eq!(now.pin, was.pin);
+            assert_eq!(now.pinned_url, was.pinned_url);
+            assert_eq!(now.pinned_favicon, was.pinned_favicon);
+        }
     }
 
     #[test]

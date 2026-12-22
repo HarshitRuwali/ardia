@@ -1,6 +1,6 @@
 use super::pin_mirror::{
     GroupSpec, Item, Section, chain_of, has_duplicates, innermost_pinned, is_regular, key_field,
-    pinned_chain, signature, tree_order, union,
+    pinned_chain, profiles_moved_out, shows_profile, signature, tree_order, union,
 };
 use super::*;
 use crate::tab_share::{family_key, has_own_or_shared_page, shares_tabs};
@@ -733,8 +733,14 @@ impl Tx<'_> {
         if !turned_on && !list_may_differ(self.s, prev) {
             return;
         }
-        let groups_by_profile = by_profile(self.s);
+        let mut groups_by_profile = by_profile(self.s);
         let deduplicated = self.dedupe_lists(prev, &groups_by_profile);
+        for id in regular_order(self.s) {
+            for profile in profiles_moved_out(self.s, prev, &id) {
+                let ids = groups_by_profile.entry(profile).or_default();
+                ids.push(id.clone());
+            }
+        }
         for (profile, ids) in &groups_by_profile {
             if ids.len() < 2 {
                 continue;
@@ -818,7 +824,7 @@ impl Tx<'_> {
             for (i, (id, _)) in sections.iter().enumerate() {
                 if Some(i) == source
                     || want.as_ref().is_some_and(|w| *w == sigs[i])
-                    || !self.s.windows.contains_key(id)
+                    || !shows_profile(self.s, id, profile)
                 {
                     continue;
                 }

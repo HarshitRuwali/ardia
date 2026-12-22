@@ -757,6 +757,31 @@ fn pinned_splits_changed(s: &BrowserState, prev: &BrowserState) -> bool {
         .any(|v| v.tab_ids().iter().any(pinned_pane))
 }
 
+pub(super) fn shows_profile(s: &BrowserState, window: &WindowId, profile: &ProfileId) -> bool {
+    s.windows.get(window).is_some_and(|w| {
+        w.tab_ids
+            .iter()
+            .any(|t| s.tabs.get(t).is_some_and(|t| &t.profile_id == profile))
+    })
+}
+
+pub(super) fn profiles_moved_out(
+    s: &BrowserState,
+    prev: &BrowserState,
+    window: &WindowId,
+) -> Vec<ProfileId> {
+    let mut out = Vec::new();
+    let was = prev.windows.get(window).map_or(&[][..], |w| &w.tab_ids);
+    for t in was.iter().filter_map(|t| prev.tabs.get(t)) {
+        let now = s.tabs.get(&t.id).filter(|now| &now.window_id == window);
+        let moved = now.is_some_and(|now| now.profile_id != t.profile_id);
+        if moved && !out.contains(&t.profile_id) && !shows_profile(s, window, &t.profile_id) {
+            out.push(t.profile_id.clone());
+        }
+    }
+    out
+}
+
 pub(crate) fn pins_may_differ(s: &BrowserState, prev: &BrowserState) -> bool {
     if !Arc::ptr_eq(&s.groups, &prev.groups) || pinned_splits_changed(s, prev) {
         return true;
@@ -1218,6 +1243,9 @@ impl Tx<'_> {
                         .or_default()
                         .push(id.clone());
                 }
+            }
+            for profile in profiles_moved_out(self.s, prev, id) {
+                by_profile.entry(profile).or_default().insert(0, id.clone());
             }
         }
         let mut restores = Vec::new();
