@@ -139,12 +139,14 @@ void ANewTabNobodyUsedDoesNotKeepItsProfile() {
 }
 
 void APageOpenedInTheBackgroundAndNeverShownSleeps() {
-  World w;
-  content::WebContents* page = w.Tab("page");
-  page->kept_by = {4, 22};
-  assert(w.Sleep() == "sleeping" && page->discarded);
+  for (const std::vector<int>& kept_by : {std::vector<int>{4, 22}, {4}, {22}, {}}) {
+    World w;
+    content::WebContents* page = w.Tab("page");
+    page->kept_by = kept_by;
+    assert(w.Sleep() == "sleeping" && page->discarded);
+  }
   World shown;
-  page = shown.Tab("page");
+  content::WebContents* page = shown.Tab("page");
   page->kept_by = {4, 22};
   shown.shown.insert(shown.BrowserOf(page));
   assert(shown.Sleep() == "window" && page->kept_by.size() == 2);
