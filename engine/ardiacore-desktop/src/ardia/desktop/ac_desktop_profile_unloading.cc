@@ -47,6 +47,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/service_worker_external_request_timeout_type.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/activity.h"
 #include "extensions/browser/extension_registry.h"
@@ -222,6 +223,14 @@ bool ShowsPostedDocument(content::WebContents* contents) {
   return shown && shown->GetHasPostData();
 }
 
+bool Discard(content::WebContents* contents) {
+  auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
+      contents);
+  return unit &&
+         unit->DiscardTab(::mojom::LifecycleUnitDiscardReason::EXTERNAL) &&
+         contents->WasDiscarded();
+}
+
 using IdleBrowsers = std::vector<base::WeakPtr<BrowserWindowInterface>>;
 
 struct IdleProfile {
@@ -307,6 +316,7 @@ std::optional<std::string> SleepIdleProfile(
     if (!ardia::CanKeepTabHistory(page)) {
       return "history";
     }
+    page->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
     if (!DesktopTabSleepsOrCanSleep(page, false)) {
       return "page";
     }
@@ -361,6 +371,9 @@ bool DesktopTabSleepsOrCanSleep(content::WebContents* contents, bool sleep) {
   if (contents->WasDiscarded()) {
     return true;
   }
+  if (observer && observer->OnlyShowedOpeningBlank()) {
+    return !sleep || Discard(contents);
+  }
   if (contents->NeedToFireBeforeUnload() || ShowsPostedDocument(contents) ||
       !PerformanceManager::IsAvailable()) {
     return false;
@@ -389,14 +402,7 @@ bool DesktopTabSleepsOrCanSleep(content::WebContents* contents, bool sleep) {
   if (!eligible && !only_its_strips_active_tab) {
     return false;
   }
-  if (!sleep) {
-    return true;
-  }
-  auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
-      contents);
-  return unit &&
-         unit->DiscardTab(::mojom::LifecycleUnitDiscardReason::EXTERNAL) &&
-         contents->WasDiscarded();
+  return !sleep || Discard(contents);
 }
 
 std::optional<std::string> DesktopProfileHeldOpenBy(Profile* profile) {

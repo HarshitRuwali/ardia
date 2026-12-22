@@ -238,6 +238,7 @@ struct NavigationController {
   NavigationEntry* GetLastCommittedEntry() { return &entry; }
   NavigationEntry entry;
 };
+enum class Visibility { HIDDEN, OCCLUDED, VISIBLE };
 class WebContents {
  public:
   explicit WebContents(Profile* profile) : profile_(profile) {}
@@ -245,6 +246,9 @@ class WebContents {
   NavigationController& GetController() { return controller; }
   bool WasDiscarded() const { return discarded; }
   bool NeedToFireBeforeUnload() const { return before_unload; }
+  void UpdateWebContentsVisibility(Visibility visibility) {
+    if (visibility == Visibility::HIDDEN) std::erase(kept_by, 4);
+  }
   base::WeakPtr<WebContents> GetWeakPtr() { return weak_.GetWeakPtr(); }
   NavigationController controller;
   bool discarded = false;
@@ -278,7 +282,7 @@ struct PerformanceManager {
   }
 };
 namespace policies {
-enum class CannotDiscardReason { kAudible = 5, kCapturingAudio = 16, kActiveTab = 22, kFormInteractions = 26 };
+enum class CannotDiscardReason { kVisible = 4, kAudible = 5, kNotWebOrInternal = 10, kCapturingAudio = 16, kActiveTab = 22, kFormInteractions = 26 };
 enum class CanDiscardResult { kEligible, kProtected };
 struct DiscardEligibilityPolicy {
   enum class DiscardReason { PROACTIVE };
@@ -454,6 +458,7 @@ class DesktopTabObserver {
   static int TabIdOf(content::WebContents*) { return 1; }
   const std::string& key() const { return key_; }
   bool closing_after_unload() const { return closing; }
+  bool OnlyShowedOpeningBlank() const { return only_blank; }
   bool closed_by_host() const { return closed_by_host_; }
   void set_closed_by_host() { closed_by_host_ = true; }
   void ReleaseKey(bool notify_close = false) {
@@ -463,6 +468,7 @@ class DesktopTabObserver {
   static inline std::vector<std::string> closes;
   std::string key_;
   bool closing = false;
+  bool only_blank = false;
   bool closed_by_host_ = false;
 };
 

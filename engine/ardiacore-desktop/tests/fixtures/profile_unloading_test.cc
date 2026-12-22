@@ -123,6 +123,33 @@ void ATabThatOnlyJustFellAsleepSettlesFirst() {
   assert(w.Sleep() == "ready");
 }
 
+void ANewTabNobodyUsedDoesNotKeepItsProfile() {
+  World w;
+  content::WebContents* page = w.Tab("new tab");
+  page->history_saved = true;
+  page->kept_by = {4, 10, 22};
+  assert(w.Sleep() == "page" && !page->discarded);
+  Observer::FromWebContents(page)->only_blank = true;
+  assert(w.Sleep() == "sleeping" && page->discarded);
+  assert(w.Sleep() == "ready" && w.core.UnloadTabKeepingHistory(page) && w.Unload() == "pending");
+  World closing;
+  page = closing.Tab("new tab");
+  Observer::FromWebContents(page)->only_blank = Observer::FromWebContents(page)->closing = true;
+  assert(closing.Sleep() == "page" && !page->discarded);
+}
+
+void APageOpenedInTheBackgroundAndNeverShownSleeps() {
+  World w;
+  content::WebContents* page = w.Tab("page");
+  page->kept_by = {4, 22};
+  assert(w.Sleep() == "sleeping" && page->discarded);
+  World shown;
+  page = shown.Tab("page");
+  page->kept_by = {4, 22};
+  shown.shown.insert(shown.BrowserOf(page));
+  assert(shown.Sleep() == "window" && page->kept_by.size() == 2);
+}
+
 void AProfileWithNoTabsIsReleasedAtOnce() {
   World w;
   assert(w.Sleep() == "ready" && w.Unload() == "released" && !w.Loaded());
@@ -328,6 +355,8 @@ void AProfileThatNeverLeftIsNotHeld() {
 int main() {
   AnIdleProfileSleepsThenUnloadsWithItsHistory();
   ATabThatOnlyJustFellAsleepSettlesFirst();
+  ANewTabNobodyUsedDoesNotKeepItsProfile();
+  APageOpenedInTheBackgroundAndNeverShownSleeps();
   AProfileWithNoTabsIsReleasedAtOnce();
   WhatKeepsAProfile();
   AKeepThatStartsAfterTheTabsUnloadedKeepsTheProfile();
