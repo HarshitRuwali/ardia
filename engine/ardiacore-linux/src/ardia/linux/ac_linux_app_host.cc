@@ -198,6 +198,8 @@ extern bool (*g_ardia_show_tab_for_extension)(content::WebContents*,
                                               base::OnceClosure);
 extern bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*,
                                                bool activate);
+extern bool (*g_ardia_linux_off_the_record_navigation)(content::WebContents*,
+                                                       const GURL&);
 
 namespace ardiacore {
 
@@ -646,6 +648,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
                                          bool activate) {
       return TheHost().PresentsHostedPage(browser, activate);
     };
+    g_ardia_linux_off_the_record_navigation = [](content::WebContents* contents,
+                                                 const GURL& url) {
+      return TheHost().OpenLinkPrivately(contents, url);
+    };
 
     if (!browser_observation_.IsObserving()) {
       browser_observation_.Observe(GlobalBrowserCollection::GetInstance());
@@ -785,6 +791,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_tab_shown = nullptr;
     g_ardia_show_tab_for_extension = nullptr;
     g_ardia_linux_present_companion = nullptr;
+    g_ardia_linux_off_the_record_navigation = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   }
 
@@ -1614,6 +1621,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_tab_shown = nullptr;
     g_ardia_show_tab_for_extension = nullptr;
     g_ardia_linux_present_companion = nullptr;
+    g_ardia_linux_off_the_record_navigation = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
     if (!ui_task_runner_) {
       return;
@@ -1825,6 +1833,26 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        : extension_tab_shows_.find(latest->second);
     return pending == extension_tab_shows_.end() ? hosted.shown
                                                  : pending->second.first;
+  }
+
+  bool OpenLinkPrivately(content::WebContents* contents, const GURL& url) {
+    if (!contents || !url.is_valid() ||
+        contents->GetBrowserContext()->IsOffTheRecord()) {
+      return false;
+    }
+    AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+    if (observer && !observer->key().empty()) {
+      observer->Send("openWindow", base::DictValue()
+                                       .Set("url", url.spec())
+                                       .Set("disposition", "incognito")
+                                       .Set("userGesture", true));
+      return true;
+    }
+    Emit("bridge", base::DictValue()
+                       .Set("event", "openWindow")
+                       .Set("private", true)
+                       .Set("urls", base::ListValue().Append(url.spec())));
+    return true;
   }
 
   bool ShowTabForExtension(content::WebContents* contents,
