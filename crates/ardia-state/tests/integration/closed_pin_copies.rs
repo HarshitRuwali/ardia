@@ -58,6 +58,15 @@ impl Copies {
         tab
     }
 
+    fn go(&mut self, at: usize, page: &str) {
+        let tab = self.tab(at);
+        let update = PageUpdate {
+            url: Some(page.into()),
+            ..PageUpdate::default()
+        };
+        self.w.act(Action::UpdatePage { tab, update });
+    }
+
     fn sleep(&mut self, at: usize) {
         let tab = self.tab(at);
         let order = self.w.order(&self.windows[at]);
@@ -252,12 +261,7 @@ fn a_copy_nobody_opened_at_the_saved_address_adds_no_entry() {
     let copy = &c.w.state.tabs[&c.tab(1)];
     assert_eq!(copy.url, X);
     assert_eq!(copy.pinned_url.as_deref(), Some(X));
-    let tab = c.tab(0);
-    let update = PageUpdate {
-        url: Some(Z.into()),
-        ..PageUpdate::default()
-    };
-    c.w.act(Action::UpdatePage { tab, update });
+    c.go(0, Z);
     c.close(0);
     assert_eq!(c.recorded(), recorded(&[Z], &[]));
 }
@@ -267,9 +271,13 @@ fn a_copys_page_comes_back_without_the_pins_saved_address() {
     let mut c = Copies::holding(&[X]);
     let second = c.w.open();
     c.windows.push(second);
-    let copy = c.visit(1, Y);
+    let copy = c.tab(1);
+    c.w.act(Action::ActivateTab { tab: copy.clone() });
+    c.go(1, Y);
     c.sleep(1);
-    assert_eq!(c.w.state.tabs[&copy].pinned_url.as_deref(), Some(X));
+    let held = &c.w.state.tabs[&copy];
+    assert_eq!(held.url, Y);
+    assert_eq!(held.pinned_url.as_deref(), Some(X));
     c.close(0);
     assert_eq!(c.recorded(), recorded(&[X], &[Y]));
     assert_eq!(c.w.state.closed.tabs[0].tab.pinned_url, None);
