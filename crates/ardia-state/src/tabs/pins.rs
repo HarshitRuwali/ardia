@@ -70,7 +70,7 @@ impl Tab {
     }
 
     pub(crate) fn take_pin_of(&mut self, other: &Tab) {
-        if self.pin != other.pin {
+        if self.pin != other.pin || self.pinned_url != other.pinned_url {
             self.pinned_favicon = other.pinned_favicon.clone();
         }
         self.pin = other.pin.clone();

@@ -857,22 +857,26 @@ pub(crate) mod tests {
 
     #[test]
     fn a_handed_off_page_leaves_each_pin_in_its_own_place() {
-        let mut s = two_windows();
-        let (a, b) = (TabId::new("a"), TabId::new("b"));
-        let tabs = Arc::make_mut(&mut s.tabs);
-        Arc::make_mut(tabs.get_mut(&a).unwrap()).pin = Some(TabPin::Row);
-        let tile = Arc::make_mut(tabs.get_mut(&b).unwrap());
-        tile.pinned_url = Some("https://mail.example.com/home".into());
-        tile.favicon = Some("https://cdn.example/mail.ico".into());
-        tile.remember_pinned_favicon();
-        assert!(tile.pinned_favicon.is_some());
-        let next = swap_pin_page(&s, &b).unwrap().state;
-        for (now, was) in [(&a, &b), (&b, &a)] {
-            let (now, was) = (&next.tabs[now], &s.tabs[was]);
-            assert_eq!(now.window_id, was.window_id);
-            assert_eq!(now.pin, was.pin);
-            assert_eq!(now.pinned_url, was.pinned_url);
-            assert_eq!(now.pinned_favicon, was.pinned_favicon);
+        for (pin, host) in [(TabPin::Row, "mail.test"), (TabPin::TILE, "chat.test")] {
+            let mut s = two_windows();
+            let (a, b) = (TabId::new("a"), TabId::new("b"));
+            for (id, pin, host) in [(&a, pin, host), (&b, TabPin::TILE, "mail.test")] {
+                let tab = Arc::make_mut(Arc::make_mut(&mut s.tabs).get_mut(id).unwrap());
+                tab.pin = Some(pin);
+                tab.pinned_url = Some(format!("https://{host}/"));
+                tab.pinned_favicon = Some(Arc::new(crate::tabs::PinnedFavicon {
+                    host: host.into(),
+                    icon: Some(format!("https://{host}/{}.ico", id.as_str())),
+                }));
+            }
+            let next = swap_pin_page(&s, &b).unwrap().state;
+            for (now, was) in [(&a, &b), (&b, &a)] {
+                let (now, was) = (&next.tabs[now], &s.tabs[was]);
+                assert_eq!(now.window_id, was.window_id);
+                assert_eq!(now.pin, was.pin);
+                assert_eq!(now.pinned_url, was.pinned_url);
+                assert_eq!(now.pinned_favicon, was.pinned_favicon);
+            }
         }
     }
 
@@ -1029,7 +1033,7 @@ pub(crate) mod tests {
         let holder = Arc::make_mut(Arc::make_mut(&mut s.tabs).get_mut(&a).unwrap());
         holder.pinned_url = Some("https://other.example/".into());
         let (changed, _) = handed_off(&s, &b).unwrap();
-        assert!(changed.tabs[&a].pinned_favicon.is_none());
+        assert_eq!(changed.tabs[&a].pinned_favicon.as_ref(), Some(&home));
         assert!(changed.tabs[&b].pinned_favicon.is_none());
     }
 
