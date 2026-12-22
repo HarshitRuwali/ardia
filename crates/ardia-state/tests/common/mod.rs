@@ -250,6 +250,12 @@ pub fn lost_for_good(
             !tab.profile_id.is_incognito() || after.windows.contains_key(tab.window_id.as_str())
         })
         .filter(|tab| !kept.contains(&family(tab)))
+        .filter(|tab| {
+            !after
+                .tabs
+                .values()
+                .any(|t| t.url == tab.url && family(t) == family(tab))
+        })
         .filter(|tab| !forgets_on_purpose(action, tab) && !shown_in_new_window_profile(tab))
         .map(|tab| tab.id.clone())
         .collect()

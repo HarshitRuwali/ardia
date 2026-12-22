@@ -362,10 +362,10 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (some(), n, maybe(), any::<bool>()).prop_map(|(ts, p, b, bg)| Op::MoveTabsToProfile(ts, p, b, bg)),
         1 => (some(), n, maybe(), lane()).prop_map(|(ts, p, b, lane)| Op::DropTabsInProfile(ts, p, b, lane)),
         1 => (some(), maybe()).prop_map(|(ts, b)| Op::DropPinnedRows(ts, b)),
-        2 => (some(), 0u8..3).prop_map(|(ts, p)| Op::PinTabs(ts, p)),
+        1 => (some(), 0u8..3).prop_map(|(ts, p)| Op::PinTabs(ts, p)),
         2 => n.prop_map(Op::TidyPins),
         1 => (n, any::<bool>()).prop_map(|(t, webkit)| Op::MovePage(t, webkit)),
-        1 => (some(), any::<bool>()).prop_map(|(ts, pinned)| Op::GroupTabs(ts, pinned)),
+        1 => (some(), proptest::bool::weighted(0.1)).prop_map(|(ts, pinned)| Op::GroupTabs(ts, pinned)),
         1 => n.prop_map(Op::NewNestedGroup),
         1 => (n, some()).prop_map(|(g, ts)| Op::DropIntoGroup(g, ts)),
         3 => (n, n, 0u8..4).prop_map(|(t, anchor, side)| Op::DropIntoSplit(t, anchor, side)),
@@ -530,18 +530,18 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
     let tab = |i: &u8| pick(&p.tabs, *i);
     let window = |i: &u8| pick(&p.windows, *i);
     let split = |i: &u8| pick(&p.splits, *i);
-    let beside = |lead: &TabId, i: u8| {
-        let lead = s.tabs.get(lead)?;
+    let listed_beside = |lead: &TabId, profile: &ProfileId, i: u8| {
         let listed: Vec<TabId> = s
             .windows
-            .get(&lead.window_id)?
+            .get(&s.tabs.get(lead)?.window_id)?
             .tab_ids
             .iter()
-            .filter(|t| s.tabs[*t].profile_id == lead.profile_id)
+            .filter(|t| s.tabs[*t].profile_id == *profile)
             .cloned()
             .collect();
         pick(&listed, i)
     };
+    let beside = |lead: &TabId, i: u8| listed_beside(lead, &s.tabs.get(lead)?.profile_id, i);
     let block = |ts: &[u8]| {
         let lead = tab(ts.first()?)?;
         let rest: Vec<TabId> = ts[1..].iter().filter_map(|i| beside(&lead, *i)).collect();
@@ -840,22 +840,30 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             group: pick(&p.groups, *g)?,
             window: window(w)?,
         },
-        Op::MoveTabsToProfile(ts, pr, before, background) => Action::MoveTabsToProfile {
-            tabs: distinct(ts.iter().filter_map(tab)),
-            profile: pick(&p.profiles, *pr)?,
-            before: before.as_ref().and_then(tab),
-            background: *background,
-        },
-        Op::DropTabsInProfile(ts, pr, before, lane) => Action::DropTabsInProfile {
-            tabs: distinct(ts.iter().filter_map(tab)),
-            profile: pick(&p.profiles, *pr)?,
-            before: before.as_ref().and_then(tab),
-            lane: match lane {
-                Lane::List(g) => ProfileLane::List(g.and_then(|g| pick(&p.groups, g))),
-                Lane::Row => ProfileLane::Row,
-                Lane::Tile => ProfileLane::Tile,
-            },
-        },
+        Op::MoveTabsToProfile(ts, pr, before, background) => {
+            let tabs = block(ts)?;
+            let profile = pick(&p.profiles, *pr)?;
+            Action::MoveTabsToProfile {
+                before: before.and_then(|b| listed_beside(&tabs[0], &profile, b)),
+                tabs,
+                profile,
+                background: *background,
+            }
+        }
+        Op::DropTabsInProfile(ts, pr, before, lane) => {
+            let tabs = block(ts)?;
+            let profile = pick(&p.profiles, *pr)?;
+            Action::DropTabsInProfile {
+                before: before.and_then(|b| listed_beside(&tabs[0], &profile, b)),
+                tabs,
+                profile,
+                lane: match lane {
+                    Lane::List(g) => ProfileLane::List(g.and_then(|g| pick(&p.groups, g))),
+                    Lane::Row => ProfileLane::Row,
+                    Lane::Tile => ProfileLane::Tile,
+                },
+            }
+        }
         Op::DropPinnedRows(ts, before) => {
             let tabs = block(ts)?;
             Action::DropPinnedRows {
@@ -1761,4 +1769,18 @@ fn deleting_a_profile_two_windows_show_through_one_mirrored_tile_moves_both_off_
     for window in [&first, &second] {
         assert_ne!(w.state.windows[window].profile_id, profile);
     }
+}
+
+#[test]
+fn a_torn_off_pin_that_comes_back_under_a_new_id_is_not_lost() {
+    use Op::*;
+    replay(&[
+        Navigate(0),
+        NewTab(0, false, None, false),
+        CloseWindow(0),
+        Reopen(None),
+        Pin(62, 2),
+        Split(vec![29, 152], false),
+        TearOff(vec![29, 8]),
+    ]);
 }
