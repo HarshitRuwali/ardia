@@ -16,7 +16,7 @@ use ardia_state::windows::WindowKind;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -1357,51 +1357,72 @@ fn replay(ops: &[Op]) {
     keeps_the_state_consistent(ops).unwrap();
 }
 
-const LAYOUT_OPS: [&str; 25] = [
-    "MoveGroupToWindow",
-    "MoveTabsToProfile",
-    "DropTabsInProfile",
-    "DropPinnedRows",
-    "PinTabs",
-    "TidyPins",
-    "MovePage",
-    "GroupTabs",
-    "NewNestedGroup",
-    "DropIntoGroup",
-    "DropIntoSplit",
-    "PutTabInPane",
-    "ReplaceSplitPane",
-    "RemoveEmptySplitPane",
-    "RestackSplit",
-    "ReverseSplit",
-    "LeaveTileFolder",
-    "ArrangeTabs",
-    "Rearrange",
-    "UntidyTabs",
-    "CleanUp",
-    "CloseDuplicates",
-    "RestoreClosed",
-    "PromotePeekBehind",
-    "Dock",
-];
+macro_rules! classify_actions {
+    (
+        generated { $($generated:ident)* }
+        generated_but_never_saved { $($unsaved:ident)* }
+        layout_without_an_op { $($missing:ident)* }
+        not_layout { $($other:ident)* }
+    ) => {
+        const GENERATED: &[&str] = &[$(stringify!($generated)),*];
 
-#[derive(Default)]
-struct Reach {
-    refused: usize,
-    changed: usize,
+        fn generated_name(action: &Action) -> Option<&'static str> {
+            match action {
+                $(Action::$generated { .. } => Some(stringify!($generated)),)*
+                $(Action::$unsaved { .. })|* => None,
+                $(Action::$missing { .. })|* => None,
+                $(Action::$other { .. })|* => None,
+            }
+        }
+    };
+}
+
+classify_actions! {
+    generated {
+        OpenWindow CloseWindow TearOffTabs OpenLastWindowOrNew FocusWindow Dock SwitchProfile
+        PromoteLittleArdia NewTab ActivateTab SelectTabAt CycleTab CloseTabs CloseSyncedTabs
+        CloseTabsClosedElsewhere ForgetTabs ReopenClosed RestoreClosed RestoreLayout
+        ClearRecentlyClosed MoveTab MoveTabs SetPin DropPinnedRows PinTabs MoveTabsToProfile
+        DropTabsInProfile MovePage Navigate UpdatePage SleepTabs DuplicateTab SetPinnedUrl
+        ClearUnpinned CloseDuplicateTabs ArrangeTabs CleanUpTabs TidyTabs TidyPins UntidyTabs
+        Rearrange UndoClear CreateGroup GroupTabs UpdateGroup AddToGroup DropIntoGroup
+        RemoveFromGroups Ungroup CloseGroup DeleteGroup DuplicateGroup NewNestedGroup
+        MoveGroupToWindow MoveGroupToProfile SplitTabs OpenSplitPane RemoveFromSplit Unsplit
+        SwapPanes ResizeSplit RestackSplit FlipSplit ReverseSplit FocusPane MovePane
+        DropIntoSplit SplitLinkTab MoveGroup AddToTileFolder LeaveTileFolder ReplaceSplitPane
+        PutTabInPane RemoveEmptySplitPane CreateProfile DeleteProfile UpdateSettings PromotePeek
+        PromotePeekBehind
+    }
+    generated_but_never_saved {
+        OpenPeek ClosePeek UpsertDownload ClearDownloads
+    }
+    layout_without_an_op {
+        OpenBackgroundWindow CancelFreshTab UnloadTopApp PopOutTopApp SelectTabs RemoveClosedPin
+        RenameTileFolder CreateProfileAs OpenInContainer MoveTabToContainer ReorderProfiles
+        OpenPeekAt
+    }
+    not_layout {
+        SetWindowFrame SetFullScreen ToggleSidebar SetSidebarPeeking SetLastTabKeepsWindow
+        SetTabLayout RenameTab SetTileLetters SetTabLiveItem SetTabIcon SetMuted SetSiteMuted
+        SetZoom SetEngine MarkPageMade RequestAgain SetPrompts ForgetPages ReturnToPinnedUrl
+        ToggleReopenAtPinnedUrl SetSyncMark RememberFolderLooks ForgetFolderLooks
+        ForgetSyncRetired UpdateProfile ShareProfileData CreateContainer UpdateContainer
+        DeleteContainer ApplySyncedSettings InferSettings SetShortcut ResetShortcut SetFind
+        SetPopover SetCommandBar PushToast DismissToast RemoveDownload NoteEngineDownloadsListed
+        ForgetEngineRemovals RecordVisit UpdateVisit RemoveHistory RemoveHistoryPages
+        ClearHistory RecordTypedRedirect ReplaceHistory AddBookmark RemoveBookmark MoveBookmark
+        SetAirTraffic RenameBookmark UpdateBookmark AddBookmarkFolder AddBookmarkAt
+        MoveBookmarks RemoveBookmarks RestoreBookmarks
+    }
 }
 
 #[test]
-fn every_layout_op_is_generated_and_changes_the_saved_session() {
+fn every_generated_action_changes_the_saved_session() {
     let mut runner = TestRunner::deterministic();
     let sequences = proptest::collection::vec(op(), 1..90);
-    let mut reach: BTreeMap<String, Reach> = LAYOUT_OPS
-        .iter()
-        .map(|name| ((*name).to_owned(), Reach::default()))
-        .collect();
-    for round in 0..3000 {
-        let settled = reach.values().all(|seen| seen.changed > 0);
-        if round >= 100 && settled {
+    let mut unseen: BTreeSet<&str> = GENERATED.iter().copied().collect();
+    for _ in 0..3000 {
+        if unseen.is_empty() {
             break;
         }
         let ops = sequences.new_tree(&mut runner).expect("ops").current();
@@ -1411,33 +1432,21 @@ fn every_layout_op_is_generated_and_changes_the_saved_session() {
             let Some(action) = action(&w.state, op) else {
                 continue;
             };
-            let shown = format!("{op:?}");
-            let name = shown.split(['(', ' ']).next().unwrap_or_default();
-            let Some(seen) = reach.get_mut(name) else {
-                let _ = w.try_act(action);
-                continue;
-            };
-            let before = w.state.session_json();
-            match w.try_act(action) {
-                Ok(_) => seen.changed += usize::from(w.state.session_json() != before),
-                Err(_) => seen.refused += 1,
+            let watched = generated_name(&action)
+                .filter(|name| unseen.contains(name))
+                .map(|name| (name, w.state.session_json()));
+            let applied = w.try_act(action).is_ok();
+            if let Some((name, before)) = watched
+                && applied
+                && w.state.session_json() != before
+            {
+                unseen.remove(name);
             }
         }
     }
-    for (name, seen) in &reach {
-        println!(
-            "{name}: {} refused, {} changed the session",
-            seen.refused, seen.changed
-        );
-    }
-    let inert: Vec<&String> = reach
-        .iter()
-        .filter(|(_, seen)| seen.changed == 0)
-        .map(|(name, _)| name)
-        .collect();
     assert!(
-        inert.is_empty(),
-        "these ops never change anything: {inert:?}"
+        unseen.is_empty(),
+        "these actions never change the saved session: {unseen:?}"
     );
 }
 
