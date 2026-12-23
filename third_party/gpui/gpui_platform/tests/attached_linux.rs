@@ -1697,6 +1697,7 @@ mod linux_host {
                 window.set_focused_native_view(Some(id));
                 host.pump_for(Duration::from_millis(50));
                 assert_eq!(focus(), page, "the page has the keys");
+                window.leave_keys_to_pointer(leaves_keys);
                 if destroyed {
                     engine.destroy_window(page).unwrap();
                     engine.sync().unwrap();
@@ -1706,7 +1707,6 @@ mod linux_host {
                 }
                 drop(attachment);
                 gpui_hears_a_key("a detached page gives its keys back");
-                window.leave_keys_to_pointer(leaves_keys);
                 window.set_focused_native_view(None);
                 gpui_hears_a_key("and GPUI keeps them");
                 window.leave_keys_to_pointer(false);
@@ -1719,24 +1719,31 @@ mod linux_host {
         let other_app = create_page(engine);
         engine.map_window(other_app).unwrap();
         engine.sync().unwrap();
-        let (page, attachment) = show_page(NativeViewId::for_test(30));
-        window.set_focused_native_view(Some(NativeViewId::for_test(30)));
-        host.pump_for(Duration::from_millis(50));
-        assert_eq!(focus(), page, "the page has the keys");
-        focus_window(host, engine, other_app);
-        assert_eq!(focus(), other_app, "until another app takes them");
-        engine.destroy_window(page).unwrap();
-        engine.sync().unwrap();
-        host.pump_for(Duration::from_millis(50));
-        assert_eq!(
-            focus(),
-            other_app,
-            "a destroyed page leaves another app's keys alone"
-        );
-        drop(attachment);
-        window.set_focused_native_view(None);
-        host.pump_for(Duration::from_millis(50));
-        assert_eq!(focus(), other_app, "and so does detaching it");
+        for (round, destroyed) in [(30, true), (31, false)] {
+            focus_window(host, engine, xid);
+            let id = NativeViewId::for_test(round);
+            let (page, attachment) = show_page(id);
+            window.set_focused_native_view(Some(id));
+            host.pump_for(Duration::from_millis(50));
+            assert_eq!(focus(), page, "the page has the keys");
+            focus_window(host, engine, other_app);
+            assert_eq!(focus(), other_app, "until another app takes them");
+            if destroyed {
+                engine.destroy_window(page).unwrap();
+                engine.sync().unwrap();
+                host.pump_for(Duration::from_millis(50));
+                assert_eq!(focus(), other_app, "which keeps them past a destroyed page");
+            }
+            drop(attachment);
+            host.pump_for(Duration::from_millis(50));
+            assert_eq!(focus(), other_app, "and past a detached one");
+            window.set_focused_native_view(None);
+            host.pump_for(Duration::from_millis(50));
+            assert_eq!(focus(), other_app, "and past GPUI's own focus change");
+            if !destroyed {
+                engine.destroy_window(page).unwrap();
+            }
+        }
         engine.destroy_window(other_app).unwrap();
         focus_window(host, engine, root);
         drop(window);
