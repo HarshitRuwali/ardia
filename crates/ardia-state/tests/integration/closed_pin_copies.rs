@@ -467,3 +467,43 @@ fn pinning_a_tab_onto_a_pin_with_its_key_records_the_page_it_gives_up() {
     let closed = w.state.closed.tabs.iter().map(|c| c.tab.url.as_str());
     assert_eq!(closed.collect::<Vec<_>>(), [Y]);
 }
+
+#[test]
+fn after_a_restart_letting_go_of_a_blank_copy_keeps_the_page_of_the_other_one() {
+    let actions: [fn(&Copies) -> Action; 5] = [
+        |c| Action::Ungroup {
+            group: c.group(1).expect("a group"),
+        },
+        |c| Action::UpdateGroup {
+            group: c.group(1).expect("a group"),
+            patch: GroupPatch {
+                pinned: Some(false),
+                ..GroupPatch::default()
+            },
+        },
+        |c| Action::RemoveFromGroups {
+            tabs: vec![c.tab(1)],
+        },
+        |c| Action::CloseGroup {
+            group: c.group(1).expect("a group"),
+        },
+        |c| Action::DeleteGroup {
+            group: c.group(1).expect("a group"),
+        },
+    ];
+    for action in actions {
+        let mut c = Copies::of(2);
+        let held = c.visit(0, X);
+        let start = c.w.order(&c.windows[0]).pop().expect("a tab");
+        c.w.act(Action::ActivateTab { tab: start });
+        c.w.state = reloaded(&c.w.state, c.w.now);
+        assert!(!c.w.state.tabs[&held].page.has_page(), "not loaded yet");
+        assert_eq!(c.w.state.tabs[&c.tab(1)].url, "");
+        let action = action(&c);
+        c.act(action.clone());
+        let (group, tabs) = c.recorded();
+        let open = c.w.state.tabs.values().filter(|t| t.url == X).count();
+        let listed = [group, tabs].concat();
+        assert_eq!((open, listed), (0, vec![X.to_owned()]), "{action:?}");
+    }
+}
