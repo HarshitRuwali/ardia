@@ -8,7 +8,7 @@ use ardia_state::saved_layout::{
     LayoutFolder, LayoutGroup, LayoutPin, LayoutSlot, LayoutSplit, LayoutTab, SavedLayout,
 };
 use ardia_state::settings::{AfterClosingTab, NewTabPosition, SettingsPatch};
-use ardia_state::splits::{PaneDirection, SplitSide, SplitSlot};
+use ardia_state::splits::{PaneDirection, SplitSide, SplitSlot, SplitView};
 use ardia_state::state::BrowserState;
 use ardia_state::tabs::is_new_tab_url;
 use ardia_state::tidy::{Tidied, TidyScope, can_tidy_pins};
@@ -1062,7 +1062,7 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
                 if let Action::Rearrange { to, .. } = action
-                    && !has_split_across_groups(&w.state, &to.window)
+                    && !arranges_a_split_across_groups(&w.state, to)
                 {
                     let landed = to.current(&w.state);
                     prop_assert_eq!(landed.as_ref(), Some(&**to), "{} missed its target", shown);
@@ -1209,18 +1209,26 @@ fn restores_each_window_unchanged(ops: &[Op]) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+fn joins_two_groups(state: &BrowserState, split: &SplitView) -> bool {
+    let panes = split.tab_ids();
+    let mut groups = panes.iter().filter_map(|id| state.group_of(id.as_str()));
+    groups
+        .next()
+        .is_some_and(|first| groups.any(|g| g.id != first.id))
+}
+
 fn has_split_across_groups(state: &BrowserState, window: &WindowId) -> bool {
     state
         .splits
         .values()
-        .filter(|s| s.window_id == *window)
-        .any(|s| {
-            let panes = s.tab_ids();
-            let mut groups = panes.iter().filter_map(|id| state.group_of(id.as_str()));
-            groups
-                .next()
-                .is_some_and(|first| groups.any(|g| g.id != first.id))
-        })
+        .any(|s| s.window_id == *window && joins_two_groups(state, s))
+}
+
+fn arranges_a_split_across_groups(state: &BrowserState, to: &Arrangement) -> bool {
+    to.tabs
+        .iter()
+        .filter_map(|t| state.split_of(t.id.as_str()))
+        .any(|split| joins_two_groups(state, split))
 }
 
 fn no_order_keeps_groups_whole(state: &BrowserState, window: &WindowId) -> bool {
