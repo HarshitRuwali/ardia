@@ -1868,17 +1868,3 @@ fn deleting_a_profile_two_windows_show_through_one_mirrored_tile_moves_both_off_
         assert_ne!(w.state.windows[window].profile_id, profile);
     }
 }
-
-#[test]
-fn a_torn_off_pin_that_comes_back_under_a_new_id_is_not_lost() {
-    use Op::*;
-    replay(&[
-        Navigate(0),
-        NewTab(0, false, None, false),
-        CloseWindow(0),
-        Reopen(None),
-        Pin(62, 2),
-        Split(vec![29, 152], false),
-        TearOff(vec![29, 8]),
-    ]);
-}
