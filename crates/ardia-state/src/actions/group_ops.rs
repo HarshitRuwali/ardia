@@ -450,7 +450,10 @@ impl Tx<'_> {
                         .collect(),
                 })
                 .collect();
-            let engine_ids = pages.iter().map(|t| t.history_key().to_string()).collect();
+            let engine_ids = pages
+                .iter()
+                .map(|t| self.page_owner(t).history_key().to_string())
+                .collect();
             let entry = ClosedGroup {
                 kind: crate::closed::ClosedKind::Group,
                 id: self.ids.entry("cg"),
