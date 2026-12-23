@@ -1821,6 +1821,7 @@ mod tests {
         fn devtools_tool_step_reaches_the_engine_and_resets_on_close(
             cx: &mut gpui::TestAppContext,
         ) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             use ardia_engine::{BrowserEngine, TabCommand, mock::MockCall};
             use ardia_ui::DevToolsTool::{Console, Network};
 
@@ -1936,6 +1937,7 @@ mod tests {
 
         #[gpui::test]
         fn menu_copy_url_copies_the_clean_link_like_the_shortcut(cx: &mut gpui::TestAppContext) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, window) = opened(cx);
             app.dispatch_action(Action::NewTab {
                 window,
@@ -1955,6 +1957,7 @@ mod tests {
         fn menu_copy_url_in_little_ardia_copies_the_clean_link_and_toasts(
             cx: &mut gpui::TestAppContext,
         ) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, _) = opened(cx);
             let little = app
                 .dispatch_action(Action::OpenWindow {
@@ -1997,6 +2000,7 @@ mod tests {
 
         #[gpui::test]
         fn menu_copy_url_copies_the_peek_over_the_tab_under_it(cx: &mut gpui::TestAppContext) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, window) = opened(cx);
             let source = app
                 .dispatch_action(Action::NewTab {
@@ -2027,6 +2031,7 @@ mod tests {
         fn copying_the_url_of_a_page_still_waiting_for_its_first_document_is_counted(
             cx: &mut gpui::TestAppContext,
         ) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let _started = crate::telemetry::test_client::start(true);
             let (app, window, mock) = opened_with_engine(cx);
             let tab = app
@@ -2067,6 +2072,7 @@ mod tests {
         fn menu_new_tab_opens_the_new_tab_bar_when_that_is_the_setting(
             cx: &mut gpui::TestAppContext,
         ) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, window) = opened(cx);
             settings(
                 &app,
@@ -2095,6 +2101,7 @@ mod tests {
 
         #[gpui::test]
         fn menu_new_tab_opens_the_custom_new_tab_page(cx: &mut gpui::TestAppContext) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, window) = opened(cx);
             settings(
                 &app,
