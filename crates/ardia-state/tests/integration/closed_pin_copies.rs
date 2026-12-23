@@ -507,3 +507,14 @@ fn after_a_restart_letting_go_of_a_blank_copy_keeps_the_page_of_the_other_one() 
         assert_eq!((open, listed), (0, vec![X.to_owned()]), "{action:?}");
     }
 }
+
+#[test]
+fn forgetting_a_page_leaves_no_entry_for_its_copies() {
+    for (pages, kept) in [([X, Y], &[][..]), ([X, X], &[]), (["", Y], &[Y])] {
+        let mut c = Copies::holding(&pages);
+        let tabs = vec![c.tab(0)];
+        c.act(Action::ForgetTabs { tabs });
+        assert_eq!(c.recorded(), recorded(&[], kept), "{pages:?}");
+        assert!(c.w.state.groups.is_empty(), "{pages:?}");
+    }
+}

@@ -108,8 +108,16 @@ impl Tx<'_> {
                 && (a.profile_id == b.profile_id
                     || crate::pin_share::top_apps_shared(prev, &a.profile_id, &b.profile_id))
         };
+        let forgotten = self.out.changes.forgotten_tabs.iter();
+        let forgotten: Vec<_> = forgotten.filter_map(|id| prev.tabs.get(id)).collect();
         let mut lost = Vec::new();
         for tab in dropped {
+            if forgotten
+                .iter()
+                .any(|f| holds_address(f) && is_copy(f, &tab))
+            {
+                continue;
+            }
             let untouched = is_untouched(&tab) && is_untouched(&prev.tabs[&tab.id]);
             let keeps_page = |url: &str| same_address(url, &tab.url) || (untouched && is_page(url));
             let mut copies = kept.iter().filter(|(was, _)| is_copy(was, &tab));
