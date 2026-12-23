@@ -2846,12 +2846,9 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn write_private_clipboard_text(&self, text: &str) {
         let ready = if self.backend() != EngineBackend::Linux {
-            self.shared.note_unsupported_op();
             Err(EngineError::Unsupported("write the clipboard"))
         } else {
-            self.on_owner()
-                .and_then(|_| self.require_host("write the clipboard"))
-                .and_then(|_| self.require_private_clipboard(true))
+            self.require_private_clipboard(true)
         };
         if let Err(error) = ready {
             log::warn!("the engine did not take the app's copy: {error}");

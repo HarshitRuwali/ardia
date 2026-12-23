@@ -50,6 +50,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 
     pub(super) fn require_private_clipboard(&self, only_private: bool) -> EngineResult<()> {
+        self.on_owner()?;
         if !only_private || self.host_offers(&self.private_clipboard) {
             return Ok(());
         }
