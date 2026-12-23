@@ -1875,6 +1875,7 @@ mod tests {
 
         #[gpui::test]
         fn devtools_tool_follows_the_panel_the_engine_reports(cx: &mut gpui::TestAppContext) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             use ardia_engine::{BrowserEngine, EngineEvent, TabCommand, mock::MockCall};
             use ardia_ui::DevToolsTool::{Console, Network};
 

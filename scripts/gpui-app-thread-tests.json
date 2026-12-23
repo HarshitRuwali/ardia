@@ -2,6 +2,7 @@
   "startsTheApp": {
     "crates/ardia-app/src/app_commands.rs": [
       "copying_the_url_of_a_page_still_waiting_for_its_first_document_is_counted",
+      "devtools_tool_follows_the_panel_the_engine_reports",
       "devtools_tool_step_reaches_the_engine_and_resets_on_close",
       "menu_copy_url_copies_the_clean_link_like_the_shortcut",
       "menu_copy_url_copies_the_peek_over_the_tab_under_it",
