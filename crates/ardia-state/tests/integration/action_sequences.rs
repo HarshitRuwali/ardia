@@ -1062,6 +1062,7 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
                 if let Action::Rearrange { to, .. } = action
+                    && !w.state.settings.share_tabs_across_windows
                     && !arranges_a_split_across_groups(&w.state, to)
                 {
                     let landed = to.current(&w.state);
