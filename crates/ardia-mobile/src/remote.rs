@@ -123,6 +123,7 @@ pub enum TabAction {
     ReopenLastClosed,
     RestoreArchived {
         id: String,
+        selecting: bool,
     },
     DeleteArchived {
         ids: Vec<String>,
@@ -142,6 +143,7 @@ pub enum TabAction {
     },
     RunAutoArchive {
         interval: AutoArchiveInterval,
+        in_use: Vec<String>,
     },
 }
 
