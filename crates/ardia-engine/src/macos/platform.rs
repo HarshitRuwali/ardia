@@ -178,6 +178,8 @@ pub fn set_handoff(
     })
 }
 
+impl crate::ClipboardText for super::MacEngine {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

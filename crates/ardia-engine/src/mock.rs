@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
+mod backend;
 mod capture_fixtures;
 mod extension_tabs;
 pub mod navigation;
@@ -482,20 +483,6 @@ impl MockBrowserEngine {
         let engine = Self::new();
         engine.run_with_args(&[]).expect("the mock always starts");
         engine
-    }
-
-    pub fn reporting(self, backend: EngineBackend) -> Self {
-        self.report_backend(backend);
-        self
-    }
-
-    pub fn with_private_clipboard(self) -> Self {
-        self.state.lock().clipboard = Some(String::new());
-        self
-    }
-
-    pub fn report_backend(&self, backend: EngineBackend) {
-        *self.reported_backend.write() = backend;
     }
 
     fn install_builtin_services(&self) {
@@ -1352,19 +1339,6 @@ impl BrowserEngine for MockBrowserEngine {
         let mut state = self.state.lock();
         let was = std::mem::replace(&mut state.tracing, false);
         Reply::ok((was && keep).then(|| "/mock/trace.json".to_owned()))
-    }
-
-    fn read_clipboard_text(&self, _only_private: bool) -> Reply<String> {
-        match self.state.lock().clipboard.clone() {
-            Some(text) => Reply::ok(text),
-            None => Reply::err(EngineError::Unsupported("read the clipboard")),
-        }
-    }
-
-    fn write_private_clipboard_text(&self, text: &str) {
-        if let Some(clipboard) = &mut self.state.lock().clipboard {
-            *clipboard = text.to_owned();
-        }
     }
 
     fn pick_native_display_source(&self, window: bool) -> Reply<Option<String>> {
