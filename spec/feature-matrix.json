@@ -493,8 +493,9 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#12925",
-      "android": "tracked:#12925"
+      "iphone": "shared",
+      "android": "shared",
+      "mobileKey": "browsing.switchToOpenTab"
     },
     "commandScrollZoom": {
       "macos": "implemented",
@@ -2044,7 +2045,7 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#8377",
+      "iphone": "implemented",
       "android": "implemented"
     },
     "openPeekAsTab": {

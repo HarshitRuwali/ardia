@@ -212,6 +212,9 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
       selected.add("scripts/gpui-invariants.test.mjs");
     } else if (file.startsWith("apps/docs/") || file.startsWith("infra/docs/") || file.startsWith("infra/hexclave-cli/")) {
       selected.add("apps/docs/scripts/*.test.mjs");
+      selected.add("scripts/ci/infra-deploy.test.mjs");
+    } else if (file.startsWith("infra/dashboard/")) {
+      selected.add("scripts/ci/infra-deploy.test.mjs");
     } else if (file.startsWith("apps/vault/") || file.startsWith("infra/vault/")) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
@@ -333,8 +336,10 @@ function readChangedFiles() {
     const head = git("rev-parse", "--verify", "HEAD^2");
     if (head.status !== 0 || head.stdout.trim() !== event.pull_request?.head?.sha) return null;
     base = "HEAD^1";
-  } else if (process.env.GITHUB_EVENT_NAME === "push" && !event.forced && /^[0-9a-f]{40}$/.test(event.before)) {
-    base = event.before;
+  } else if (process.env.GITHUB_EVENT_NAME === "push" && !event.forced) {
+    const candidate = process.env.BASE_SHA !== undefined ? process.env.BASE_SHA : event.before;
+    if (!/^[0-9a-f]{40}$/.test(candidate) || /^0+$/.test(candidate)) return null;
+    base = candidate;
   } else {
     return null;
   }
@@ -397,8 +402,7 @@ export function partitionFiles(files, totalShards, penalty = 0) {
   const ranked = [...files].sort((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b));
   for (const file of ranked) {
     let target = 0;
-    const eligibleShards = file === "scripts/lib/release-note.test.mjs" ? 1 : totalShards;
-    for (let index = 1; index < eligibleShards; index++) {
+    for (let index = 1; index < totalShards; index++) {
       if (buckets[index].weight < buckets[target].weight) target = index;
     }
     buckets[target].weight += fileWeight(file);

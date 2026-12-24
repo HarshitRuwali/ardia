@@ -46,7 +46,7 @@ GPUI_INPUTS = (
     "scripts/lib/releases.sh", "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
     "sgconfig.yml", "tools/lint-rules/*", "scripts/agent/deadline",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-inputs.test.py", "scripts/ci/metal-fallback/xcrun",
-    "scripts/ci/metal-toolchain.sh", "scripts/ci/rustup.sh", "scripts/ci/free-disk.sh",
+    "scripts/ci/metal-toolchain.sh", "scripts/ci/rustup.sh",
     "scripts/ci/gpui-rustdoc.rs",
     "scripts/ci/gpui-tests.py", "scripts/ci/gpui-tests.test.py", "scripts/ci/xcode-cache-build.sh",
     "engine/chromium/src/chrome/browser/ardia/*", "engine/ardiacore/src/ardia/core/*",
@@ -131,7 +131,8 @@ PACKAGE_IGNORED = MOBILE_ONLY_PATHS + (
 ALL_OS = frozenset(BACKENDS)
 ALL_BUILDS = frozenset((os_name, test) for os_name in ALL_OS for test in (False, True))
 MACOS_CLIPPY_CRATES = frozenset({"ardia-webkit", "ardia-engine", "ardia-app", "ardia-hotpatch"})
-LINUX_SHARDS = 8
+LINUX_SHARDS = 12
+APP_ONLY_SHARDS = 6
 WINDOWS_SHARDS = 5
 BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
 CFG = re.compile(r'#(!?)\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(|CARGO_CFG_TARGET_(?:OS|FAMILY)\b[^\n]*')
@@ -924,8 +925,10 @@ def impacts_platform(path, only, changes, platform):
 
 
 def shard_list(names, max_shards, *, full=False):
-    if full or "ardia-app" in names or "ardia-ui" in names:
+    if full or "ardia-ui" in names:
         count = max_shards
+    elif "ardia-app" in names:
+        count = min(max_shards, APP_ONLY_SHARDS)
     elif len(names) > 2:
         count = min(max_shards, len(names))
     else:
@@ -1009,7 +1012,12 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
             )
         )
     )
-    windows_lint = workspace or clippy_only or gpui or desktop_harness or "windows" in native
+    windows_ui_inputs = [
+        path for path in build_paths
+        if (full or land) and path.startswith("crates/ardia-ui/") and only[path] in (None, "windows")
+    ]
+    windows_native_lint = workspace or clippy_only or gpui or desktop_harness or "windows" in native
+    windows_lint = windows_native_lint or bool(windows_ui_inputs)
     windows_tests_run = (
         workspace or gpui or desktop_harness or rustdoc or "windows" in native
         if (full or land)
@@ -1046,14 +1054,16 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
     macos_scope = affected(macos_inputs) if macos and linux else macos_test_scope
     windows_scope = set(packages) if rustdoc else (affected(
         path for path in build_paths if only[path] == "windows" or "windows" in changes.get(path, ()) or gpui or desktop_harness
-    ) if (windows_tests_run or (windows_lint and not clippy_only)) else set())
+    ) if (windows_tests_run or (windows_native_lint and not clippy_only)) else set())
     linux_names = names_for("linux", linux_scope)
     linux_lint_names = names_for("linux", packages) if (clippy_only or checks_script) else linux_names
     macos_lint = macos_clippy_crates(workspace_names) if (clippy_only or checks_script) else macos_clippy_crates(names_for("macos", macos_scope))
     windows_names = names_for("windows", windows_scope)
     if windows_tests_run or (windows_lint and not clippy_only):
         windows_names.update(pkg["name"] for pkg in packages.values() if pkg["name"] == "gpui_windows")
-    windows_lint_names = names_for("windows", packages) if clippy_only else windows_names
+    windows_lint_names = names_for("windows", packages) if clippy_only else (
+        windows_names | (names_for("windows", affected(windows_ui_inputs)) if windows_ui_inputs else set())
+    )
     linux_unify_names = names_for("linux", unify_scope_for(linux_scope)) if linux else set()
     macos_unify_names = names_for("macos", unify_scope_for(macos_scope)) if macos else set()
     windows_tests = "focused" if windows_tests_run else "none"
