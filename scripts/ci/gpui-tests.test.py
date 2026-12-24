@@ -1877,6 +1877,49 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(tiny_shards[1], [])
         self.assertCountEqual([job.identity(n) for shard in tiny_shards for job in shard for n in job.names], tiny_expected)
 
+    def test_linux_timer_waits_leave_every_cpu_worker_to_other_tests(self):
+        waits = [
+            "shutdown_exit::a_healthy_quit_logs_no_step_as_unfinished",
+            "content_blocker::tests::a_start_that_fails_or_hangs_lets_the_page_go_in_time",
+            "content_blocker::tests::a_question_that_no_page_followed_is_asked_again",
+        ]
+        names = [*waits, "race_lab::cold_init::class3_sync_cold_init", "content_blocker::tests::a_failed_start_is_tried_again_when_a_tab_opens", *(f"ordinary{i}" for i in range(60))]
+        standard = [("ardia-app", "ardia_app", ("lib",), Path("app"), self.scratch)]
+        with patch.object(gpui, "list_libtests", side_effect=[[], names]):
+            jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-app"])
+        self.assertCountEqual([job.names for job in jobs if job.waits], [[name] for name in waits])
+        shards = [gpui.shard_linux_libtest_jobs(jobs, i, 3, []) for i in (1, 2, 3)]
+        self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
+        self.assertEqual([sum(job.waits for job in shard) for shard in shards], [1, 1, 1])
+        released = threading.Event()
+        remaining = [len(jobs) - len(waits)]
+        guard = threading.Lock()
+
+        def run(job):
+            if job.waits:
+                self.assertTrue(released.wait(5))
+            else:
+                with guard:
+                    remaining[0] -= 1
+                    if not remaining[0]:
+                        released.set()
+            return {job.identity(n) for n in job.names}
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            passed = gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, race_first=False, run_job=run, waiting_lanes=2)
+            self.assertEqual(passed, expected)
+            plain = gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, run_job=lambda job: {job.identity(n) for n in job.names})
+        self.assertEqual(plain, expected)
+
+    def test_every_linux_waiting_prefix_is_weighted_and_names_a_real_test(self):
+        sources = [path.read_text() for path in (gpui.REPO / "crates/ardia-app").rglob("*.rs")]
+        for prefix in gpui.LIBTEST_WAITING_TESTS:
+            with self.subTest(prefix=prefix):
+                self.assertTrue(gpui.is_singleton_libtest(prefix + "probe"))
+                self.assertGreaterEqual(gpui.libtest_test_weight(prefix + "probe", "ardia-app"), 340)
+                name = prefix.rsplit("::", 1)[1]
+                self.assertTrue(any(f"fn {name}" in source for source in sources))
+
     def test_libtest_jobs_run_everything_before_reporting_every_failure(self):
         jobs = [gpui.LibtestJob("p", "t", Path("x.exe"), self.scratch, [name]) for name in ("a", "b", "c")]
         ran = []
@@ -4244,13 +4287,13 @@ class ScopeTest(unittest.TestCase):
         self.assertTrue(all(full[f"run_{flag}"] for flag in flags))
         self.assertFalse(full["macos_all_tests"])
         self.assertEqual(full["windows_tests"], "focused")
-        self.assertEqual(full["linux_shards"], list(range(1, 9)))
+        self.assertEqual(full["linux_shards"], list(range(1, 13)))
         self.assertEqual(full["windows_shards"], [1, 2])
-        for size, count in ((1, 1), (2, 1), (3, 3), (6, 6), (8, 8), (9, 8)):
+        for size, count in ((1, 1), (2, 1), (3, 3), (6, 6), (12, 12), (13, 12)):
             names = {f"crate-{i}" for i in range(size)}
             self.assertEqual(self.planner.shard_list(names, self.planner.LINUX_SHARDS), list(range(1, count + 1)))
-        for name in ("ardia-app", "ardia-ui"):
-            self.assertEqual(self.planner.shard_list({name}, self.planner.LINUX_SHARDS), list(range(1, 9)))
+        for names, count in (({"ardia-app"}, 6), ({"ardia-ui"}, 12), ({"ardia-app", "ardia-ui"}, 12)):
+            self.assertEqual(self.planner.shard_list(names, self.planner.LINUX_SHARDS), list(range(1, count + 1)))
         self.assertEqual(self.planner.shard_list({"ardia-app"}, self.planner.WINDOWS_SHARDS), list(range(1, 6)))
         self.assertIn("ardia-state", full["windows_test_crates_csv"])
         self.assertNotIn("gpui_macos", full["windows_test_crates_csv"])
@@ -5079,7 +5122,17 @@ class ScopeTest(unittest.TestCase):
             self.assertTrue(scope["run_linux_portable"])
             self.assertTrue(scope["macos_attached"])
 
-    def test_portable_macos_and_bundle_defer_until_land_while_mac_native_runs_immediately(self):
+    def test_a_ready_shared_ui_change_lints_windows_without_running_windows_tests(self):
+        shared = "crates/ardia-ui/src/lib.rs"
+        self.assertFalse(self.plan(shared)["run_windows_lint"])
+        ready = self.planner.plan(self.packages, [shared], land=True)
+        self.assertTrue(ready["run_macos"] and ready["run_macos_lint"] and ready["run_windows_lint"])
+        self.assertFalse(ready["run_windows_tests"])
+        self.assertIn("ardia-ui", ready["windows_lint_crates_csv"].split(","))
+        self.assertNotIn("ardia-ui", ready["windows_test_crates_csv"].split(","))
+        self.assertFalse(self.planner.plan(self.packages, ["crates/ardia-ui/tests/shots/goldens/macos/new-tab.png"], land=True)["run_windows_lint"])
+
+    def test_portable_macos_and_bundle_defer_on_drafts_while_mac_native_runs_immediately(self):
         for path in (
             "crates/ardia-app/src/pane_macos.rs",
             "crates/ardia-app/swift/Pane.swift",
@@ -6220,7 +6273,10 @@ class WindowsArchiveTest(unittest.TestCase):
             self.assertEqual(untouched_rebuilt, [])
 
     def test_lint_cache_prunes_superseded_units_and_keeps_live_dependencies(self):
-        for crate, count in (("ardia_app", 3), ("ardia_ui", 2), ("integration", 1)):
+        for crate, count in (
+            ("ardia_app", 3), ("ardia_ui", 2), ("integration", 3), ("macos_harnesses", 2),
+            ("ardia_engine", 3), ("ardia_state", 2), ("ardia_webkit", 3), ("ardia", 1),
+        ):
             for index in range(count):
                 entry = self.put(f"target/debug/incremental/{crate}-{index}/session/query-cache.bin")
                 os.utime(entry.parent.parent, (index + 1, index + 1))
@@ -6236,7 +6292,10 @@ class WindowsArchiveTest(unittest.TestCase):
         for path in (needed, current, consumer):
             self.assertTrue(path.exists(), path)
         saved = self.target.parent / "clippy-incremental"
-        self.assertEqual({path.name for path in saved.iterdir()}, {"ardia_app-1", "ardia_app-2", "ardia_ui-1"})
+        self.assertEqual({path.name for path in saved.iterdir()}, {
+            "ardia_app-1", "ardia_app-2", "ardia_ui-1", "integration-1", "integration-2", "macos_harnesses-1",
+            "ardia_engine-1", "ardia_engine-2", "ardia_state-1", "ardia_webkit-1", "ardia_webkit-2",
+        })
         self.assertTrue((saved / "ardia_ui-1/session/query-cache.bin").is_file())
         shutil.rmtree(self.target / "incremental", ignore_errors=True)
         stale_entry = self.put("target/clippy-incremental/stale-0/old.bin")
@@ -7655,8 +7714,9 @@ unused = { path = "unused", optional = true }
                 return ["secret_service::roundtrip"]
             return ["t1"]
 
-        def fake_run_jobs(jobs, *, workers, race_limit, race_first):
+        def fake_run_jobs(jobs, *, workers, race_limit, race_first, waiting_lanes):
             self.assertFalse(race_first)
+            self.assertEqual(waiting_lanes, gpui.LIBTEST_WAITING_LANES)
             self.assertEqual(race_limit, 1)
             passed = set()
             for job in jobs:
