@@ -82,6 +82,7 @@ pub struct PictureRequest {
     pub loading: bool,
     place: Place,
     second_look: bool,
+    reloaded: bool,
     stay: u64,
     turn: u64,
 }
@@ -239,10 +240,9 @@ impl<P: Clone> PinHandoffs<P> {
     }
 
     fn has_frame_for(&self, request: &PictureRequest) -> bool {
-        self.frames.get(&request.copy).is_some_and(|frame| {
-            frame.place == request.place
-                && (!frame.while_loading || request.loading && !request.second_look)
-        })
+        self.frames
+            .get(&request.copy)
+            .is_some_and(|frame| !frame.while_loading || request.loading && !request.second_look)
     }
 
     fn picture_request(&self, s: &BrowserState, window: &WindowId) -> Option<PictureRequest> {
@@ -265,43 +265,49 @@ impl<P: Clone> PinHandoffs<P> {
             place: Place::of(copy),
             loading: holder.live.loading,
             second_look,
+            reloaded: false,
             stay,
             turn,
         })
     }
 
-    pub fn missing_pictures(&mut self, s: &BrowserState) -> Vec<PictureRequest> {
+    pub fn note_update(&mut self, s: &BrowserState) {
+        if self.needs_no_pictures(s) {
+            return;
+        }
         self.forget_stale(s);
+        self.asked.retain(|copy, asked| {
+            let same_stay = s.tabs.get(copy).is_some_and(|copy| {
+                holder_of_page(Some(copy)) == Some(&asked.holder) && Place::of(copy) == asked.place
+            });
+            let loading = s.tabs.get(&asked.holder).is_some_and(|h| h.live.loading);
+            asked.reloaded |= loading && !asked.loading;
+            same_stay
+        });
+    }
+
+    pub fn missing_pictures(&mut self, s: &BrowserState) -> Vec<PictureRequest> {
+        self.note_update(s);
         let shown: Vec<PictureRequest> = s
             .windows
             .keys()
             .filter_map(|window| self.picture_request(s, window))
             .collect();
-        self.asked.retain(|copy, asked| {
-            shown.iter().any(|request| {
-                request.copy == *copy
-                    && request.holder == asked.holder
-                    && request.place == asked.place
+        self.asked
+            .retain(|copy, _| shown.iter().any(|request| request.copy == *copy));
+        shown
+            .into_iter()
+            .filter(|request| {
+                !self.has_frame_for(request) && self.asked.get(&request.copy) != Some(request)
             })
-        });
-        let mut missing = Vec::new();
-        for request in shown {
-            if self.asked.get(&request.copy) == Some(&request) {
-                continue;
-            }
-            if !self.has_frame_for(&request) {
-                missing.push(request);
-            } else if request.loading {
-                self.ask_picture(request);
-            }
-        }
-        missing
+            .collect()
     }
 
     pub fn ask_picture(&mut self, mut request: PictureRequest) -> PictureRequest {
         self.turns += 1;
         request.turn = self.turns;
         request.second_look = false;
+        request.reloaded = false;
         if !self.asked.contains_key(&request.copy) {
             request.stay = self.turns;
         }
@@ -336,11 +342,7 @@ impl<P: Clone> PinHandoffs<P> {
         else {
             return false;
         };
-        let loading_now = s
-            .tabs
-            .get(&request.holder)
-            .is_none_or(|holder| holder.live.loading);
-        let while_loading = request.loading || loading_now || latest != request;
+        let while_loading = request.loading || latest != request;
         let still_there = s.tabs.get(&request.copy).is_some_and(|copy| {
             holder_of_page(Some(copy)) == Some(&request.holder) && Place::of(copy) == request.place
         });
@@ -905,6 +907,24 @@ mod tests {
     }
 
     #[test]
+    fn what_happens_between_two_looks_is_not_missed() {
+        let s = given_up();
+        let mut reloading = given_up();
+        edit(&mut reloading, "a", |t| t.live.loading = true);
+        let elsewhere = swap_pin_page(&s, &TabId::new("b")).unwrap().state;
+        for between in [&reloading, &elsewhere] {
+            let mut handoffs = PinHandoffs::<u8>::default();
+            ask(&mut handoffs, &s);
+            assert!(handoffs.missing_pictures(&s).is_empty());
+            handoffs.note_update(between);
+            handoffs.note_update(&s);
+            let again = ask(&mut handoffs, &s);
+            assert!(handoffs.missing_pictures(&s).is_empty());
+            assert!(handoffs.picture_answered(&s, &again, 2));
+        }
+    }
+
+    #[test]
     fn every_order_of_switching_loading_and_answering_keeps_to_the_current_stay() {
         #[derive(Clone, Copy)]
         struct Shot {
@@ -914,14 +934,14 @@ mod tests {
         let copy = TabId::new("b");
         let holder = TabId::new("a");
         let mut checked = 0;
-        for start in 0..6usize.pow(6) {
+        for (batch, start) in (1..=2).flat_map(|b| (0..6usize.pow(6)).map(move |n| (b, n))) {
             let mut order = start;
             let mut s = given_up();
             let mut stay = 0;
             let mut loads = 0;
             let mut handoffs = PinHandoffs::<Shot>::default();
             let mut asked: Vec<(PictureRequest, u32, u32)> = Vec::new();
-            for _ in 0..6 {
+            for done in 1..=6 {
                 let step = order % 6;
                 order /= 6;
                 match step {
@@ -950,8 +970,12 @@ mod tests {
                         handoffs.picture_answered(&s, &request, shot);
                     }
                 }
-                for request in handoffs.missing_pictures(&s) {
-                    asked.push((handoffs.ask_picture(request), stay, loads));
+                handoffs.note_update(&s);
+                let scanned = done % batch == 0;
+                if scanned {
+                    for request in handoffs.missing_pictures(&s) {
+                        asked.push((handoffs.ask_picture(request), stay, loads));
+                    }
                 }
                 let loading = s.tabs[&holder].live.loading;
                 let frame = handoffs.frames.get(&copy);
@@ -965,13 +989,14 @@ mod tests {
                 );
                 let request = handoffs.asked.get(&copy);
                 assert!(
-                    frame.is_some_and(|f| loading || !f.while_loading)
+                    !scanned
+                        || frame.is_some_and(|f| loading || !f.while_loading)
                         || request.is_some_and(|r| r.loading == loading),
                     "{start}: nothing was asked for"
                 );
             }
             checked += 1;
         }
-        assert_eq!(checked, 46_656);
+        assert_eq!(checked, 93_312);
     }
 }

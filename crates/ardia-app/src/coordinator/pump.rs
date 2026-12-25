@@ -194,15 +194,15 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_store_update(&self, update: &Update) {
-        if update
-            .changes
-            .topics
-            .intersects(Topics::WINDOWS | Topics::CHROME)
-        {
-            self.bridge
-                .lock()
-                .pin_handoffs
-                .note_selections(update.revision, &update.state);
+        let changed = update.changes.topics;
+        if changed.intersects(Topics::WINDOWS | Topics::CHROME | Topics::TABS | Topics::LIVE) {
+            let mut bridge = self.bridge.lock();
+            if changed.intersects(Topics::WINDOWS | Topics::CHROME) {
+                bridge
+                    .pin_handoffs
+                    .note_selections(update.revision, &update.state);
+            }
+            bridge.pin_handoffs.note_update(&update.state);
         }
         for &id in &update.changes.closed_cast_dialogs {
             if self.side.is_owner() {

@@ -555,7 +555,7 @@ fn a_page_that_couldnt_be_pictured_is_tried_again_when_it_has_loaded() {
     it.engine
         .set_devtools_handler(SHOT, |_, _| Ok(serde_json::json!({ "data": "AAAA" })));
     for loading in [true, false] {
-        it.act(Action::UpdatePage {
+        it.app.dispatch(Action::UpdatePage {
             tab: TabId::new("pin-a"),
             update: ardia_state::PageUpdate {
                 loading: Some(loading),
@@ -563,6 +563,7 @@ fn a_page_that_couldnt_be_pictured_is_tried_again_when_it_has_loaded() {
             },
         });
     }
+    pump(&it.app);
     it.assert_pictured(&it.w1, "a reload");
 }
 
