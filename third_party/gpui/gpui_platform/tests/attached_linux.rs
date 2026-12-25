@@ -2000,15 +2000,11 @@ mod linux_host {
         platform: &Rc<dyn Platform>,
         engine: &RustConnection,
     ) {
-        let root = engine.setup().roots[0].root;
-        let root_events = engine.get_window_attributes(root).unwrap().reply().unwrap();
-        if root_events
-            .all_event_masks
-            .contains(xproto::EventMask::SUBSTRUCTURE_REDIRECT)
-        {
+        if window_manager_gives_out_keys(engine) {
             eprintln!("attached_linux: unheld keys skipped, a window manager gives out the keys");
             return;
         }
+        let root = engine.setup().roots[0].root;
         let nobody = u32::from(xproto::InputFocus::POINTER_ROOT);
         let (window, xid) = open_window(platform, 44);
         host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
@@ -2227,7 +2223,7 @@ mod linux_host {
         platform: &Rc<dyn Platform>,
         engine: &RustConnection,
     ) {
-        if window_manager_runs(engine) {
+        if window_manager_gives_out_keys(engine) {
             eprintln!(
                 "attached_linux: borrowed keyboard skipped, a window manager gives out the keys"
             );
@@ -2268,8 +2264,15 @@ mod linux_host {
             host.pump_until(|| is_viewable(engine, xid), "the popup to map");
             settle();
             assert!(type_key(), "a popup nobody activated leaves the keys alone");
+            click_at(engine, third, 5, 5);
             popup.activate();
-            host.pump_until(|| turns.get() == 1, "the popup to become active");
+            host.pump_until(|| turns.get() > 0, "the popup to become active");
+            settle();
+            let kept = turns.get() == 1 && focus() == xid;
+            assert!(
+                kept,
+                "a click from before the popup had the keyboard leaves it active"
+            );
             (popup, xid)
         };
 
@@ -2534,6 +2537,13 @@ mod linux_host {
         );
         drop(settings);
         host.pump_for(Duration::from_millis(50));
+    }
+
+    fn window_manager_gives_out_keys(engine: &RustConnection) -> bool {
+        let root = engine.setup().roots[0].root;
+        let root = engine.get_window_attributes(root).unwrap().reply().unwrap();
+        let redirect = xproto::EventMask::SUBSTRUCTURE_REDIRECT;
+        root.all_event_masks.contains(redirect)
     }
 
     fn window_manager_runs(engine: &RustConnection) -> bool {

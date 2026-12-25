@@ -84,7 +84,9 @@ impl PopupKeyboard {
     pub(crate) fn pressed_somewhere(&self, views: &X11NativeViews) {
         let pointer = self.xcb.query_pointer(self.root).ok();
         let pointer = pointer.and_then(|cookie| cookie.reply().log_err());
-        let (Some(lender), Some(pointer)) = (self.lender.get(), pointer) else {
+        let pressed_after_focus = self.focused_at.get() != CURRENT_TIME;
+        let lender = self.lender.get().filter(|_| pressed_after_focus);
+        let (Some(lender), Some(pointer)) = (lender, pointer) else {
             return;
         };
         if self.is_popup_or_menu(pointer.child) != Some(true) {
