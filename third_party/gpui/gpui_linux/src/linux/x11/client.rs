@@ -1390,6 +1390,14 @@ impl X11Client {
                     keyboard.focused_at.set(event.time);
                 }
             }
+            Event::XinputFocusOut(event)
+                if !matches!(
+                    event.mode,
+                    xinput::NotifyMode::GRAB | xinput::NotifyMode::UNGRAB
+                ) =>
+            {
+                crate::fast::x11_keyboard_loss::popup_lost_keyboard(event.time);
+            }
             Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) | Event::FocusOut(event)
                 if matches!(

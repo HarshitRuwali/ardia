@@ -2239,14 +2239,19 @@ mod linux_host {
         }
         let focus = || engine.get_input_focus().unwrap().reply().unwrap().focus;
         let settle = || host.pump_for(Duration::from_millis(50));
+        let key_time = || {
+            engine_events(engine).iter().find_map(|event| match event {
+                Event::KeyPress(event) => Some(event.time),
+                _ => None,
+            })
+        };
         let type_key = || {
             engine_events(engine);
             for kind in [xproto::KEY_PRESS_EVENT, xproto::KEY_RELEASE_EVENT] {
                 fake_pointer(engine, kind, key, None);
             }
             settle();
-            let is_key = |event: &Event| matches!(event, Event::KeyPress(_));
-            engine_events(engine).iter().any(is_key)
+            key_time()
         };
         let (heard, turns) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
         let open = |id| {
@@ -2263,7 +2268,10 @@ mod linux_host {
             turns.set(0);
             host.pump_until(|| is_viewable(engine, xid), "the popup to map");
             settle();
-            assert!(type_key(), "a popup nobody activated leaves the keys alone");
+            assert!(
+                type_key().is_some(),
+                "a popup nobody activated leaves the keys alone"
+            );
             click_at(engine, third, 5, 5);
             popup.activate();
             host.pump_until(|| turns.get() > 0, "the popup to become active");
@@ -2277,12 +2285,17 @@ mod linux_host {
         };
 
         let (popup, xid) = open(9201);
-        assert!(!type_key() && heard.get(), "only the popup hears the key");
+        assert!(
+            type_key().is_none() && heard.get(),
+            "only the popup hears the key"
+        );
         popup.activate();
         let root = engine.setup().roots[0].root;
         let (any, grab) = (xproto::ModMask::ANY, xproto::GrabMode::ASYNC);
         let _shortcut = engine.grab_key(false, root, any, key, grab, grab);
-        assert!(type_key(), "a global shortcut goes to its owner");
+        let lost_since = gpui_platform::x11_popup_lost_keyboard_since;
+        let shortcut = type_key().expect("a global shortcut goes to its owner");
+        assert!(!lost_since(shortcut), "and leaves the popup the keyboard");
         engine.ungrab_key(key, root, any).unwrap();
         click_at(engine, xid, 50, 50);
         settle();
@@ -2316,6 +2329,19 @@ mod linux_host {
         engine.sync().unwrap();
         drop(popup);
         assert_eq!(focus(), app, "without the keyboard it moves nothing");
+
+        let (popup, _) = open(9207);
+        let _shortcut = engine.grab_key(false, root, any, key, grab, grab);
+        fake_pointer(engine, xproto::KEY_PRESS_EVENT, key, None);
+        engine.set_input_focus(revert_to, app, now).unwrap();
+        fake_pointer(engine, xproto::KEY_RELEASE_EVENT, key, None);
+        engine.ungrab_key(key, root, any).unwrap();
+        let shortcut = key_time().expect("the shortcut's owner hears it");
+        host.pump_until(|| turns.get() == 2, "the shortcut to take the keyboard");
+        settle();
+        let next = type_key().expect("the first app has the keys again");
+        assert!(lost_since(shortcut) && !lost_since(next));
+        drop(popup);
 
         let (manager, _) = x11rb::connect(None).expect("an X connection for the window manager");
         let manage = xproto::ChangeWindowAttributesAux::new()

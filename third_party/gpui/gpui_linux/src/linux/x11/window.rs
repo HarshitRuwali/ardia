@@ -778,6 +778,9 @@ impl X11WindowState {
                 | xinput::XIEventMask::ENTER
                 | xinput::XIEventMask::LEAVE
                 | xinput::XIEventMask::FOCUS_IN;
+            if params.kind == WindowKind::PopUp {
+                xi_event_mask |= xinput::XIEventMask::FOCUS_OUT;
+            }
             if supports_xinput_gestures {
                 // x11rb 0.13 doesn't define XIEventMask constants for gesture
                 // events, so we construct them from the event opcodes (each

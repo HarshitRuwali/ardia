@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::Instant;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -262,10 +261,9 @@ fn listen(
                 }
                 if presses.pressed(grab.role, u64::from(key.time)) {
                     let (role, ticket) = (grab.role, grab.ticket);
-                    let arrived = Instant::now();
                     hop(coordinator, move |app| {
                         let closed_the_bar = role == HotKeyRole::Search
-                            && ardia_ui::little_search::lost_keyboard_since(arrived);
+                            && gpui_platform::x11_popup_lost_keyboard_since(key.time);
                         if !closed_the_bar {
                             pressed(app, role, ticket, None);
                         }
