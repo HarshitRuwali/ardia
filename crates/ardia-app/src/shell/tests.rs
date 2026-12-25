@@ -506,6 +506,19 @@ fn the_search_bar_keeps_the_global_shortcuts_that_close_it(cx: &mut gpui::TestAp
 
     assert!(!super::in_front(Some(bar)));
     assert!(super::in_front(Some(window)));
+
+    let lost_since = ardia_ui::little_search::lost_keyboard_since;
+    let pressed = std::time::Instant::now();
+    let bar = &mut gpui::VisualTestContext::from_window(bar, cx);
+    bar.update(|window, _| window.activate_window());
+    bar.run_until_parked();
+    assert!(!lost_since(pressed), "the open bar has the keyboard");
+    bar.deactivate_window();
+    assert!(lost_since(pressed), "the press took it and closed the bar");
+    assert!(
+        !lost_since(std::time::Instant::now()),
+        "a new press opens it"
+    );
 }
 
 #[gpui::test]

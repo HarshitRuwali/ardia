@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ardia_state::omnibox::suggest::Suggestion;
 use ardia_state::omnibox::url::display_url;
@@ -152,6 +154,14 @@ pub fn open(
     Ok(handle.into())
 }
 
+thread_local! {
+    static LOST_KEYBOARD_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+pub fn lost_keyboard_since(moment: Instant) -> bool {
+    LOST_KEYBOARD_AT.get().is_some_and(|lost| lost >= moment)
+}
+
 pub fn is_bar(handle: AnyWindowHandle) -> bool {
     handle.downcast::<LittleSearchView>().is_some()
 }
@@ -252,6 +262,7 @@ impl LittleSearchView {
             self.was_active = true;
         } else if self.was_active {
             ardia_telemetry::counts::count("little_ardia_search_bar_left");
+            LOST_KEYBOARD_AT.set(Some(Instant::now()));
             self.dismiss(window, cx);
         }
     }
