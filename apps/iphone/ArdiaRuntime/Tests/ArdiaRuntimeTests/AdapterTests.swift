@@ -4,6 +4,7 @@ import ArdiaDesign
 import ArdiaLibrary
 import ArdiaSettings
 import ArdiaShell
+import ArdiaTestSupport
 @testable import ArdiaWeb
 import Foundation
 import Testing
@@ -355,9 +356,7 @@ struct AdapterTests {
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
     let settings = try #require(runtime.client?.settings)
-    let suite = "ardia-talk-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     let (on, voice, speed) = ("ArdiaTalkToMeOn", "ArdiaTalkToMeVoice", "ArdiaTalkToMeSpeed")
     let explicit = { Set(settings.all().filter(\.isExplicit).map(\.name)).intersection(["talkToMe.enabled", "talkToMe.voice", "talkToMe.speed"]) }
 
@@ -417,6 +416,20 @@ struct AdapterTests {
     let telemetry = try #require(keys[.telemetrySharing])
     try client.settings.set(key: telemetry, value: try #require(SettingsBridge.coreValue(.bool(true), for: .telemetrySharing)))
     #expect(SettingsBridge.appValue(client.settings.get(key: telemetry), for: .telemetrySharing) == .bool(true))
+    let tint = try #require(keys[.barTint])
+    #expect(SettingsBridge.unchosen(client.settings) == [.barTint])
+    try client.settings.set(key: tint, value: .text("none"))
+    #expect(SettingsBridge.unchosen(client.settings).isEmpty)
+    let collapse = try #require(keys[.collapseBottomBar])
+    #expect(SettingsBridge.appValue(client.settings.get(key: collapse), for: .collapseBottomBar) == .bool(true))
+    try client.settings.set(key: collapse, value: .bool(false))
+    #expect(SettingsBridge.appValue(client.settings.get(key: collapse), for: .collapseBottomBar) == .bool(false))
+    let swipe = try #require(keys[.swipeNavigation])
+    #expect(SettingsBridge.appValue(client.settings.get(key: swipe), for: .swipeNavigation) == .text("screenEdges"))
+    for value in ["anywhere", "disabled", "screenEdges"] {
+      try client.settings.set(key: swipe, value: .text(value))
+      #expect(SettingsBridge.appValue(client.settings.get(key: swipe), for: .swipeNavigation) == .text(value))
+    }
     await runtime.close()
   }
 
@@ -818,9 +831,7 @@ struct AdapterRuleTests {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
-    let suite = "ardia-page-menu-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     let model = AppModel(core: runtime)
     let sites = SiteStore(defaults: defaults)
     var copied: [(text: String, isPrivate: Bool)] = []

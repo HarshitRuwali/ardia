@@ -107,6 +107,7 @@ mod page_focus_after_commit;
 mod page_focus_chrome_press;
 mod page_focus_wait;
 mod page_focus_while_away;
+mod page_focus_without_its_page;
 mod page_made_blank_tab;
 mod pages;
 mod pane_animations;
@@ -154,6 +155,8 @@ mod settings_platform_search;
 mod settings_profiles;
 mod settings_reopen;
 mod settings_reveal;
+#[cfg(debug_assertions)]
+mod settings_scroll;
 mod settings_subpages;
 #[cfg(not(target_os = "macos"))]
 mod settings_sync_platform_copy;
@@ -198,6 +201,7 @@ mod stationary_dock;
 mod stationary_strip;
 mod stepped_folders;
 mod strip_drag_ghost;
+mod strip_gap_hits;
 mod strip_groups;
 mod strip_leading_edge;
 mod strip_modes;
