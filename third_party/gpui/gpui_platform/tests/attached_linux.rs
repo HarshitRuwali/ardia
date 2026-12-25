@@ -2455,6 +2455,48 @@ mod linux_host {
         host.pump_for(Duration::from_millis(50));
         let (_seventh, g) = open(9208, false, WindowKind::Normal);
         assert_eq!(order(&[c, g]), [c, g], "nothing to go below once it closed");
+
+        focus_window(host, engine, g);
+        let redirect = |mask| {
+            let attributes = xproto::ChangeWindowAttributesAux::new().event_mask(mask);
+            let cookie = engine.change_window_attributes(root, &attributes).unwrap();
+            cookie.check().unwrap();
+        };
+        redirect(xproto::EventMask::SUBSTRUCTURE_REDIRECT);
+        engine_events(engine);
+        let (_eighth, h) = open(9209, false, WindowKind::Normal);
+        let heard = || {
+            host.pump_for(Duration::from_millis(50));
+            let mut heard = engine_events(engine);
+            heard.retain(|event| match event {
+                Event::MapRequest(event) => event.window == h,
+                Event::ConfigureRequest(event) => event.window == h,
+                _ => false,
+            });
+            heard
+        };
+        assert!(
+            matches!(
+                heard()[..],
+                [Event::ConfigureRequest(_), Event::MapRequest(_)]
+            ),
+            "a window manager hears nothing more until it shows the window"
+        );
+        engine.map_window(h).unwrap();
+        engine.sync().unwrap();
+        let [Event::ConfigureRequest(asked)] = heard()[..] else {
+            panic!("a window manager hears once where the shown window belongs");
+        };
+        assert_eq!(
+            (asked.sibling, asked.stack_mode, asked.value_mask),
+            (
+                g,
+                xproto::StackMode::BELOW,
+                xproto::ConfigWindow::SIBLING | xproto::ConfigWindow::STACK_MODE
+            )
+        );
+        redirect(xproto::EventMask::NO_EVENT);
+        focus_window(host, engine, root);
         drop(third);
         host.pump_for(Duration::from_millis(50));
     }

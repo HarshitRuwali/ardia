@@ -1183,6 +1183,15 @@ impl X11WindowStatePtr {
         Ok(())
     }
 
+    pub(crate) fn finish_unfocused_open(&self) {
+        let mut state = self.state.borrow_mut();
+        if let Some(open) = state.fast_unfocused_open.take() {
+            open.after_map(&*self.xcb, self.x_window, state.x_root_window)
+                .log_err();
+            xcb_flush(&self.xcb);
+        }
+    }
+
     pub(crate) fn is_minimized(&self) -> bool {
         self.state.try_borrow().is_ok_and(|state| state.hidden)
     }
@@ -1949,16 +1958,15 @@ impl PlatformWindow for X11Window {
     }
 
     fn map_window(&mut self) -> anyhow::Result<()> {
-        let (kept_on_top, net_wm_state, above, unfocused_open, user_time, root) = {
+        let (kept_on_top, net_wm_state, above, unfocused_open, user_time) = {
             let mut state = self.0.state.borrow_mut();
             state.mapped_by_client = true;
             (
                 state.kept_on_top,
                 state.atoms._NET_WM_STATE,
                 state.atoms._NET_WM_STATE_ABOVE,
-                state.fast_unfocused_open.take(),
+                state.fast_unfocused_open,
                 state.atoms._NET_WM_USER_TIME,
-                state.x_root_window,
             )
         };
         if let Some(open) = unfocused_open {
@@ -1982,11 +1990,6 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
-        if let Some(open) = unfocused_open {
-            open.after_map(&*self.0.xcb, self.0.x_window, root)
-                .log_err();
-            xcb_flush(&self.0.xcb);
-        }
         Ok(())
     }
 

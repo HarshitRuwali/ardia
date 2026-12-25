@@ -1194,6 +1194,7 @@ impl X11Client {
                 let mut state = self.0.borrow_mut();
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
                     window_ref.is_mapped = true;
+                    window_ref.window.finish_unfocused_open();
                 }
                 handle_visibility_changed(state, event.window);
             }

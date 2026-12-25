@@ -124,15 +124,6 @@ fn restack_below(window: Window, sibling: Window, root: Window) -> ConfigureRequ
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Context as _;
-    use std::{
-        io::{BufRead, BufReader},
-        process::{Command, Stdio},
-    };
-    use x11rb::{
-        protocol::{Event, xproto::CreateWindowAux},
-        rust_connection::RustConnection,
-    };
 
     const BROWSER: Opening = Opening {
         focus: true,
@@ -205,102 +196,5 @@ mod tests {
         };
         assert_eq!(front.opening(4, unfocused, shown), below(None));
         assert_eq!(front.opening(5, UNFOCUSED, shown), below(Some(1)));
-    }
-
-    fn window_on(xcb: &RustConnection, root: Window) -> anyhow::Result<Window> {
-        let window = xcb.generate_id()?;
-        xcb.create_window(
-            x11rb::COPY_DEPTH_FROM_PARENT,
-            window,
-            root,
-            0,
-            0,
-            100,
-            100,
-            0,
-            xproto::WindowClass::INPUT_OUTPUT,
-            x11rb::COPY_FROM_PARENT,
-            &CreateWindowAux::new(),
-        )?
-        .check()?;
-        Ok(window)
-    }
-
-    #[test]
-    fn an_x_server_and_a_window_manager_are_both_told_to_keep_it_below() -> anyhow::Result<()> {
-        let mut xvfb = Command::new("Xvfb")
-            .args(["-displayfd", "1", "-nolisten", "tcp"])
-            .args(["-screen", "0", "640x480x24"])
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let output = xvfb.stdout.take().context("Xvfb output")?;
-        let _cleanup = gpui_util::defer(move || {
-            let _ = xvfb.kill();
-            let _ = xvfb.wait();
-        });
-        let number = BufReader::new(output)
-            .lines()
-            .next()
-            .context("Xvfb display")??;
-        let display = format!(":{number}");
-        let (app, index) = RustConnection::connect(Some(&display))?;
-        let (manager, _) = RustConnection::connect(Some(&display))?;
-        let root = app.setup().roots[index].root;
-        let user_time = app.intern_atom(false, b"_NET_WM_USER_TIME")?.reply()?.atom;
-        let open = |window, sibling| -> anyhow::Result<()> {
-            let open = UnfocusedOpen { below: sibling };
-            open.before_map(&app, window, user_time)?;
-            app.map_window(window)?;
-            open.after_map(&app, window, root)?;
-            app.get_input_focus()?.reply()?;
-            Ok(())
-        };
-
-        let front = window_on(&app, root)?;
-        app.map_window(front)?.check()?;
-        let behind = window_on(&app, root)?;
-        open(behind, Some(front))?;
-        assert_eq!(app.query_tree(root)?.reply()?.children, [behind, front]);
-
-        manager
-            .change_window_attributes(
-                root,
-                &xproto::ChangeWindowAttributesAux::new()
-                    .event_mask(EventMask::SUBSTRUCTURE_REDIRECT),
-            )?
-            .check()?;
-        for (sibling, expected) in [
-            (Some(front), &["below", "map", "below"][..]),
-            (None, &["map"][..]),
-        ] {
-            let window = window_on(&app, root)?;
-            open(window, sibling)?;
-            manager.get_input_focus()?.reply()?;
-            let mut asked = Vec::new();
-            while let Some(event) = manager.poll_for_event()? {
-                asked.push(match event {
-                    Event::MapRequest(event) if event.window == window => "map",
-                    Event::ConfigureRequest(event)
-                        if event.window == window
-                            && Some(event.sibling) == sibling
-                            && event.stack_mode == StackMode::BELOW
-                            && event.value_mask
-                                == ConfigWindow::SIBLING | ConfigWindow::STACK_MODE =>
-                    {
-                        "below"
-                    }
-                    _ => continue,
-                });
-            }
-            assert_eq!(asked, expected);
-            let time = manager
-                .get_property(false, window, user_time, AtomEnum::CARDINAL, 0, 1)?
-                .reply()?;
-            assert_eq!(
-                time.value32().context("user time")?.collect::<Vec<_>>(),
-                [0]
-            );
-        }
-        Ok(())
     }
 }
