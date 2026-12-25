@@ -198,6 +198,7 @@ pub struct X11ClientState {
 
     pub(crate) clicks: ClickCount,
     pub(crate) fast_unseen_presses: crate::fast::x11_unseen_presses::UnseenPresses,
+    pub(crate) fast_key_repeats: crate::fast::x11_key_repeats::KeyRepeats,
     pub(crate) pinch_scale: f32,
 
     pub(crate) gpu_context: GpuContext,
@@ -599,6 +600,7 @@ impl X11Connection {
                 common,
                 clicks: ClickCount::new(Instant::now()),
                 fast_unseen_presses: Default::default(),
+                fast_key_repeats: Default::default(),
                 pinch_scale: 1.0,
                 gpu_context: Rc::new(RefCell::new(None)),
                 compositor_gpu,
@@ -798,7 +800,8 @@ impl X11Client {
                             Event::Expose(expose_event) => {
                                 windows_to_refresh.insert(expose_event.window);
                             }
-                            Event::KeyRelease(_) => {
+                            Event::KeyRelease(key_release) => {
+                                self.0.borrow_mut().fast_key_repeats.released(&key_release);
                                 if let Some(last_keymap_change_event) =
                                     last_keymap_change_event.take()
                                 {
@@ -811,6 +814,7 @@ impl X11Client {
                                 last_key_release = Some(event);
                             }
                             Event::KeyPress(key_press) => {
+                                self.0.borrow_mut().fast_key_repeats.pressed(&key_press);
                                 if let Some(last_keymap_change_event) =
                                     last_keymap_change_event.take()
                                 {
@@ -1586,10 +1590,11 @@ impl X11Client {
                     }
                     keystroke
                 };
+                let is_held = state.fast_key_repeats.is_repeat(&event);
                 drop(state);
                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                     keystroke,
-                    is_held: false,
+                    is_held,
                     prefer_character_input: false,
                 }));
             }

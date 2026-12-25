@@ -5955,6 +5955,45 @@ mod tests {
     }
 
     #[test]
+    fn a_search_shortcut_held_in_a_page_runs_once_and_other_held_shortcuts_repeat() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        use ardia_state::shortcuts::Shortcut;
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        for (id, glyphs) in [("searchWithLittleArdia", "⌥⌘K"), ("duplicateTab", "⌥⌘J")] {
+            h.app
+                .dispatch_action(Action::SetShortcut {
+                    id: id.to_owned(),
+                    shortcut: Shortcut::parse_glyphs(glyphs),
+                })
+                .unwrap();
+        }
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        let runs = |key_code: u16, key: &str, is_repeat: bool| {
+            h.app.take_effects();
+            let event = KeyEvent {
+                kind: KeyEventKind::Down,
+                key_code,
+                characters_ignoring_modifiers: key.to_owned(),
+                modifiers: Modifiers::CONTROL | Modifiers::OPTION,
+                is_repeat,
+                ..Default::default()
+            };
+            let taken = ardia_engine::HostPolicy::handle_key(&policy, engine_window, &event);
+            assert!(taken, "{key}");
+            h.app.take_effects().len()
+        };
+        let press_and_hold =
+            |key_code, key| [false, true, true, false].map(|r| runs(key_code, key, r));
+        let key_ups = &crate::global_hotkey::page_presses::PAGE_PRESSES;
+        key_ups.key_is_up();
+        assert_eq!(press_and_hold(0x4B, "k"), [1, 0, 0, 1]);
+        key_ups.key_is_up();
+        assert_eq!(runs(0x4B, "k", true), 1, "the key was let go in the bar");
+        assert_eq!(press_and_hold(0x4A, "j"), [1, 1, 1, 1]);
+    }
+
+    #[test]
     fn a_reserved_shortcut_pressed_in_a_linux_page_runs_ardias_command_in_that_window() {
         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
         let press = |key_code: u16, characters: &str, modifiers: Modifiers| KeyEvent {

@@ -7699,3 +7699,11 @@ test("the page script never cancels a pinch as a Command scroll (#16959)", () =>
   const blocking = [...script.matchAll(/\["wheel", (\w+), blocking\]/g)].map((match) => match[1]);
   assert.deepEqual([...new Set(blocking)], ["onCommandWheel"], "a new wheel listener that can cancel must let pinches through too");
 });
+
+test("X11 key presses say whether they are repeats", () => {
+  const client = production(read("third_party/gpui/gpui_linux/src/linux/x11/client.rs"));
+  assert.match(client, /Event::KeyRelease\(key_release\) => \{\s*self\.0\.borrow_mut\(\)\.fast_key_repeats\.released\(&key_release\);/);
+  assert.match(client, /Event::KeyPress\(key_press\) => \{\s*self\.0\.borrow_mut\(\)\.fast_key_repeats\.pressed\(&key_press\);/);
+  assert.match(client, /let is_held = state\.fast_key_repeats\.is_repeat\(&event\);/);
+  assert.doesNotMatch(client, /is_held: (?:true|false)/, "a shortcut that toggles would run again on every repeat");
+});
