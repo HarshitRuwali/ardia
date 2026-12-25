@@ -71,6 +71,7 @@ impl Place {
 #[derive(Clone, Debug)]
 struct Frame<P> {
     picture: P,
+    holder: TabId,
     place: Place,
     while_loading: bool,
     turn: u64,
@@ -230,6 +231,7 @@ impl<P: Clone> PinHandoffs<P> {
             copy.clone(),
             Frame {
                 picture,
+                holder: holder.id.clone(),
                 place: Place::of(holder),
                 while_loading,
                 turn: self.turns,
@@ -365,6 +367,7 @@ impl<P: Clone> PinHandoffs<P> {
             request.copy.clone(),
             Frame {
                 picture,
+                holder: request.holder.clone(),
                 place: request.place.clone(),
                 while_loading,
                 turn: request.turn,
@@ -436,7 +439,7 @@ impl<P: Clone> PinHandoffs<P> {
         let mut frames = std::mem::take(&mut self.frames);
         frames.retain(|id, frame| {
             s.tabs.get(id).is_some_and(|copy| {
-                holder_of_page(Some(copy)).is_some() && Place::of(copy) == frame.place
+                holder_of_page(Some(copy)) == Some(&frame.holder) && Place::of(copy) == frame.place
             }) || bridged.contains(id)
                 || self.is_committing(id)
                 || self.is_moving(s, id)
@@ -930,6 +933,28 @@ mod tests {
         let again = ask(&mut handoffs, &s);
         assert!(handoffs.missing_pictures(&s).is_empty());
         assert!(handoffs.picture_answered(&s, &again, 2));
+    }
+
+    #[test]
+    fn a_copy_of_another_page_drops_the_picture_of_the_first() {
+        let s = given_up();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let request = ask(&mut handoffs, &s);
+        assert!(handoffs.picture_answered(&s, &request, 1));
+        let mut other_page = s.clone();
+        edit(&mut other_page, "c", |t| {
+            t.page = crate::model::TabPage::LOADED;
+        });
+        edit(&mut other_page, "b", |t| {
+            t.page.kind = crate::model::PageKind::Frozen {
+                holder: TabId::new("c"),
+            };
+        });
+        let request = ask(&mut handoffs, &other_page);
+        assert_eq!(request.holder.as_str(), "c");
+        assert_eq!(handoffs.picture_of(&other_page, &request.copy), None);
+        assert!(handoffs.picture_answered(&other_page, &request, 2));
+        assert_eq!(handoffs.picture_of(&other_page, &request.copy), Some(2));
     }
 
     #[test]
