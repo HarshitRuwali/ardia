@@ -1039,6 +1039,23 @@ fn every_move_that_empties_a_profile_in_a_window_keeps_its_pages() {
             }
         }
     }
-    println!("listed {listed}");
     assert!(listed > 0);
+}
+
+#[test]
+fn one_move_that_removes_more_pages_than_recently_closed_holds_keeps_them_all() {
+    let (mut w, [one, two], [home, work, other]) = shared_layout(0);
+    let mut moving = vec![w.tab_in(&one, &home, PAGE)];
+    w.tab_in(&one, &other, NEWS);
+    let urls: Vec<String> = (0..=MAX_CLOSED_TABS)
+        .map(|i| format!("https://work{i}.test/"))
+        .collect();
+    moving.extend(urls.iter().map(|url| w.tab_in(&two, &work, url)));
+    to_profile(&mut w, moving, &other, true);
+    let windows = [one, two];
+    let closed = w.state.closed.tabs.iter();
+    let mut left: HashSet<String> = closed.map(|c| c.tab.url.clone()).collect();
+    assert_eq!(left.len(), urls.len());
+    left.extend(pages_of(&w, &windows, &other));
+    assert!(urls.iter().all(|url| left.contains(url)));
 }
