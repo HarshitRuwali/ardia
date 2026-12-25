@@ -2003,7 +2003,7 @@ mod linux_host {
             );
             assert!(
                 shielded.is_some() && shielded < mapped,
-                "clicks are kept off the next page before it can take them"
+                "the next page's input shape is set before its window is shown"
             );
             window.set_native_view_input(&[]);
             assert!(
