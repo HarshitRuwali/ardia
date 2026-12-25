@@ -190,7 +190,9 @@ fn listener(hub: &Arc<EventHub>, omnibox: &Arc<OmniboxState>) -> ardia_mobile_st
         if let StoreEvent::Problem { .. } = &event {
             log(LogLevel::Error, "store.problem", None);
         }
-        hub.send(CoreEvent::from_store(event));
+        for event in CoreEvent::announced(event) {
+            hub.send(event);
+        }
     })
 }
 
@@ -457,7 +459,7 @@ impl Tabs {
     }
 
     pub fn set_spaces(&self, spaces: TabSpaces) -> CoreResult<u64> {
-        Ok(self.inner.store.set_spaces(spaces)?)
+        Ok(self.inner.store.set_spaces(spaces, now_ms())?)
     }
 
     pub async fn archive_page(

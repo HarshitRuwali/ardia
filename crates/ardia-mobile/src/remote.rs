@@ -123,6 +123,7 @@ pub enum TabAction {
     ReopenLastClosed,
     RestoreArchived {
         id: String,
+        selecting: bool,
     },
     DeleteArchived {
         ids: Vec<String>,
@@ -142,6 +143,7 @@ pub enum TabAction {
     },
     RunAutoArchive {
         interval: AutoArchiveInterval,
+        in_use: Vec<String>,
     },
 }
 
@@ -197,6 +199,7 @@ pub enum SettingKey {
     SwipeNavigation,
     AppLinks,
     SearchSuggestions,
+    SwitchToOpenTab,
     SearchEngine,
     CustomSiteSearches,
     CollapseBottomBar,
@@ -413,6 +416,7 @@ pub struct DownloadCursor {
 pub enum DownloadsChange {
     Put { record: DownloadRecord },
     Removed { ids: Vec<String> },
+    Reset,
 }
 
 #[uniffi::remote(Enum)]
