@@ -217,6 +217,7 @@ pub struct X11ClientState {
     pub(crate) mouse_focused_window: Option<xproto::Window>,
     pub(crate) keyboard_focused_window: Option<xproto::Window>,
     last_active_window: Option<xproto::Window>,
+    fast_front_window: crate::fast::x11_unfocused_open::FrontWindow,
     floating_windows: HashSet<xproto::Window>,
     lifted_family: HashSet<xproto::Window>,
     family_windows: HashMap<xproto::Window, bool>,
@@ -260,6 +261,7 @@ impl X11ClientState {
     fn note_active(&mut self, window: xproto::Window) {
         if !self.floating_windows.contains(&window) {
             self.last_active_window = Some(window);
+            self.fast_front_window.came_forward(window);
         }
     }
 
@@ -301,6 +303,7 @@ impl X11ClientStatePtr {
         if state.last_active_window == Some(x_window) {
             state.last_active_window = None;
         }
+        state.fast_front_window.closed(x_window);
         state.floating_windows.remove(&x_window);
         if state.cursor_hidden_window == Some(x_window) {
             state.cursor_hidden_window = None;
@@ -593,6 +596,7 @@ impl X11Connection {
                 mouse_focused_window: None,
                 keyboard_focused_window: None,
                 last_active_window: None,
+                fast_front_window: Default::default(),
                 floating_windows: HashSet::default(),
                 lifted_family: HashSet::default(),
                 family_windows: HashMap::default(),
@@ -2134,6 +2138,11 @@ impl X11Client {
             .resource_database
             .get_string("Xft.rgba", "Xft.Rgba")
             .is_some_and(|v| v.eq_ignore_ascii_case("bgr"));
+        let opening = crate::fast::x11_unfocused_open::Opening {
+            focus: params.focus,
+            popup: params.kind == gpui::WindowKind::PopUp,
+            floating: state.floating_windows.contains(&x_window),
+        };
         let window = X11Window::new(
             handle,
             X11ClientStatePtr(Rc::downgrade(&self.0)),
@@ -2173,6 +2182,15 @@ impl X11Client {
             is_mapped: false,
         };
 
+        let mut front = state.fast_front_window;
+        window.0.state.borrow_mut().fast_unfocused_open =
+            front.opening(x_window, opening, |window| {
+                state
+                    .windows
+                    .get(&window)
+                    .is_some_and(|window_ref| window_ref.window.is_minimized())
+            });
+        state.fast_front_window = front;
         state.windows.insert(x_window, window_ref);
         Ok(Box::new(window))
     }

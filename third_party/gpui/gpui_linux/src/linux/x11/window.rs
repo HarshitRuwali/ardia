@@ -72,6 +72,7 @@ x11rb::atom_manager! {
         _NET_ACTIVE_WINDOW,
         _NET_WM_SYNC_REQUEST,
         _NET_WM_SYNC_REQUEST_COUNTER,
+        _NET_WM_USER_TIME,
         _NET_WM_BYPASS_COMPOSITOR,
         _NET_WM_MOVERESIZE,
         _NET_WM_WINDOW_TYPE,
@@ -287,6 +288,7 @@ pub struct X11WindowState {
     render_xcb: Rc<XCBConnection>,
     pub(crate) fast_composition: crate::fast::composition::x11::Composition,
     pub(crate) fast_window_move: crate::fast::x11_window_move::WindowMove,
+    pub(crate) fast_unfocused_open: Option<crate::fast::x11_unfocused_open::UnfocusedOpen>,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -903,6 +905,7 @@ impl X11WindowState {
                     visual.id,
                 ),
                 fast_window_move: Default::default(),
+                fast_unfocused_open: None,
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -1178,6 +1181,10 @@ impl X11WindowStatePtr {
 
         xcb_flush(&self.xcb);
         Ok(())
+    }
+
+    pub(crate) fn is_minimized(&self) -> bool {
+        self.state.try_borrow().is_ok_and(|state| state.hidden)
     }
 
     pub(crate) fn kept_on_top(&self) -> bool {
@@ -1942,15 +1949,22 @@ impl PlatformWindow for X11Window {
     }
 
     fn map_window(&mut self) -> anyhow::Result<()> {
-        let (kept_on_top, net_wm_state, above) = {
+        let (kept_on_top, net_wm_state, above, unfocused_open, user_time, root) = {
             let mut state = self.0.state.borrow_mut();
             state.mapped_by_client = true;
             (
                 state.kept_on_top,
                 state.atoms._NET_WM_STATE,
                 state.atoms._NET_WM_STATE_ABOVE,
+                state.fast_unfocused_open.take(),
+                state.atoms._NET_WM_USER_TIME,
+                state.x_root_window,
             )
         };
+        if let Some(open) = unfocused_open {
+            open.before_map(&*self.0.xcb, self.0.x_window, user_time)
+                .log_err();
+        }
         if kept_on_top {
             check_reply(
                 || "X11 ChangeProperty32 keeping a window on top before mapping failed.",
@@ -1968,6 +1982,11 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
+        if let Some(open) = unfocused_open {
+            open.after_map(&*self.0.xcb, self.0.x_window, root)
+                .log_err();
+            xcb_flush(&self.0.xcb);
+        }
         Ok(())
     }
 
