@@ -1259,6 +1259,8 @@ impl X11NativeViews {
                 repainted |= self.paint_host_background(attached, background);
                 if attached.placement != Some(placement) {
                     attached.placement = Some(placement);
+                    input_changed |= self.apply_host_input(attached);
+                    input_changed |= self.apply_click_catch(attached);
                     self.apply_placement(attached);
                     placed.push(attached.id);
                     changed = true;
@@ -1289,7 +1291,7 @@ impl X11NativeViews {
         for attached in self.views.borrow_mut().iter_mut() {
             let shown = placements.iter().any(|(id, _, _)| *id == attached.id);
             if placed.contains(&attached.id) {
-                self.watch_first_frame(attached);
+                self.watch_placed_page(attached);
             } else if attached.placement.is_some() && !shown {
                 attached.placement = None;
                 self.apply_placement(attached);

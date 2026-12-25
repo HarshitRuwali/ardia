@@ -1960,6 +1960,17 @@ mod linux_host {
                 Some(false),
                 "the X server painting a resized page is not the page drawing"
             );
+            let [_, _, width, height] = device(PAGE, scale);
+            shape_page(engine, *old, &[[0, 0, width - 20, height - 20]]);
+            page_draws(engine, *old, OLD_PAGE);
+            host.pump_for(Duration::from_millis(100));
+            assert_eq!(
+                on_screen(),
+                OLD_PAGE,
+                "a frame drawn just before its page's shape changed stays up"
+            );
+            shape_page(engine, *old, &[[0, 0, width, height]]);
+            host.pump_for(Duration::from_millis(100));
             page_draws(engine, *old, OLD_PAGE);
             host.pump_until(
                 || window.native_view_frame_shown(*old_id) == Some(true),
@@ -1968,7 +1979,33 @@ mod linux_host {
             assert_eq!(on_screen(), OLD_PAGE);
             assert_eq!(window.native_view_frame_shown(*new_id), Some(false));
 
+            let container = parent_of(engine, *new);
+            engine
+                .change_window_attributes(
+                    container,
+                    &xproto::ChangeWindowAttributesAux::new()
+                        .event_mask(xproto::EventMask::STRUCTURE_NOTIFY),
+                )
+                .unwrap();
+            engine.shape_select_input(container, true).unwrap();
+            engine.sync().unwrap();
+            engine_events(engine);
+            let whole_window = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+            window.set_native_view_input(&[NativeViewInputStep::ToWindow(whole_window)]);
             shows(&[old_id, new_id]);
+            let events = engine_events(engine);
+            let shielded = events.iter().position(|event| {
+                matches!(event, Event::ShapeNotify(changed)
+                    if changed.affected_window == container && changed.shape_kind == shape::SK::INPUT)
+            });
+            let mapped = events.iter().position(
+                |event| matches!(event, Event::MapNotify(map) if map.window == container),
+            );
+            assert!(
+                shielded.is_some() && shielded < mapped,
+                "clicks are kept off the next page before it can take them"
+            );
+            window.set_native_view_input(&[]);
             assert!(
                 is_viewable(engine, *new),
                 "the next page can draw and take input"
@@ -1980,7 +2017,6 @@ mod linux_host {
             );
             assert_eq!(on_screen(), OLD_PAGE, "the old page stays up meanwhile");
 
-            let [_, _, width, height] = device(PAGE, scale);
             let moved = [PAGE[0] + 10., PAGE[1], PAGE[2], PAGE[3]];
             engine
                 .change_window_attributes(

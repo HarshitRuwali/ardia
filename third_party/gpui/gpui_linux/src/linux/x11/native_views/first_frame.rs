@@ -173,6 +173,20 @@ impl X11NativeViews {
         };
     }
 
+    pub(super) fn watch_placed_page(&self, attached: &mut AttachedView) {
+        let covers_nothing = matches!(
+            attached.first_frame,
+            FirstFrame::Awaited {
+                keeps_page_below: false,
+                ..
+            }
+        );
+        if covers_nothing {
+            self.cover_kept_pixels(attached);
+        }
+        self.watch_first_frame(attached);
+    }
+
     pub(super) fn watch_first_frame(&self, attached: &mut AttachedView) {
         let FirstFrame::Awaited {
             watch: old,
@@ -186,9 +200,6 @@ impl X11NativeViews {
         }
         if let Some(old) = old {
             self.xcb.damage_destroy(old.damage).log_err();
-        }
-        if !keeps_page_below {
-            self.cover_kept_pixels(attached);
         }
         attached.first_frame = FirstFrame::Awaited {
             watch: self.arm_frame_watch(attached.view).log_err(),
