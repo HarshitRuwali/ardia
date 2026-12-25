@@ -82,9 +82,9 @@ impl UnfocusedOpen {
         xcb: &impl Connection,
         window: Window,
         root: Window,
-        is_open: impl Fn(Window) -> bool,
+        is_shown: impl Fn(Window) -> bool,
     ) -> Result<(), ConnectionError> {
-        let Some(sibling) = self.below.filter(|&front| is_open(front)) else {
+        let Some(sibling) = self.below.filter(|&front| is_shown(front)) else {
             return Ok(());
         };
         xcb.send_event(

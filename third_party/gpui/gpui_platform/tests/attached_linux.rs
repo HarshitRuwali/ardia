@@ -2443,17 +2443,20 @@ mod linux_host {
         drop(popup);
 
         focus_window(host, engine, c);
-        engine
-            .change_property32(
-                xproto::PropMode::REPLACE,
-                c,
-                state,
-                xproto::AtomEnum::ATOM,
-                &[hidden],
-            )
-            .unwrap();
-        engine.sync().unwrap();
-        host.pump_for(Duration::from_millis(50));
+        let set_state = |window, states: &[xproto::Atom]| {
+            engine
+                .change_property32(
+                    xproto::PropMode::REPLACE,
+                    window,
+                    state,
+                    xproto::AtomEnum::ATOM,
+                    states,
+                )
+                .unwrap();
+            engine.sync().unwrap();
+            host.pump_for(Duration::from_millis(50));
+        };
+        set_state(c, &[hidden]);
         let (_sixth, f) = open(9207, false, WindowKind::Normal);
         assert_eq!(order(&[a, c, f]), [a, c, f], "never below a minimized one");
 
@@ -2512,6 +2515,17 @@ mod linux_host {
         engine.map_window(k).unwrap();
         engine.sync().unwrap();
         assert!(heard(k).is_empty(), "activating a window ends its wait");
+
+        let (_thirteenth, m) = open(9214, false, WindowKind::Normal);
+        asks_to_open_below(m);
+        set_state(g, &[hidden]);
+        engine.map_window(m).unwrap();
+        engine.sync().unwrap();
+        assert!(
+            heard(m).is_empty(),
+            "the window to go below was minimized before this one showed"
+        );
+        set_state(g, &[]);
 
         let (_twelfth, l) = open(9213, false, WindowKind::Normal);
         asks_to_open_below(l);

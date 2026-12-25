@@ -272,6 +272,12 @@ impl X11ClientState {
         }
     }
 
+    fn is_shown(&self, window: xproto::Window) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|open| !open.window.is_minimized())
+    }
+
     fn floating_parent(&self) -> Option<xproto::Window> {
         crate::linux::toplevel_role::floating_parent(
             self.keyboard_focused_window,
@@ -1204,7 +1210,7 @@ impl X11Client {
                 if let Some(window_ref) = state.windows.get(&event.window) {
                     window_ref
                         .window
-                        .finish_unfocused_open(|front| state.windows.contains_key(&front));
+                        .finish_unfocused_open(|front| state.is_shown(front));
                 }
                 handle_visibility_changed(state, event.window);
             }
@@ -2196,12 +2202,7 @@ impl X11Client {
 
         let mut front = state.fast_front_window;
         window.0.state.borrow_mut().fast_unfocused_open =
-            front.opening(x_window, opening, |window| {
-                state
-                    .windows
-                    .get(&window)
-                    .is_some_and(|window_ref| !window_ref.window.is_minimized())
-            });
+            front.opening(x_window, opening, |window| state.is_shown(window));
         state.fast_front_window = front;
         state.windows.insert(x_window, window_ref);
         Ok(Box::new(window))

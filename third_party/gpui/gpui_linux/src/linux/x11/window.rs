@@ -1183,10 +1183,10 @@ impl X11WindowStatePtr {
         Ok(())
     }
 
-    pub(crate) fn finish_unfocused_open(&self, is_open: impl Fn(xproto::Window) -> bool) {
+    pub(crate) fn finish_unfocused_open(&self, is_shown: impl Fn(xproto::Window) -> bool) {
         let mut state = self.state.borrow_mut();
         if let Some(open) = state.fast_unfocused_open.take() {
-            open.after_map(&*self.xcb, self.x_window, state.x_root_window, is_open)
+            open.after_map(&*self.xcb, self.x_window, state.x_root_window, is_shown)
                 .log_err();
             xcb_flush(&self.xcb);
         }
