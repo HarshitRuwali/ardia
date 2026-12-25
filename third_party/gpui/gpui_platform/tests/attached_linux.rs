@@ -2308,18 +2308,21 @@ mod linux_host {
         drop(popup);
         assert_eq!(focus(), app, "without the keyboard it moves nothing");
 
-        let (manager, _) = x11rb::connect(None).expect("an X connection for the window manager");
-        let manage = xproto::ChangeWindowAttributesAux::new()
-            .event_mask(xproto::EventMask::SUBSTRUCTURE_REDIRECT);
-        let managed = manager.change_window_attributes(root, &manage).unwrap();
-        managed.check().unwrap();
-        for (id, clicked, next) in [(9204, third, nobody), (9205, app, app)] {
-            let (_popup, _) = open(id);
-            click_at(engine, clicked, 5, 5);
-            host.pump_until(|| turns.get() == 2, "a click elsewhere to end it");
-            assert_eq!(focus(), next, "a window manager picks another app itself");
+        if !window_manager_runs(engine) {
+            let (manager, _) =
+                x11rb::connect(None).expect("an X connection for the window manager");
+            let manage = xproto::ChangeWindowAttributesAux::new()
+                .event_mask(xproto::EventMask::SUBSTRUCTURE_REDIRECT);
+            let managed = manager.change_window_attributes(root, &manage).unwrap();
+            managed.check().unwrap();
+            for (id, clicked, next) in [(9204, third, nobody), (9205, app, app)] {
+                let (_popup, _) = open(id);
+                click_at(engine, clicked, 5, 5);
+                host.pump_until(|| turns.get() == 2, "a click elsewhere to end it");
+                assert_eq!(focus(), next, "a window manager picks another app itself");
+            }
+            drop(manager);
         }
-        drop(manager);
 
         let (popup, _) = open(9206);
         engine.destroy_window(app).unwrap();

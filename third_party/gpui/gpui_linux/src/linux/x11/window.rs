@@ -1053,10 +1053,11 @@ impl X11Window {
         supports_xinput_gestures: bool,
         is_bgr: bool,
     ) -> anyhow::Result<Self> {
+        let displayed_on = params.display_id.map(|id| u64::from(id) as usize);
         let popup_keyboard = (params.kind == WindowKind::PopUp).then(|| {
             crate::fast::x11_popup_keyboard::PopupKeyboard::new(
                 xcb.clone(),
-                xcb.setup().roots[x_main_screen_index].root,
+                xcb.setup().roots[displayed_on.unwrap_or(x_main_screen_index)].root,
                 x_window,
                 *atoms,
             )
