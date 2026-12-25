@@ -85,6 +85,7 @@ pub(crate) struct WindowRef {
     refresh_state: Option<RefreshState>,
     last_visibility: Visibility,
     is_mapped: bool,
+    fast_popup: bool,
 }
 
 impl WindowRef {
@@ -261,7 +262,13 @@ impl X11ClientState {
     fn note_active(&mut self, window: xproto::Window) {
         if !self.floating_windows.contains(&window) {
             self.last_active_window = Some(window);
-            self.fast_front_window.came_forward(window);
+            if self
+                .windows
+                .get(&window)
+                .is_some_and(|open| !open.fast_popup)
+            {
+                self.fast_front_window.came_forward(window);
+            }
         }
     }
 
@@ -303,7 +310,6 @@ impl X11ClientStatePtr {
         if state.last_active_window == Some(x_window) {
             state.last_active_window = None;
         }
-        state.fast_front_window.closed(x_window);
         state.floating_windows.remove(&x_window);
         if state.cursor_hidden_window == Some(x_window) {
             state.cursor_hidden_window = None;
@@ -1194,7 +1200,11 @@ impl X11Client {
                 let mut state = self.0.borrow_mut();
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
                     window_ref.is_mapped = true;
-                    window_ref.window.finish_unfocused_open();
+                }
+                if let Some(window_ref) = state.windows.get(&event.window) {
+                    window_ref
+                        .window
+                        .finish_unfocused_open(|front| state.windows.contains_key(&front));
                 }
                 handle_visibility_changed(state, event.window);
             }
@@ -2181,6 +2191,7 @@ impl X11Client {
             refresh_state: None,
             last_visibility: Visibility::UNOBSCURED,
             is_mapped: false,
+            fast_popup: opening.popup,
         };
 
         let mut front = state.fast_front_window;
@@ -2189,7 +2200,7 @@ impl X11Client {
                 state
                     .windows
                     .get(&window)
-                    .is_some_and(|window_ref| window_ref.window.is_minimized())
+                    .is_some_and(|window_ref| !window_ref.window.is_minimized())
             });
         state.fast_front_window = front;
         state.windows.insert(x_window, window_ref);

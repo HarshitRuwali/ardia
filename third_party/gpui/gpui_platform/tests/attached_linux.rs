@@ -2433,6 +2433,13 @@ mod linux_host {
         let (popup, p) = open(9206, false, WindowKind::PopUp);
         assert_eq!(order(&[a, c, p]), [a, c, p], "a popup opens on top");
         assert_eq!(given_user_time(p), None);
+        focus_window(host, engine, p);
+        let (_tenth, j) = open(9211, false, WindowKind::Normal);
+        assert_eq!(
+            order(&[a, j, p]),
+            [j, a, p],
+            "a popup with the keys is no browser window"
+        );
         drop(popup);
 
         focus_window(host, engine, c);
@@ -2475,13 +2482,16 @@ mod linux_host {
             });
             heard
         };
-        assert!(
-            matches!(
-                heard(h)[..],
-                [Event::ConfigureRequest(_), Event::MapRequest(_)]
-            ),
-            "a window manager hears nothing more until it shows the window"
-        );
+        let asks_to_open_below = |window| {
+            assert!(
+                matches!(
+                    heard(window)[..],
+                    [Event::ConfigureRequest(_), Event::MapRequest(_)]
+                ),
+                "a window manager hears nothing more until it shows the window"
+            );
+        };
+        asks_to_open_below(h);
         engine.map_window(h).unwrap();
         engine.sync().unwrap();
         let [Event::ConfigureRequest(asked)] = heard(h)[..] else {
@@ -2496,12 +2506,28 @@ mod linux_host {
             )
         );
 
+        let (eleventh, k) = open(9212, false, WindowKind::Normal);
+        asks_to_open_below(k);
+        eleventh.activate();
+        engine.map_window(k).unwrap();
+        engine.sync().unwrap();
+        assert!(heard(k).is_empty(), "activating a window ends its wait");
+
+        let (_twelfth, l) = open(9213, false, WindowKind::Normal);
+        asks_to_open_below(l);
         engine
             .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, i16::MAX, i16::MAX)
             .unwrap();
         engine.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
         drop(seventh);
+        host.pump_for(Duration::from_millis(50));
+        engine.map_window(l).unwrap();
+        engine.sync().unwrap();
+        assert!(
+            heard(l).is_empty(),
+            "the window to go below closed before this one showed"
+        );
         host.pump_for(Duration::from_millis(50));
         let (_ninth, i) = open(9210, false, WindowKind::Normal);
         engine.map_window(i).unwrap();

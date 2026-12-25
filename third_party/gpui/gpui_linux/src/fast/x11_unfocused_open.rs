@@ -18,15 +18,11 @@ impl FrontWindow {
         self.0 = Some(window);
     }
 
-    pub(crate) fn closed(&mut self, window: Window) {
-        self.0.take_if(|front| *front == window);
-    }
-
     pub(crate) fn opening(
         &mut self,
         window: Window,
         opening: Opening,
-        is_minimized: impl Fn(Window) -> bool,
+        is_shown: impl Fn(Window) -> bool,
     ) -> Option<UnfocusedOpen> {
         if opening.popup {
             return None;
@@ -38,9 +34,7 @@ impl FrontWindow {
             return None;
         }
         Some(UnfocusedOpen {
-            below: self
-                .0
-                .filter(|&front| !opening.floating && !is_minimized(front)),
+            below: self.0.filter(|&front| !opening.floating && is_shown(front)),
         })
     }
 }
@@ -88,8 +82,9 @@ impl UnfocusedOpen {
         xcb: &impl Connection,
         window: Window,
         root: Window,
+        is_open: impl Fn(Window) -> bool,
     ) -> Result<(), ConnectionError> {
-        let Some(sibling) = self.below else {
+        let Some(sibling) = self.below.filter(|&front| is_open(front)) else {
             return Ok(());
         };
         xcb.send_event(
@@ -135,7 +130,7 @@ mod tests {
     };
 
     fn shown(_: Window) -> bool {
-        false
+        true
     }
 
     fn below(sibling: Option<Window>) -> Option<UnfocusedOpen> {
@@ -161,15 +156,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unfocused_window_has_nothing_to_open_below_once_the_front_one_is_gone() {
+    fn an_unfocused_window_has_nothing_to_open_below_while_the_front_one_is_not_shown() {
         let mut front = FrontWindow::default();
         assert_eq!(front.opening(1, UNFOCUSED, shown), below(None));
         front.opening(2, BROWSER, shown);
-        assert_eq!(front.opening(3, UNFOCUSED, |w| w == 2), below(None));
-        front.closed(1);
-        assert_eq!(front.opening(4, UNFOCUSED, shown), below(Some(2)));
-        front.closed(2);
-        assert_eq!(front.opening(5, UNFOCUSED, shown), below(None));
+        assert_eq!(front.opening(3, UNFOCUSED, |w| w != 2), below(None));
+        assert_eq!(front.opening(4, UNFOCUSED, |w| w == 2), below(Some(2)));
     }
 
     #[test]

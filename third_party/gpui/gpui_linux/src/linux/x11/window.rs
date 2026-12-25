@@ -1183,10 +1183,10 @@ impl X11WindowStatePtr {
         Ok(())
     }
 
-    pub(crate) fn finish_unfocused_open(&self) {
+    pub(crate) fn finish_unfocused_open(&self, is_open: impl Fn(xproto::Window) -> bool) {
         let mut state = self.state.borrow_mut();
         if let Some(open) = state.fast_unfocused_open.take() {
-            open.after_map(&*self.xcb, self.x_window, state.x_root_window)
+            open.after_map(&*self.xcb, self.x_window, state.x_root_window, is_open)
                 .log_err();
             xcb_flush(&self.xcb);
         }
@@ -1849,6 +1849,7 @@ impl PlatformWindow for X11Window {
 
     fn activate(&self) {
         self.0.follow_floating_parent();
+        self.0.state.borrow_mut().fast_unfocused_open = None;
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,
