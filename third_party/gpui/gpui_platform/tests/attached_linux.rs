@@ -1912,8 +1912,15 @@ mod linux_host {
         let [left, top, width, height] = device(PAGE, scale);
         let center = ((left + width / 2) as i16, (top + height / 2) as i16);
         let attributes = engine.get_window_attributes(xid).unwrap().reply().unwrap();
-        if engine.get_geometry(xid).unwrap().reply().unwrap().depth != 32 {
-            eprintln!("attached_linux: page hold skipped, no visual has alpha here");
+        let has = |extension: &[u8]| {
+            let answer = engine.query_extension(extension).unwrap().reply();
+            answer.unwrap().present
+        };
+        if engine.get_geometry(xid).unwrap().reply().unwrap().depth != 32
+            || !has(b"DAMAGE")
+            || !has(b"SHAPE")
+        {
+            eprintln!("attached_linux: page hold skipped, it needs alpha, DAMAGE and SHAPE");
             return;
         }
         for translucent in [false, true] {
@@ -1960,6 +1967,15 @@ mod linux_host {
                 Some(false),
                 "the X server painting a resized page is not the page drawing"
             );
+            for radius in [px(120.), px(0.)] {
+                window.set_native_view_corner_radius(*old_id, Corners::all(radius));
+                host.pump_for(Duration::from_millis(100));
+                assert_eq!(
+                    window.native_view_frame_shown(*old_id),
+                    Some(false),
+                    "the X server painting a page's corners is not the page drawing"
+                );
+            }
             let [_, _, width, height] = device(PAGE, scale);
             shape_page(engine, *old, &[[0, 0, width - 20, height - 20]]);
             page_draws(engine, *old, OLD_PAGE);

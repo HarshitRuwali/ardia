@@ -35,6 +35,26 @@ pub(super) enum FirstFrame {
     Drawn,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Change {
+    Shown { covers_a_page: bool },
+    Placed,
+    Reshaped,
+    Uncovered,
+    Drew,
+    Gone,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Steps {
+    drop: Option<FrameWatch>,
+    open_host: bool,
+    restore_host: bool,
+    repaint: bool,
+    cover_page: bool,
+    watch: bool,
+}
+
 impl FirstFrame {
     pub(super) fn keeps_page_below(self) -> bool {
         matches!(
@@ -50,6 +70,60 @@ impl FirstFrame {
         match self {
             Self::Awaited { watch, .. } => watch,
             Self::Hidden | Self::Drawn => None,
+        }
+    }
+
+    fn after(self, change: Change) -> (Self, Steps) {
+        let kept = self.keeps_page_below();
+        let ended = Steps {
+            drop: self.watch(),
+            restore_host: kept,
+            ..Steps::default()
+        };
+        match (self, change) {
+            (_, Change::Shown { covers_a_page }) => (
+                Self::Awaited {
+                    watch: None,
+                    keeps_page_below: covers_a_page,
+                },
+                Steps {
+                    open_host: covers_a_page,
+                    restore_host: kept && !covers_a_page,
+                    ..ended
+                },
+            ),
+            (Self::Awaited { .. }, Change::Placed | Change::Reshaped) => (
+                Self::Awaited {
+                    watch: None,
+                    keeps_page_below: kept,
+                },
+                Steps {
+                    drop: self.watch(),
+                    cover_page: change == Change::Placed && !kept,
+                    watch: true,
+                    ..Steps::default()
+                },
+            ),
+            (
+                Self::Awaited {
+                    watch,
+                    keeps_page_below: true,
+                },
+                Change::Uncovered,
+            ) => (
+                Self::Awaited {
+                    watch,
+                    keeps_page_below: false,
+                },
+                Steps {
+                    restore_host: true,
+                    repaint: true,
+                    ..Steps::default()
+                },
+            ),
+            (_, Change::Drew) => (Self::Drawn, ended),
+            (_, Change::Gone) => (Self::Hidden, ended),
+            (_, Change::Placed | Change::Reshaped | Change::Uncovered) => (self, Steps::default()),
         }
     }
 }
@@ -156,58 +230,56 @@ impl X11NativeViews {
             .log_err();
     }
 
-    pub(super) fn before_first_frame(&self, attached: &mut AttachedView, covers_a_page: bool) {
-        self.forget_frame_watch(attached);
-        let keeps_page_below = covers_a_page && attached.undrawn != UndrawnPage::PaintsItself;
-        if keeps_page_below {
-            self.xcb
-                .change_window_attributes(
-                    attached.container,
-                    &xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
-                )
-                .log_err();
-        }
-        attached.first_frame = FirstFrame::Awaited {
-            watch: None,
-            keeps_page_below,
+    pub(super) fn first_frame_changes(&self, attached: &mut AttachedView, change: Change) {
+        let paints_itself = attached.undrawn == UndrawnPage::PaintsItself;
+        let change = match change {
+            Change::Shown { covers_a_page } => Change::Shown {
+                covers_a_page: covers_a_page && !paints_itself,
+            },
+            Change::Placed | Change::Reshaped if paints_itself => return,
+            change => change,
         };
-    }
-
-    pub(super) fn watch_placed_page(&self, attached: &mut AttachedView) {
-        let covers_nothing = matches!(
-            attached.first_frame,
-            FirstFrame::Awaited {
-                keeps_page_below: false,
-                ..
+        let (next, steps) = attached.first_frame.after(change);
+        attached.first_frame = next;
+        if let Some(watch) = steps.drop {
+            self.xcb.damage_destroy(watch.damage).log_err();
+        }
+        if steps.open_host {
+            self.set_host_background(
+                attached,
+                &xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
+            );
+        }
+        if steps.restore_host {
+            self.set_host_background(
+                attached,
+                &xproto::ChangeWindowAttributesAux::new().background_pixel(attached.host_pixel),
+            );
+        }
+        if steps.repaint {
+            for window in [attached.container, attached.view] {
+                self.xcb.clear_area(true, window, 0, 0, 0, 0).log_err();
             }
-        );
-        if covers_nothing {
+        }
+        if steps.cover_page {
             self.cover_kept_pixels(attached);
         }
-        self.watch_first_frame(attached);
-    }
-
-    pub(super) fn watch_first_frame(&self, attached: &mut AttachedView) {
-        let FirstFrame::Awaited {
-            watch: old,
-            keeps_page_below,
-        } = attached.first_frame
-        else {
-            return;
-        };
-        if attached.undrawn == UndrawnPage::PaintsItself {
-            return;
-        }
-        if let Some(old) = old {
-            self.xcb.damage_destroy(old.damage).log_err();
-        }
-        attached.first_frame = FirstFrame::Awaited {
-            watch: self.arm_frame_watch(attached.view).log_err(),
-            keeps_page_below,
-        };
-        if old.is_some() {
+        if steps.watch
+            && let FirstFrame::Awaited { watch, .. } = &mut attached.first_frame
+        {
+            *watch = self.arm_frame_watch(attached.view).log_err();
             self.ask_for_a_frame(attached);
         }
+    }
+
+    fn set_host_background(
+        &self,
+        attached: &AttachedView,
+        background: &xproto::ChangeWindowAttributesAux,
+    ) {
+        self.xcb
+            .change_window_attributes(attached.container, background)
+            .log_err();
     }
 
     fn ask_for_a_frame(&self, attached: &AttachedView) {
@@ -246,43 +318,6 @@ impl X11NativeViews {
         })
     }
 
-    pub(super) fn stop_keeping_page_below(&self, attached: &mut AttachedView) {
-        let FirstFrame::Awaited {
-            watch,
-            keeps_page_below: true,
-        } = attached.first_frame
-        else {
-            return;
-        };
-        attached.first_frame = FirstFrame::Awaited {
-            watch,
-            keeps_page_below: false,
-        };
-        self.restore_host_background(attached);
-        for window in [attached.container, attached.view] {
-            self.xcb.clear_area(true, window, 0, 0, 0, 0).log_err();
-        }
-    }
-
-    pub(super) fn forget_frame_watch(&self, attached: &mut AttachedView) {
-        let before = std::mem::take(&mut attached.first_frame);
-        if let Some(watch) = before.watch() {
-            self.xcb.damage_destroy(watch.damage).log_err();
-        }
-        if before.keeps_page_below() {
-            self.restore_host_background(attached);
-        }
-    }
-
-    fn restore_host_background(&self, attached: &AttachedView) {
-        self.xcb
-            .change_window_attributes(
-                attached.container,
-                &xproto::ChangeWindowAttributesAux::new().background_pixel(attached.host_pixel),
-            )
-            .log_err();
-    }
-
     pub(crate) fn view_damaged(&self, event: &damage::NotifyEvent) {
         let mut views = self.views.borrow_mut();
         let Some(attached) = views.iter_mut().find(|attached| {
@@ -294,8 +329,7 @@ impl X11NativeViews {
         }) else {
             return;
         };
-        self.forget_frame_watch(attached);
-        attached.first_frame = FirstFrame::Drawn;
+        self.first_frame_changes(attached, Change::Drew);
         self.xcb.flush().log_err();
     }
 }
@@ -359,5 +393,255 @@ mod tests {
         assert!(!covers_a_page_below(peek, [page].into_iter()));
         assert!(!covers_a_page_below(beside, [page].into_iter()));
         assert!(!covers_a_page_below(page, std::iter::empty()));
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Page {
+        Hidden,
+        Blank,
+        Drew,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum DrawsWhile {
+        Idle,
+        PlacedUnwatched,
+        WatchUnarmed,
+        ArmedUnasked,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Event {
+        Shown(bool, DrawsWhile),
+        Moved(bool, DrawsWhile),
+        Reshaped(DrawsWhile),
+        PageDraws,
+        NoticeArrives,
+        Hidden,
+    }
+
+    #[derive(Clone, Debug)]
+    struct World {
+        frame: FirstFrame,
+        page: Page,
+        drew_since_shown: bool,
+        host_open: bool,
+        watched: Option<(FrameWatch, bool)>,
+        asked: bool,
+        notices: Vec<(damage::Damage, u16)>,
+        sequence: u16,
+    }
+
+    const CREATED: u16 = 1;
+    const ARMED: u16 = 2;
+    const LATER: u16 = 3;
+    const MOST_NOTICES: usize = 4;
+
+    impl World {
+        fn new() -> Self {
+            Self {
+                frame: FirstFrame::Hidden,
+                page: Page::Hidden,
+                drew_since_shown: false,
+                host_open: false,
+                watched: None,
+                asked: false,
+                notices: Vec::new(),
+                sequence: 0,
+            }
+        }
+
+        fn key(&self) -> String {
+            let age = |damage: damage::Damage| u32::from(self.sequence) - damage;
+            format!(
+                "{:?} {:?} {} {} {:?} {} {:?}",
+                std::mem::discriminant(&self.frame),
+                self.page,
+                self.drew_since_shown,
+                self.host_open,
+                self.watched.map(|(_, heard)| heard),
+                self.asked,
+                self.notices
+                    .iter()
+                    .map(|(damage, sequence)| (age(*damage).min(1), *sequence))
+                    .collect::<Vec<_>>()
+            )
+        }
+
+        fn page_draws(&mut self) {
+            self.page = Page::Drew;
+            self.drew_since_shown = true;
+            if let Some((watch, heard @ false)) = &mut self.watched {
+                self.notices.push((watch.damage, LATER));
+                *heard = true;
+            }
+        }
+
+        fn change(&mut self, change: Change, draws: DrawsWhile) {
+            let covered = self.frame.keeps_page_below();
+            let (next, steps) = self.frame.after(change);
+            self.frame = next;
+            assert_eq!(
+                steps.drop,
+                self.watched
+                    .filter(|_| steps.drop.is_some())
+                    .map(|(watch, _)| watch),
+                "drops a watch the server doesn't have"
+            );
+            if steps.drop.is_some() {
+                self.watched = None;
+            }
+            self.host_open = (self.host_open || steps.open_host) && !steps.restore_host;
+            if steps.repaint || steps.cover_page {
+                assert!(
+                    !(covered && next.keeps_page_below()),
+                    "paints over the page kept below"
+                );
+                assert_ne!(change, Change::Reshaped, "a new shape wipes a drawn frame");
+                self.page = Page::Blank;
+            }
+            if !steps.watch {
+                return;
+            }
+            if draws == DrawsWhile::PlacedUnwatched {
+                self.page_draws();
+            }
+            assert_eq!(self.watched, None, "leaves a watch behind on the server");
+            self.sequence += 1;
+            let watch = FrameWatch {
+                damage: u32::from(self.sequence),
+                created_at: CREATED,
+                armed_at: ARMED,
+            };
+            self.notices.push((watch.damage, CREATED));
+            if draws == DrawsWhile::WatchUnarmed {
+                self.page_draws();
+            }
+            self.watched = Some((watch, false));
+            if draws == DrawsWhile::ArmedUnasked {
+                self.page_draws();
+            }
+            let FirstFrame::Awaited { watch: known, .. } = &mut self.frame else {
+                panic!("watches a page that isn't awaited");
+            };
+            *known = Some(watch);
+            self.asked = true;
+        }
+
+        fn after(&self, event: Event) -> Option<Self> {
+            let mut world = self.clone();
+            let shown = self.page != Page::Hidden;
+            match event {
+                Event::Shown(covers_a_page, draws) if !shown => {
+                    world.page = Page::Blank;
+                    world.drew_since_shown = false;
+                    world.change(Change::Shown { covers_a_page }, DrawsWhile::Idle);
+                    world.change(Change::Placed, draws);
+                }
+                Event::Moved(covers_a_page, draws) if shown => {
+                    if world.frame.keeps_page_below() && !covers_a_page {
+                        world.change(Change::Uncovered, DrawsWhile::Idle);
+                    }
+                    world.change(Change::Placed, draws);
+                }
+                Event::Reshaped(draws) => world.change(Change::Reshaped, draws),
+                Event::PageDraws if shown => {
+                    world.asked = false;
+                    world.page_draws();
+                }
+                Event::NoticeArrives if !self.notices.is_empty() => {
+                    let (damage, sequence) = world.notices.remove(0);
+                    let heard = world
+                        .frame
+                        .watch()
+                        .is_some_and(|watch| watch.hears(&damaged(damage, sequence)));
+                    if heard {
+                        world.change(Change::Drew, DrawsWhile::Idle);
+                    }
+                }
+                Event::Hidden if shown => {
+                    world.change(Change::Gone, DrawsWhile::Idle);
+                    world.page = Page::Hidden;
+                    world.asked = false;
+                }
+                _ => return None,
+            }
+            (world.notices.len() <= MOST_NOTICES).then_some(world)
+        }
+
+        fn holds(&self) {
+            assert_eq!(
+                self.host_open,
+                self.frame.keeps_page_below(),
+                "the host's background is out of step: {self:?}"
+            );
+            assert_eq!(
+                self.watched.map(|(watch, _)| watch),
+                self.frame.watch(),
+                "the server and the app disagree on the watch: {self:?}"
+            );
+            assert_eq!(
+                self.frame == FirstFrame::Hidden,
+                self.page == Page::Hidden,
+                "a page on screen is not followed: {self:?}"
+            );
+            if self.frame == FirstFrame::Drawn {
+                assert!(self.drew_since_shown, "shown before it drew: {self:?}");
+            }
+        }
+
+        fn settles(&self) {
+            let mut world = self.clone();
+            if world.page == Page::Hidden {
+                return;
+            }
+            if world.asked {
+                world = world.after(Event::PageDraws).unwrap_or_else(|| {
+                    let mut world = self.clone();
+                    world.asked = false;
+                    world.page_draws();
+                    world
+                });
+            }
+            while !world.notices.is_empty() {
+                world = world.after(Event::NoticeArrives).expect("a notice waits");
+            }
+            assert_eq!(
+                (world.frame, world.page),
+                (FirstFrame::Drawn, Page::Drew),
+                "the page's frame is never noticed: {self:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_order_of_events_ends_with_the_page_shown_once_it_drew() {
+        let moments = [
+            DrawsWhile::Idle,
+            DrawsWhile::PlacedUnwatched,
+            DrawsWhile::WatchUnarmed,
+            DrawsWhile::ArmedUnasked,
+        ];
+        let mut events = vec![Event::PageDraws, Event::NoticeArrives, Event::Hidden];
+        for draws in moments {
+            events.push(Event::Reshaped(draws));
+            for covers_a_page in [false, true] {
+                events.push(Event::Shown(covers_a_page, draws));
+                events.push(Event::Moved(covers_a_page, draws));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut open = vec![World::new()];
+        let mut ended_drawn = false;
+        while let Some(world) = open.pop() {
+            if !seen.insert(world.key()) {
+                continue;
+            }
+            world.holds();
+            world.settles();
+            ended_drawn |= world.frame == FirstFrame::Drawn;
+            open.extend(events.iter().filter_map(|event| world.after(*event)));
+        }
+        assert!(ended_drawn && seen.len() > 100, "{} states", seen.len());
     }
 }

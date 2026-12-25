@@ -25,7 +25,7 @@ use crate::fast::x11_borrowed_keys::{self as borrowed_keys, Cause, Holder, Step}
 
 mod first_frame;
 
-use first_frame::{FirstFrame, UndrawnPage, covers_a_page_below};
+use first_frame::{Change, FirstFrame, UndrawnPage, covers_a_page_below};
 
 type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
 type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
@@ -757,7 +757,7 @@ impl X11NativeViews {
         };
         attached.view_shaped = shaped;
         self.apply_container_shape(attached, true);
-        self.watch_first_frame(attached);
+        self.first_frame_changes(attached, Change::Reshaped);
         self.xcb.flush().log_err();
     }
 
@@ -771,6 +771,7 @@ impl X11NativeViews {
         }
         attached.radii = radii;
         if self.apply_container_shape(attached, false) {
+            self.first_frame_changes(attached, Change::Reshaped);
             self.xcb.flush().log_err();
         }
     }
@@ -1009,7 +1010,7 @@ impl X11NativeViews {
     }
 
     fn release(&self, mut attached: AttachedView) {
-        self.forget_frame_watch(&mut attached);
+        self.first_frame_changes(&mut attached, Change::Gone);
         let released = !attached.view_alive || self.return_view(&attached);
         if released {
             self.xcb.destroy_window(attached.container).log_err();
@@ -1089,7 +1090,7 @@ impl X11NativeViews {
             if attached.view == view && attached.view_alive {
                 attached.view_alive = false;
                 attached.placement = None;
-                self.forget_frame_watch(attached);
+                self.first_frame_changes(attached, Change::Gone);
                 self.xcb.unmap_window(attached.container).log_err();
             }
         }
@@ -1254,7 +1255,7 @@ impl X11NativeViews {
                 let covers_a_page =
                     covers_a_page_below(placement, placements[..at].iter().map(|below| below.1));
                 if attached.placement.is_none() {
-                    self.before_first_frame(attached, covers_a_page);
+                    self.first_frame_changes(attached, Change::Shown { covers_a_page });
                 }
                 repainted |= self.paint_host_background(attached, background);
                 if attached.placement != Some(placement) {
@@ -1264,11 +1265,12 @@ impl X11NativeViews {
                     self.apply_placement(attached);
                     placed.push(attached.id);
                     changed = true;
-                } else if rescaled {
-                    changed |= self.apply_container_shape(attached, false);
+                } else if rescaled && self.apply_container_shape(attached, false) {
+                    self.first_frame_changes(attached, Change::Reshaped);
+                    changed = true;
                 }
                 if attached.first_frame.keeps_page_below() && !covers_a_page {
-                    self.stop_keeping_page_below(attached);
+                    self.first_frame_changes(attached, Change::Uncovered);
                     placed.push(attached.id);
                     repainted = true;
                 }
@@ -1291,11 +1293,11 @@ impl X11NativeViews {
         for attached in self.views.borrow_mut().iter_mut() {
             let shown = placements.iter().any(|(id, _, _)| *id == attached.id);
             if placed.contains(&attached.id) {
-                self.watch_placed_page(attached);
+                self.first_frame_changes(attached, Change::Placed);
             } else if attached.placement.is_some() && !shown {
                 attached.placement = None;
                 self.apply_placement(attached);
-                self.forget_frame_watch(attached);
+                self.first_frame_changes(attached, Change::Gone);
                 changed = true;
             }
             input_changed |= self.apply_host_input(attached);
