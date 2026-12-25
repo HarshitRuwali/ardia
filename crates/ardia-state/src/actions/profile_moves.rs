@@ -64,6 +64,11 @@ impl Tx<'_> {
                 kept.extend(urls.into_iter().flatten().map(|url| (profile, url)));
             }
         }
+        let listed: HashSet<&EntryId> = prev.closed.tabs.iter().map(|c| &c.id).collect();
+        let now_listed = self.s.closed.tabs.iter();
+        for c in now_listed.filter(|c| !listed.contains(&c.id)) {
+            kept.insert((&c.tab.profile_id, &c.tab.url));
+        }
         let batch = self.ids.next("batch");
         let entries: Vec<ClosedTab> = prev
             .tabs

@@ -5,7 +5,7 @@ use ardia_state::closed::MAX_CLOSED_TABS;
 use ardia_state::groups;
 use ardia_state::model::{Orientation, TabPin};
 use ardia_state::windows::WindowKind;
-use ardia_state::{GroupId, ProfileId, TabId, WindowId};
+use ardia_state::{GroupId, IdGen, ProfileId, TabId, WindowId};
 use std::collections::HashSet;
 
 #[test]
@@ -871,7 +871,8 @@ fn a_window_whose_last_tab_moved_to_another_profile_gets_none_back() {
             w.order(&moved)
         };
         to_profile(&mut w, tabs, &work, false);
-        assert_eq!(urls_in(&w, &moved, &home).len(), 0, "{both_windows}");
+        let emptied = if both_windows { &kept } else { &moved };
+        assert_eq!(urls_in(&w, emptied, &home).len(), 0, "{both_windows}");
     }
 }
 
@@ -945,6 +946,7 @@ fn copies_removed_with_their_own_pages_can_be_reopened() {
             assert_eq!(w.state.closed.tabs.len(), 1);
             continue;
         }
+        assert_eq!(w.state.closed.tabs.len(), pins.max(2));
         let closed = w.state.closed.tabs.iter().rev().take(pins);
         let closed: HashSet<_> = closed.map(|c| c.tab.url.clone()).collect();
         assert_eq!(closed, (0..pins).map(own_page).collect());
@@ -955,4 +957,88 @@ fn copies_removed_with_their_own_pages_can_be_reopened() {
         assert!(open.any(|t| regular(&t.id) && closed.contains(&t.url)));
         check_invariants(&w.state);
     }
+}
+
+fn shared_layout(slots: usize) -> (World, [WindowId; 2], [ProfileId; 3]) {
+    let mut w = World::new();
+    w.set_setting("shareTabsAcrossWindows", true);
+    let work = work_profile(&mut w);
+    let profiles = [w.default_profile(), work, w.create_profile("Other")];
+    let windows = [w.open(), w.open()];
+    for slot in (0..6).filter(|slot| slots & (1 << slot) != 0) {
+        let url = format!("https://page{}.test/", slot % 4);
+        w.tab_in(&windows[slot % 2], &profiles[slot / 2], &url);
+        for (kind, profile) in [
+            (WindowKind::LittleArdia, Some(&profiles[slot / 2])),
+            (WindowKind::Incognito, None),
+        ] {
+            w.act(Action::OpenWindow {
+                kind,
+                profile: profile.cloned(),
+                url: Some(url.clone()),
+                frame: None,
+            });
+        }
+    }
+    (w, windows, profiles)
+}
+
+fn pages_of(w: &World, windows: &[WindowId], profile: &ProfileId) -> HashSet<String> {
+    let lists = windows.iter().flat_map(|win| urls_in(w, win, profile));
+    lists.collect()
+}
+
+#[test]
+fn every_move_that_empties_a_profile_in_a_window_keeps_its_pages() {
+    let mut listed = 0;
+    for slots in 1..64 {
+        let (start, windows, profiles) = shared_layout(slots);
+        let tabs: Vec<TabId> = windows.iter().flat_map(|win| start.order(win)).collect();
+        for (first, second) in tabs.iter().flat_map(|a| tabs.iter().map(move |b| (a, b))) {
+            for target in &profiles {
+                let mut w = World::from_state(start.state.clone());
+                w.ids = IdGen::with_launch("move");
+                let mut moving = vec![first.clone(), second.clone()];
+                moving.dedup();
+                w.act(Action::MoveTabsToProfile {
+                    tabs: moving.clone(),
+                    profile: target.clone(),
+                    before: None,
+                    background: true,
+                });
+                let why = format!("slots {slots:06b} moving {moving:?} to {target}");
+                let old: HashSet<_> = start.state.closed.tabs.iter().map(|c| &c.id).collect();
+                let new = w.state.closed.tabs.iter().filter(|c| !old.contains(&c.id));
+                let new: Vec<_> = new.collect();
+                let batch = new.first().and_then(|c| c.close_batch.clone());
+                assert!(new.len() < 2 || batch.is_some(), "{why}");
+                assert!(new.iter().all(|c| c.close_batch == batch), "{why}");
+                for from in profiles.iter().filter(|p| *p != target) {
+                    let emptied = |win: &WindowId| {
+                        let shows = |w: &World| {
+                            let mut tabs = w.order(win).into_iter();
+                            tabs.any(|t| w.state.tabs[&t].profile_id == *from)
+                        };
+                        shows(&start) && !shows(&w)
+                    };
+                    if !windows.iter().any(emptied) {
+                        continue;
+                    }
+                    let mut kept = pages_of(&w, &windows, from);
+                    let moved = moving.iter();
+                    let moved = moved.filter(|t| start.state.tabs[*t].profile_id == *from);
+                    let moved = moved.filter_map(|t| w.state.tabs.get(t));
+                    kept.extend(moved.map(|t| t.url.clone()));
+                    for page in pages_of(&start, &windows, from) {
+                        let entries = new.iter().filter(|c| c.tab.url == page);
+                        let entries = entries.filter(|c| c.tab.profile_id == *from).count();
+                        assert_eq!(entries, usize::from(!kept.contains(&page)), "{why}: {page}");
+                        listed += entries;
+                    }
+                }
+            }
+        }
+    }
+    println!("listed {listed}");
+    assert!(listed > 0);
 }

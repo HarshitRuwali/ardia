@@ -44,7 +44,7 @@ use windows::{
 use crate::*;
 use gpui::*;
 
-struct TrackedWindow {
+pub(crate) struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
     fast_frame_request: Arc<crate::fast::frame_schedule::FrameRequest>,
@@ -54,7 +54,7 @@ struct TrackedWindow {
 }
 
 impl TrackedWindow {
-    fn as_raw(&self) -> HWND {
+    pub(crate) fn as_raw(&self) -> HWND {
         self.handle.as_raw()
     }
 }
@@ -133,7 +133,7 @@ pub(crate) struct WindowsPlatformInner {
     host_quit: RefCell<Option<HostQuit>>,
     attached_quit: Cell<AttachedQuit>,
     launched: Cell<bool>,
-    raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+    pub(crate) raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     pub(crate) validation_number: usize,
     main_receiver: PriorityQueueReceiver<RunnableVariant>,
@@ -160,6 +160,7 @@ pub(crate) struct WindowsPlatformState {
 struct PlatformCallbacks {
     open_urls: Cell<Option<Box<dyn FnMut(Vec<String>)>>>,
     quit: Cell<Option<Box<dyn FnMut() -> bool>>>,
+    session_end: Cell<Option<Box<dyn FnMut(SessionEnd)>>>,
     reopen: Cell<Option<Box<dyn FnMut()>>>,
     app_menu_action: Cell<Option<Box<dyn FnMut(&dyn Action)>>>,
     will_open_app_menu: Cell<Option<Box<dyn FnMut()>>>,
@@ -514,8 +515,11 @@ impl WindowsPlatform {
                             is_shown_and_not_minimized,
                         )
                     });
-                    let signal_source =
-                        crate::fast::frame_schedule::next(&vsync_provider, shown_demand);
+                    let signal_source = crate::fast::frame_schedule::next(
+                        &fast_worker,
+                        &vsync_provider,
+                        shown_demand,
+                    );
                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -523,6 +527,7 @@ impl WindowsPlatform {
                     if check_device_lost(&directx_device.device)
                         || invalidate_devices.fetch_and(false, Ordering::Acquire)
                     {
+                        crate::fast::frame_schedule::Worker::release_device(&mut fast_worker);
                         if let Err(err) = handle_gpu_device_lost(
                             &mut directx_device,
                             platform_window.as_raw(),
@@ -579,9 +584,7 @@ fn nearest_in_owner_chain<T>(mut window: HWND, find: impl Fn(HWND) -> Option<T>)
     None
 }
 
-fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
-    // `Start-Process` accepts a single native command line, so quote each argument according to
-    // the Windows argv parsing rules before passing the complete string through the environment.
+pub(crate) fn encode_arguments(arguments: &[impl AsRef<OsStr>]) -> OsString {
     let mut encoded = Vec::new();
 
     for (index, argument) in arguments.iter().enumerate() {
@@ -591,7 +594,7 @@ fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
         encoded.push(b'"' as u16);
 
         let mut backslash_count = 0;
-        for code_unit in argument.encode_wide() {
+        for code_unit in argument.as_ref().encode_wide() {
             if code_unit == b'\\' as u16 {
                 backslash_count += 1;
             } else {
@@ -778,7 +781,7 @@ impl Platform for WindowsPlatform {
         self.foreground_executor
             .spawn(async move {
                 let mut command = new_std_command(powershell);
-                let arguments = encode_restart_arguments(&arguments);
+                let arguments = encode_arguments(&arguments);
                 command
                     .arg("-command")
                     .arg(script)
@@ -965,6 +968,10 @@ impl Platform for WindowsPlatform {
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {
         self.inner.state.callbacks.quit.set(Some(callback));
+    }
+
+    fn on_session_end(&self, callback: Box<dyn FnMut(SessionEnd)>) {
+        self.inner.state.callbacks.session_end.set(Some(callback));
     }
 
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
@@ -1472,8 +1479,9 @@ impl WindowsPlatformInner {
             WM_TIMER => crate::fast::app_borrow::handle_timer(self, wparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
-            WM_QUERYENDSESSION => Some(1),
+            WM_QUERYENDSESSION => self.tell_session_end(SessionEnd::Asked, 1),
             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
+            WM_ENDSESSION => self.tell_session_end(SessionEnd::Cancelled, 0),
             _ => None,
         };
         if let Some(result) = handled {
@@ -1525,6 +1533,14 @@ impl WindowsPlatformInner {
             |callback| callback(),
         );
         Some(0)
+    }
+
+    fn tell_session_end(&self, step: SessionEnd, answer: isize) -> Option<isize> {
+        self.with_callback(
+            |callbacks| &callbacks.session_end,
+            |callback| callback(step),
+        );
+        Some(answer)
     }
 
     fn handle_end_session(&self) -> Option<isize> {
@@ -1750,6 +1766,8 @@ impl WindowsPlatformInner {
         if current.is_some() {
             *current = Some(directx_devices.clone());
         }
+        drop(current);
+        crate::fast::device_recovery::release_lost_device(self, directx_devices);
 
         Some(0)
     }
@@ -2330,7 +2348,7 @@ mod tests {
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    use super::{encode_restart_arguments, username_and_password};
+    use super::{encode_arguments, username_and_password};
 
     #[test]
     fn vsync_dispatch_accepts_a_window_closed_after_taking_its_request() {
@@ -2411,6 +2429,33 @@ mod tests {
     }
 
     #[test]
+    fn the_app_hears_that_the_session_may_end_and_that_it_goes_on() {
+        use gpui::{Platform as _, SessionEnd};
+        use std::{cell::RefCell, rc::Rc};
+        use windows::Win32::{
+            Foundation::WPARAM,
+            UI::WindowsAndMessaging::{SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION},
+        };
+
+        let platform = super::WindowsPlatform::new(true).unwrap();
+        let send =
+            |message| unsafe { SendMessageW(platform.handle, message, Some(WPARAM(0)), None).0 };
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        platform.on_session_end(Box::new({
+            let heard = heard.clone();
+            move |step| heard.borrow_mut().push(step)
+        }));
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        assert_eq!(send(WM_ENDSESSION), 0);
+        assert_eq!(send(WM_QUERYENDSESSION), 1);
+        assert_eq!(
+            *heard.borrow(),
+            [SessionEnd::Asked, SessionEnd::Cancelled, SessionEnd::Asked]
+        );
+    }
+
+    #[test]
     fn test_read_credential_with_username() {
         assert_eq!(
             round_trip_credential(Some("alice"), b"secret"),
@@ -2464,17 +2509,17 @@ mod tests {
     }
 
     #[test]
-    fn test_encode_restart_arguments() {
-        assert_eq!(encode_restart_arguments(&[]), OsStr::new(""));
+    fn test_encode_arguments() {
+        assert_eq!(encode_arguments(&[] as &[OsString]), OsStr::new(""));
         assert_eq!(
-            encode_restart_arguments(&[
+            encode_arguments(&[
                 OsString::from("--user-data-dir"),
                 OsString::from(r"C:\Zed Data"),
             ]),
             OsStr::new(r#""--user-data-dir" "C:\Zed Data""#)
         );
         assert_eq!(
-            encode_restart_arguments(&[OsString::from(r"C:\")]),
+            encode_arguments(&[OsString::from(r"C:\")]),
             OsStr::new(r#""C:\\""#)
         );
     }

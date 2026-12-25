@@ -38,7 +38,7 @@ use crate::primitives::list::{self, ListRowState, Row, group};
 use crate::primitives::sheets::{dialog_actions, dialog_title};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::tokens::{SheetSize, space};
-use crate::primitives::virtual_list::{self, Align, VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 use crate::window::chrome::Chrome;
 
 type OptionToggle = Box<dyn Fn(bool, &mut App)>;
@@ -314,7 +314,7 @@ impl HistoryUi {
 
     fn reveal_cursor(&self) {
         if let Some(key) = self.cursor_key() {
-            virtual_list::scroll_to(&self.list_key, &key, Align::Nearest);
+            virtual_list::scroll_to(&self.list_key, &key);
         }
     }
 
@@ -1415,11 +1415,11 @@ fn clear_dialog(
             .mt(px(space::XL)),
         )
         .when(dialog.error, |this| {
-            this.child(
-                crate::primitives::sheets::sheet_note(p.destructive).child(crate::i18n::t(
-                    "Some browsing data could not be cleared. Please try again.",
-                )),
-            )
+            this.child(crate::primitives::sheets::sheet_message(
+                p.destructive,
+                "clear-data-error",
+                crate::i18n::t("Some browsing data could not be cleared. Please try again."),
+            ))
         })
         .child(
             dialog_actions(None, None, Vec::<AnyElement>::new(), &p)

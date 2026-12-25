@@ -108,6 +108,8 @@ pub struct Download {
         deserialize_with = "json::lenient_option"
     )]
     pub file: Option<FileIdentity>,
+    #[serde(skip)]
+    pub tab: Option<i32>,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -171,6 +173,7 @@ impl Download {
             staging,
             start_time,
             file,
+            tab,
             extra,
         } = next;
         self.state == DownloadState::Downloading
@@ -189,6 +192,7 @@ impl Download {
             && self.staging == *staging
             && self.start_time == *start_time
             && self.file == *file
+            && self.tab == *tab
             && self.extra == *extra
     }
 
@@ -289,7 +293,7 @@ fn canonical_profile_folder(raw: &str) -> String {
     }
 }
 
-fn saved_profile_folder(profile: &str) -> Option<String> {
+pub(crate) fn saved_profile_folder(profile: &str) -> Option<String> {
     if profile == "." || profile == ".." || profile.contains(['/', '\\', '\0']) {
         return None;
     }
@@ -587,10 +591,6 @@ impl DownloadList {
         before != self.items.len()
     }
 
-    pub fn clear_inactive(&mut self) -> usize {
-        self.clear_inactive_where(|_| true)
-    }
-
     pub fn clear_inactive_where(&mut self, cleared: impl Fn(&Download) -> bool) -> usize {
         let before = self.items.len();
         let ended = &mut self.ended;
@@ -769,7 +769,7 @@ mod tests {
         list.upsert(live);
         assert_eq!(list.active_progress(), Some(0.25));
         assert_eq!(list.saved()[0].state, DownloadState::Failed);
-        assert_eq!(list.clear_inactive(), 2);
+        assert_eq!(list.clear_inactive_where(|_| true), 2);
         assert!(list.remove("live"));
         assert!(list.is_empty());
     }

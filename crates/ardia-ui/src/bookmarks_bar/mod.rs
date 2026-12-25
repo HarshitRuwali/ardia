@@ -335,6 +335,15 @@ pub fn holds_keyboard(window: &WindowId, cx: &App) -> bool {
         .is_some_and(|ui| ui.read(cx).holds_keyboard())
 }
 
+pub fn menu_open_over(window: &WindowId, active: Option<&TabId>, cx: &App) -> bool {
+    cx.try_global::<BarWindows>()
+        .and_then(|all| all.0.get(window))
+        .is_some_and(|ui| {
+            let ui = ui.read(cx);
+            ui.menu_open() && ui.active_tab.as_ref() == active
+        })
+}
+
 pub fn ui_for(window: &WindowId, cx: &mut App) -> Entity<BarUi> {
     if let Some(found) = cx
         .try_global::<BarWindows>()
@@ -469,7 +478,7 @@ pub fn open_links_checked(
 ) {
     let urls: Vec<String> = urls
         .into_iter()
-        .filter(|url| !is_bookmarklet(url))
+        .filter(|url| !crate::omnibox::is_bookmarklet(url))
         .collect();
     if urls.is_empty() {
         return;
@@ -495,14 +504,8 @@ pub fn open_links_checked(
     .detach();
 }
 
-pub fn is_bookmarklet(url: &str) -> bool {
-    url.trim_start()
-        .get(..11)
-        .is_some_and(|head| head.eq_ignore_ascii_case("javascript:"))
-}
-
 pub fn open_bookmark_url(host: &Arc<dyn UiHost>, window: &WindowId, url: &str, mode: OpenMode) {
-    if is_bookmarklet(url) {
+    if crate::omnibox::is_bookmarklet(url) {
         let active = host
             .store()
             .snapshot()
@@ -2077,7 +2080,7 @@ pub fn run_command(
             });
             let active = state.active_tab(ctx.window.as_str()).map(|t| t.id.clone());
             if let (Some(url), Some(tab)) = (url, active) {
-                if is_bookmarklet(&url) {
+                if crate::omnibox::is_bookmarklet(&url) {
                     ctx.host.send(HostCommand::RunBookmarklet(tab, url));
                 } else if keeps_pinned_page(&state, &ctx.window, OpenMode::Current) {
                     open_beside_pinned_tab(&ctx.host, &ctx.window, &url);
