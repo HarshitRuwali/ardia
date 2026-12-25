@@ -103,7 +103,7 @@ impl X11NativeViews {
         view: xproto::Window,
         host_depth: Option<u8>,
     ) -> UndrawnPage {
-        if !self.reports_damage() {
+        if !self.shapes || !self.reports_damage() {
             return UndrawnPage::PaintsItself;
         }
         let depth = self
@@ -194,6 +194,32 @@ impl X11NativeViews {
             watch: self.arm_frame_watch(attached.view).log_err(),
             keeps_page_below,
         };
+        if old.is_some() {
+            self.ask_for_a_frame(attached);
+        }
+    }
+
+    fn ask_for_a_frame(&self, attached: &AttachedView) {
+        let Some(NativeViewPlacement {
+            view: [_, _, width, height],
+            ..
+        }) = attached.placement
+        else {
+            return;
+        };
+        let expose = xproto::ExposeEvent {
+            response_type: xproto::EXPOSE_EVENT,
+            sequence: 0,
+            window: attached.view,
+            x: 0,
+            y: 0,
+            width: width as u16,
+            height: height as u16,
+            count: 0,
+        };
+        self.xcb
+            .send_event(false, attached.view, xproto::EventMask::EXPOSURE, expose)
+            .log_err();
     }
 
     fn arm_frame_watch(&self, view: xproto::Window) -> anyhow::Result<FrameWatch> {

@@ -1029,11 +1029,13 @@ impl X11NativeViews {
             return true;
         }
         self.xcb.unmap_window(attached.view).log_err();
+        let mut returned =
+            xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::NO_EVENT);
+        if attached.undrawn != UndrawnPage::PaintsItself {
+            returned = returned.background_pixel(attached.host_pixel | 0xFF00_0000);
+        }
         self.xcb
-            .change_window_attributes(
-                attached.view,
-                &xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::NO_EVENT),
-            )
+            .change_window_attributes(attached.view, &returned)
             .log_err();
         let root = self.root();
         let attempts = [

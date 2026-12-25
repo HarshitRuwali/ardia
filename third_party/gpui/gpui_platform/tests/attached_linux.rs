@@ -1879,6 +1879,15 @@ mod linux_host {
         engine.sync().unwrap();
     }
 
+    fn asked_to_draw(engine: &RustConnection, page: xproto::Window) -> bool {
+        engine.sync().unwrap();
+        let mut asked = false;
+        while let Some(event) = engine.poll_for_event().unwrap() {
+            asked |= matches!(event, Event::Expose(expose) if expose.window == page);
+        }
+        asked
+    }
+
     fn color_at(engine: &RustConnection, window: xproto::Window, (x, y): (i16, i16)) -> u32 {
         let image = engine
             .get_image(xproto::ImageFormat::Z_PIXMAP, window, x, y, 1, 1, !0)
@@ -1971,6 +1980,34 @@ mod linux_host {
             );
             assert_eq!(on_screen(), OLD_PAGE, "the old page stays up meanwhile");
 
+            let [_, _, width, height] = device(PAGE, scale);
+            let moved = [PAGE[0] + 10., PAGE[1], PAGE[2], PAGE[3]];
+            engine
+                .change_window_attributes(
+                    *new,
+                    &xproto::ChangeWindowAttributesAux::new()
+                        .event_mask(xproto::EventMask::EXPOSURE),
+                )
+                .unwrap();
+            for (change, rect) in [("shape", PAGE), ("place", moved), ("place", PAGE)] {
+                asked_to_draw(engine, *new);
+                if change == "shape" {
+                    shape_page(engine, *new, &[[0, 0, width - 20, height - 20]]);
+                }
+                page_draws(engine, *new, OLD_PAGE);
+                window.draw(&scene_with_pages(
+                    &[(*old_id, rect), (*new_id, rect)],
+                    scale,
+                ));
+                host.pump_for(Duration::from_millis(100));
+                assert!(
+                    asked_to_draw(engine, *new),
+                    "a frame drawn just before its page's {change} changed is drawn again"
+                );
+            }
+            shape_page(engine, *new, &[[0, 0, width, height]]);
+            host.pump_for(Duration::from_millis(100));
+
             shows(&[old_id, third_id]);
             assert_eq!(
                 on_screen(),
@@ -2033,6 +2070,13 @@ mod linux_host {
             drop(pages);
             host.pump_for(Duration::from_millis(50));
             for page in windows {
+                engine.map_window(page).unwrap();
+                engine.sync().unwrap();
+                assert_eq!(
+                    color_at(engine, page, (5, 5)),
+                    HOST_BACKGROUND,
+                    "a page given back paints its own background"
+                );
                 engine.destroy_window(page).unwrap();
             }
             for colormap in colormaps {
