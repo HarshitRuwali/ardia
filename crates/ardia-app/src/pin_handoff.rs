@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ardia_engine::{BrowserEngine, EngineTabId};
+use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId};
 use ardia_state::pin_handoff::{
     CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PictureRequest, PinHandoffs, SECOND_LOOK,
 };
@@ -241,6 +241,15 @@ impl AppCoordinator {
             self.release_link_batch(batch, true);
         }
         self.take_missing_pictures();
+    }
+
+    pub(crate) fn note_pictured_page_event(&self, event: &EngineEvent) {
+        if let EngineEvent::LoadingChanged { tab, loading: true } = event {
+            let mut bridge = self.bridge.lock();
+            if let Some(holder) = bridge.tabs.by_right(tab).cloned() {
+                bridge.pin_handoffs.note_load_began(&holder);
+            }
+        }
     }
 
     pub(crate) fn take_missing_pictures(&self) {

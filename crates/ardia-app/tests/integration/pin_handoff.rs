@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use ardia_app::control_scope::ControlScope;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::mock::MockCall;
-use ardia_engine::{BrowserEngine, MockBrowserEngine};
+use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine};
 use ardia_state::actions::Action;
 use ardia_state::ids::IdGen;
 use ardia_state::model::{PageKind, TabPage, TabPin};
@@ -443,6 +443,26 @@ fn a_key_moves_the_page_without_waiting_for_the_picture() {
 }
 
 #[test]
+fn a_page_that_was_back_for_a_moment_is_pictured_anew() {
+    let _scope = ControlScope::isolated();
+    let (state, w1, w2) = shared_pin_state();
+    let it = Pictured::new(state, w1, w2);
+    let unanswered = park_tasks(&it.app);
+    let select = |window: &WindowId| Action::SelectTabAt {
+        window: window.clone(),
+        index: Some(0),
+    };
+    it.act(select(&it.w2));
+    it.app.dispatch(select(&it.w1));
+    assert_eq!(it.shows(&it.w1), PageKind::Loaded);
+    it.app.dispatch(select(&it.w2));
+    pump(&it.app);
+    finish_parked(&it.app, &unanswered);
+    it.assert_pictured(&it.w1, "Ctrl+1");
+    assert_eq!(it.shots(), 2, "the picture from the first time is not used");
+}
+
+#[test]
 fn the_window_is_drawn_again_once_its_picture_is_there() {
     let _scope = ControlScope::isolated();
     let (state, w1, w2) = shared_pin_state();
@@ -554,14 +574,9 @@ fn a_page_that_couldnt_be_pictured_is_tried_again_when_it_has_loaded() {
 
     it.engine
         .set_devtools_handler(SHOT, |_, _| Ok(serde_json::json!({ "data": "AAAA" })));
+    let tab = it.app.engine_tab(&TabId::new("pin-a")).expect("its page");
     for loading in [true, false] {
-        it.app.dispatch(Action::UpdatePage {
-            tab: TabId::new("pin-a"),
-            update: ardia_state::PageUpdate {
-                loading: Some(loading),
-                ..Default::default()
-            },
-        });
+        it.engine.emit(EngineEvent::LoadingChanged { tab, loading });
     }
     pump(&it.app);
     it.assert_pictured(&it.w1, "a reload");

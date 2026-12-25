@@ -73,6 +73,7 @@ struct Frame<P> {
     picture: P,
     place: Place,
     while_loading: bool,
+    turn: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,6 +232,7 @@ impl<P: Clone> PinHandoffs<P> {
                 picture,
                 place: Place::of(holder),
                 while_loading,
+                turn: self.turns,
             },
         );
     }
@@ -284,6 +286,12 @@ impl<P: Clone> PinHandoffs<P> {
             asked.reloaded |= loading && !asked.loading;
             same_stay
         });
+    }
+
+    pub fn note_load_began(&mut self, holder: &TabId) {
+        for asked in self.asked.values_mut().filter(|a| a.holder == *holder) {
+            asked.reloaded |= !asked.loading;
+        }
     }
 
     pub fn missing_pictures(&mut self, s: &BrowserState) -> Vec<PictureRequest> {
@@ -346,7 +354,11 @@ impl<P: Clone> PinHandoffs<P> {
         let still_there = s.tabs.get(&request.copy).is_some_and(|copy| {
             holder_of_page(Some(copy)) == Some(&request.holder) && Place::of(copy) == request.place
         });
-        if !still_there || self.has_frame_for(request) {
+        let newer_shown = self
+            .frames
+            .get(&request.copy)
+            .is_some_and(|frame| frame.turn > request.turn);
+        if !still_there || newer_shown || self.has_frame_for(request) {
             return false;
         }
         self.frames.insert(
@@ -355,6 +367,7 @@ impl<P: Clone> PinHandoffs<P> {
                 picture,
                 place: request.place.clone(),
                 while_loading,
+                turn: request.turn,
             },
         );
         true
@@ -904,6 +917,33 @@ mod tests {
         ask(&mut handoffs, &given_up());
         ask(&mut handoffs, &loading);
         assert_eq!(handoffs.look_again(&loading, &first), None);
+    }
+
+    #[test]
+    fn a_load_the_state_never_showed_still_brings_a_new_try() {
+        let s = given_up();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        ask(&mut handoffs, &s);
+        handoffs.note_load_began(&TabId::new("c"));
+        assert!(handoffs.missing_pictures(&s).is_empty());
+        handoffs.note_load_began(&TabId::new("a"));
+        let again = ask(&mut handoffs, &s);
+        assert!(handoffs.missing_pictures(&s).is_empty());
+        assert!(handoffs.picture_answered(&s, &again, 2));
+    }
+
+    #[test]
+    fn an_older_answer_never_replaces_a_newer_picture() {
+        let loaded = given_up();
+        let mut loading = given_up();
+        edit(&mut loading, "a", |t| t.live.loading = true);
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let before = ask(&mut handoffs, &loaded);
+        let during = ask(&mut handoffs, &loading);
+        let second = handoffs.look_again(&loading, &during).unwrap();
+        assert!(handoffs.picture_answered(&loading, &second, 2));
+        assert!(!handoffs.picture_answered(&loading, &before, 1));
+        assert_eq!(handoffs.picture_of(&loading, &TabId::new("b")), Some(2));
     }
 
     #[test]
