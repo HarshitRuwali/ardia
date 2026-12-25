@@ -1385,10 +1385,10 @@ impl X11Client {
             }
             Event::XinputFocusIn(event) => {
                 let window = self.get_window(event.event)?;
+                window.native_views.move_keys_off_window(event.time);
                 if let Some(keyboard) = &window.popup_keyboard {
                     keyboard.focused_at.set(event.time);
                 }
-                window.native_views.move_keys_off_window(event.time);
             }
             Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) | Event::FocusOut(event)
