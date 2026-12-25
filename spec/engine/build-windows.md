@@ -495,6 +495,7 @@ a Windows build needs.
 | `chromium-linux-floating-windows.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-hosted-browser-windows.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-wayland-hosted-pages.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-paused-page-capture.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-wayland-tab-drag.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-accessibility-check-never-blocks.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-blink-page-snapshot.patch` | applies | OS-neutral | Shared; adds `CaptureArdiaPageSnapshot` and `RunArdiaHitProbe` to `blink.mojom.Widget` and `RenderWidgetHost` so Windows compiles the Blink Mojo patch and `ac_cli_mojo_hit_probe.{cc,h}`, while browser-side `ac_cli_mojo_snapshot.{cc,h}` follows `ac_cli_page_reader.cc` (`!is_win`) |

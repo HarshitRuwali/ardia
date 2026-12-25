@@ -23,6 +23,10 @@ use x11rb::{
 
 use crate::fast::x11_borrowed_keys::{self as borrowed_keys, Cause, Holder, Step};
 
+mod first_frame;
+
+use first_frame::{FirstFrame, UndrawnPage, covers_a_page_below};
+
 type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
 type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
 
@@ -405,6 +409,8 @@ struct AttachedView {
     placement: Option<NativeViewPlacement>,
     view_shaped: bool,
     opaque_host: bool,
+    undrawn: UndrawnPage,
+    first_frame: FirstFrame,
     host_pixel: u32,
     radii: Corners<Pixels>,
     applied_shape: ContainerShape,
@@ -471,6 +477,7 @@ pub(crate) struct X11NativeViews {
     focus_moved: xproto::Atom,
     moved_to: Cell<Option<xproto::Window>>,
     shapes: bool,
+    damage: Cell<Option<bool>>,
     window_shape: Cell<Option<WindowShape>>,
     scale: Cell<f32>,
     views: RefCell<Vec<AttachedView>>,
@@ -528,6 +535,7 @@ impl X11NativeViews {
             focus_moved,
             moved_to: Cell::new(None),
             shapes,
+            damage: Cell::new(None),
             window_shape: Cell::default(),
             scale: Cell::new(1.),
             views: RefCell::default(),
@@ -702,6 +710,11 @@ impl X11NativeViews {
             return None;
         }
         let view_shaped = self.watch_shape(view);
+        let host_depth = self
+            .host_visual()
+            .filter(|_| opaque_host)
+            .map(|host| host.depth);
+        let undrawn = self.stop_painting_undrawn(view, host_depth);
         self.views.borrow_mut().push(AttachedView {
             id,
             view,
@@ -711,6 +724,8 @@ impl X11NativeViews {
             placement: None,
             view_shaped,
             opaque_host,
+            undrawn,
+            first_frame: FirstFrame::Hidden,
             host_pixel: OPAQUE_HOST_UNSET_PIXEL,
             radii: Corners::default(),
             applied_shape: ContainerShape::default(),
@@ -742,6 +757,7 @@ impl X11NativeViews {
         };
         attached.view_shaped = shaped;
         self.apply_container_shape(attached, true);
+        self.watch_first_frame(attached);
         self.xcb.flush().log_err();
     }
 
@@ -877,6 +893,9 @@ impl X11NativeViews {
             return false;
         }
         attached.host_pixel = pixel;
+        if attached.first_frame.keeps_page_below() {
+            return false;
+        }
         self.xcb
             .change_window_attributes(
                 attached.container,
@@ -989,7 +1008,8 @@ impl X11NativeViews {
         self.xcb.flush().log_err();
     }
 
-    fn release(&self, attached: AttachedView) {
+    fn release(&self, mut attached: AttachedView) {
+        self.forget_frame_watch(&mut attached);
         let released = !attached.view_alive || self.return_view(&attached);
         if released {
             self.xcb.destroy_window(attached.container).log_err();
@@ -1067,6 +1087,7 @@ impl X11NativeViews {
             if attached.view == view && attached.view_alive {
                 attached.view_alive = false;
                 attached.placement = None;
+                self.forget_frame_watch(attached);
                 self.xcb.unmap_window(attached.container).log_err();
             }
         }
@@ -1217,29 +1238,36 @@ impl X11NativeViews {
                 placements.push((native_view.id, placement, native_view.background));
             }
         }
+        let mut placed = Vec::new();
         let mut changed = false;
         let mut repainted = false;
         let mut input_changed = false;
         {
             let mut views = self.views.borrow_mut();
-            for attached in views.iter_mut() {
-                let shown = placements
-                    .iter()
-                    .find(|(id, _, _)| *id == attached.id)
-                    .filter(|_| attached.view_alive);
-                let placement = shown.map(|(_, placement, _)| *placement);
-                if let Some((_, _, background)) = shown {
-                    repainted |= self.paint_host_background(attached, *background);
+            for attached in views.iter_mut().filter(|attached| attached.view_alive) {
+                let Some(at) = placements.iter().position(|(id, _, _)| *id == attached.id) else {
+                    continue;
+                };
+                let (_, placement, background) = placements[at];
+                let covers_a_page =
+                    covers_a_page_below(placement, placements[..at].iter().map(|below| below.1));
+                if attached.placement.is_none() {
+                    self.before_first_frame(attached, covers_a_page);
                 }
-                if attached.placement != placement {
-                    attached.placement = placement;
+                repainted |= self.paint_host_background(attached, background);
+                if attached.placement != Some(placement) {
+                    attached.placement = Some(placement);
                     self.apply_placement(attached);
+                    placed.push(attached.id);
                     changed = true;
                 } else if rescaled {
                     changed |= self.apply_container_shape(attached, false);
                 }
-                input_changed |= self.apply_host_input(attached);
-                input_changed |= self.apply_click_catch(attached);
+                if attached.first_frame.keeps_page_below() && !covers_a_page {
+                    self.stop_keeping_page_below(attached);
+                    placed.push(attached.id);
+                    repainted = true;
+                }
             }
         }
         if *self.stacked.borrow() != shown_order {
@@ -1255,6 +1283,19 @@ impl X11NativeViews {
             }
             *self.stacked.borrow_mut() = shown_order;
             changed = true;
+        }
+        for attached in self.views.borrow_mut().iter_mut() {
+            let shown = placements.iter().any(|(id, _, _)| *id == attached.id);
+            if placed.contains(&attached.id) {
+                self.watch_first_frame(attached);
+            } else if attached.placement.is_some() && !shown {
+                attached.placement = None;
+                self.apply_placement(attached);
+                self.forget_frame_watch(attached);
+                changed = true;
+            }
+            input_changed |= self.apply_host_input(attached);
+            input_changed |= self.apply_click_catch(attached);
         }
         if changed {
             if let Some(focused) = self.focused.get() {

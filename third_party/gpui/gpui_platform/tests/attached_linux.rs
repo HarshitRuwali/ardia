@@ -425,6 +425,7 @@ mod linux_host {
         a_switch_between_unpainted_translucent_pages_stays_opaque(
             &host, &platform, &engine, required,
         );
+        a_page_stays_up_until_the_next_one_draws(&host, &platform, &engine);
         a_window_builds_no_pipelines_until_it_draws(&host, &platform, &engine);
         a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
@@ -1838,6 +1839,209 @@ mod linux_host {
             engine.free_colormap(colormap).unwrap();
         }
         engine.sync().unwrap();
+    }
+
+    const OLD_PAGE: u32 = 0xFF80_2020;
+    const NEW_PAGE: u32 = 0xFF0A_5A28;
+    const HOST_BACKGROUND: u32 = 0xFF00_00FF;
+
+    fn scene_with_pages(pages: &[(NativeViewId, [f32; 4])], scale: f32) -> Scene {
+        let mut scene = Scene::default();
+        for (id, rect) in pages {
+            scene.insert_primitive(PaintNativeView::new(
+                *id,
+                HitboxId::placeholder(),
+                scaled(*rect, scale),
+                ContentMask {
+                    bounds: scaled([0., 0., 800., 600.], scale),
+                },
+                gpui::rgb(HOST_BACKGROUND & 0xFF_FFFF).into(),
+            ));
+        }
+        scene.finish();
+        scene
+    }
+
+    fn page_draws(engine: &RustConnection, page: xproto::Window, color: u32) {
+        let gc = engine.generate_id().unwrap();
+        engine
+            .create_gc(gc, page, &xproto::CreateGCAux::new().foreground(color))
+            .unwrap();
+        let geometry = engine.get_geometry(page).unwrap().reply().unwrap();
+        let area = xproto::Rectangle {
+            x: 0,
+            y: 0,
+            width: geometry.width,
+            height: geometry.height,
+        };
+        engine.poly_fill_rectangle(page, gc, &[area]).unwrap();
+        engine.free_gc(gc).unwrap();
+        engine.sync().unwrap();
+    }
+
+    fn color_at(engine: &RustConnection, window: xproto::Window, (x, y): (i16, i16)) -> u32 {
+        let image = engine
+            .get_image(xproto::ImageFormat::Z_PIXMAP, window, x, y, 1, 1, !0)
+            .unwrap()
+            .reply()
+            .expect("the window's pixels");
+        let bytes = [image.data[0], image.data[1], image.data[2], 0xFF];
+        match engine.setup().image_byte_order {
+            xproto::ImageOrder::LSB_FIRST => u32::from_le_bytes(bytes),
+            _ => u32::from_be_bytes([0xFF, image.data[1], image.data[2], image.data[3]]),
+        }
+    }
+
+    fn a_page_stays_up_until_the_next_one_draws(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 41);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let scale = window.scale_factor();
+        let [left, top, width, height] = device(PAGE, scale);
+        let center = ((left + width / 2) as i16, (top + height / 2) as i16);
+        let attributes = engine.get_window_attributes(xid).unwrap().reply().unwrap();
+        if engine.get_geometry(xid).unwrap().reply().unwrap().depth != 32 {
+            eprintln!("attached_linux: page hold skipped, no visual has alpha here");
+            return;
+        }
+        for translucent in [false, true] {
+            let mut colormaps = Vec::new();
+            let pages = [61, 62, 63].map(|id| {
+                let page = if translucent {
+                    let (page, colormap) = translucent_page(engine, attributes.visual);
+                    colormaps.push(colormap);
+                    page
+                } else {
+                    create_page(engine)
+                };
+                let id = NativeViewId::for_test(id);
+                let view = NonNull::new(page as usize as *mut c_void).unwrap();
+                let attachment =
+                    unsafe { window.attach_native_view(id, view) }.expect("the page attaches");
+                (page, id, attachment)
+            });
+            let [(old, old_id, _), (new, new_id, _), (third, third_id, _)] = &pages;
+            let shows = |ids: &[&NativeViewId]| {
+                let pages: Vec<_> = ids.iter().map(|id| (**id, PAGE)).collect();
+                window.draw(&scene_with_pages(&pages, scale));
+                host.pump_for(Duration::from_millis(100));
+            };
+            let on_screen = || color_at(engine, xid, center);
+
+            shows(&[old_id]);
+            assert_eq!(
+                on_screen(),
+                HOST_BACKGROUND,
+                "a page with none below it shows its background until it draws"
+            );
+            assert_eq!(
+                window.native_view_frame_shown(*old_id),
+                Some(false),
+                "the X server painting a background is not the page drawing"
+            );
+            let smaller = [PAGE[0], PAGE[1], PAGE[2] - 40., PAGE[3] - 40.];
+            window.draw(&scene_with_pages(&[(*old_id, smaller)], scale));
+            host.pump_for(Duration::from_millis(100));
+            shows(&[old_id]);
+            assert_eq!(
+                window.native_view_frame_shown(*old_id),
+                Some(false),
+                "the X server painting a resized page is not the page drawing"
+            );
+            page_draws(engine, *old, OLD_PAGE);
+            host.pump_until(
+                || window.native_view_frame_shown(*old_id) == Some(true),
+                "the first page's frame to be noticed",
+            );
+            assert_eq!(on_screen(), OLD_PAGE);
+            assert_eq!(window.native_view_frame_shown(*new_id), Some(false));
+
+            shows(&[old_id, new_id]);
+            assert!(
+                is_viewable(engine, *new),
+                "the next page can draw and take input"
+            );
+            assert_eq!(
+                window.native_view_frame_shown(*new_id),
+                Some(false),
+                "mapping a page over another is not the page drawing"
+            );
+            assert_eq!(on_screen(), OLD_PAGE, "the old page stays up meanwhile");
+
+            shows(&[old_id, third_id]);
+            assert_eq!(
+                on_screen(),
+                OLD_PAGE,
+                "also when a third page is next instead"
+            );
+            shows(&[old_id, new_id]);
+            assert_eq!(on_screen(), OLD_PAGE);
+
+            page_draws(engine, *new, NEW_PAGE);
+            host.pump_until(
+                || window.native_view_frame_shown(*new_id) == Some(true),
+                "the next page's frame to be noticed",
+            );
+            assert_eq!(on_screen(), NEW_PAGE);
+            shows(&[new_id]);
+            assert_eq!(
+                on_screen(),
+                NEW_PAGE,
+                "letting the old page go changes nothing"
+            );
+            assert_eq!(window.native_view_frame_shown(*old_id), Some(false));
+
+            shows(&[new_id, third_id]);
+            assert_eq!(on_screen(), NEW_PAGE);
+            shows(&[third_id]);
+            assert_eq!(
+                on_screen(),
+                HOST_BACKGROUND,
+                "a page that never draws doesn't leave the old one on screen"
+            );
+            assert_eq!(window.native_view_frame_shown(*third_id), Some(false));
+            page_draws(engine, *third, OLD_PAGE);
+            host.pump_until(
+                || window.native_view_frame_shown(*third_id) == Some(true),
+                "a late frame to be noticed",
+            );
+            assert_eq!(on_screen(), OLD_PAGE);
+
+            let inset = [PAGE[0] + 20., PAGE[1] + 20., PAGE[2] - 40., PAGE[3] - 40.];
+            window.draw(&scene_with_pages(
+                &[(*third_id, PAGE), (*new_id, inset)],
+                scale,
+            ));
+            host.pump_for(Duration::from_millis(100));
+            assert_eq!(
+                on_screen(),
+                HOST_BACKGROUND,
+                "a page over part of another shows its own background"
+            );
+            engine.destroy_window(*new).unwrap();
+            engine.sync().unwrap();
+            host.pump_until(
+                || window.native_view_frame_shown(*new_id).is_none(),
+                "a page destroyed before it drew to be forgotten",
+            );
+
+            window.draw(&Scene::default());
+            let windows = [*old, *third];
+            drop(pages);
+            host.pump_for(Duration::from_millis(50));
+            for page in windows {
+                engine.destroy_window(page).unwrap();
+            }
+            for colormap in colormaps {
+                engine.free_colormap(colormap).unwrap();
+            }
+            engine.sync().unwrap();
+        }
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
     }
 
     fn input_waiting_after_a_late_frame_goes_before_the_hosts_work(

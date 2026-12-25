@@ -47,12 +47,10 @@ class WaylandHostTests(unittest.TestCase):
         source = (LINUX / 'ac_linux_app_host.cc').read_text()
         hide = source[source.index('  void HidePage('):source.index('  bool PlacePage(')]
         show = source[source.index('  base::DictValue ShowTab('):source.index('  base::DictValue CloseTab(')]
-        self.assertIn('IsRunningOnWayland() && hosted.app_owned_placement && !reparent_to_root', hide)
-        self.assertLess(hide.index('compositor->SetVisible(false);'), hide.index('NoteShownTabLeft(browser, shown);'))
-        self.assertIn('std::exchange(hosted.page_compositor_paused, false)', show)
+        self.assertIn('      if (hosted.app_owned_placement && !reparent_to_root) {', hide)
+        self.assertLess(hide.index('window->SetPagePaused(true);'), hide.index('NoteShownTabLeft(browser, shown);'))
         self.assertLess(show.index('contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);'),
-                        show.index('compositor->SetVisible(true);'))
-        self.assertLess(show.index('compositor->SetVisible(true);'), show.index('compositor->ScheduleFullRedraw();'))
+                        show.index('window->SetPagePaused(false);'))
 
     def test_claimed_keys_page_notices_and_placements(self):
         output = compile_and_run(self, 'wayland-keys', [ROOT / 'tests/wayland_keys_test.cc'])
