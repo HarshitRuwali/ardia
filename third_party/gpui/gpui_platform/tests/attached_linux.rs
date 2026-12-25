@@ -457,6 +457,7 @@ mod linux_host {
             a_reused_floating_window_floats_over_the_window_it_was_brought_back_from(
                 &host, &platform, &engine,
             );
+            a_window_opened_without_focus_goes_below_the_one_used_last(&host, &platform, &engine);
         }
         quit_asks_the_host(&host, &platform);
 
@@ -2366,6 +2367,96 @@ mod linux_host {
             .unwrap();
         engine.sync().unwrap();
         host.pump_for(Duration::from_millis(100));
+    }
+
+    fn a_window_opened_without_focus_goes_below_the_one_used_last(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let root = engine.setup().roots[0].root;
+        let atom = |name: &[u8]| {
+            let cookie = engine.intern_atom(false, name).unwrap();
+            cookie.reply().unwrap().atom
+        };
+        let [user_time, state, hidden] = [
+            &b"_NET_WM_USER_TIME"[..],
+            b"_NET_WM_STATE",
+            b"_NET_WM_STATE_HIDDEN",
+        ]
+        .map(atom);
+        let open = |id, focus, kind| {
+            let params = WindowParams {
+                focus,
+                kind,
+                ..window_params()
+            };
+            let opened = open_window_with(platform, id, params);
+            host.pump_for(Duration::from_millis(50));
+            engine.sync().unwrap();
+            opened
+        };
+        let order = |ours: &[xproto::Window]| {
+            let mut children = engine.query_tree(root).unwrap().reply().unwrap().children;
+            children.retain(|window| ours.contains(window));
+            children
+        };
+        let given_user_time = |window| {
+            let cookie = engine
+                .get_property(false, window, user_time, xproto::AtomEnum::CARDINAL, 0, 1)
+                .unwrap();
+            cookie.reply().unwrap().value32().and_then(|mut v| v.next())
+        };
+
+        let (first, a) = open(9201, true, WindowKind::Normal);
+        let (_second, b) = open(9202, false, WindowKind::Normal);
+        assert_eq!(order(&[a, b]), [b, a], "a restored window stays behind");
+        assert_eq!(given_user_time(a), None);
+        assert_eq!(given_user_time(b), Some(0));
+
+        let (third, c) = open(9203, true, WindowKind::Normal);
+        let (_fourth, d) = open(9204, false, WindowKind::Normal);
+        assert_eq!(
+            order(&[a, b, c, d]),
+            [b, a, d, c],
+            "below the newest window"
+        );
+
+        focus_window(host, engine, a);
+        let (_fifth, e) = open(9205, false, WindowKind::Normal);
+        assert_eq!(
+            order(&[a, d, e]),
+            [e, a, d],
+            "below the window with the keys"
+        );
+
+        let (popup, p) = open(9206, false, WindowKind::PopUp);
+        assert_eq!(order(&[a, c, p]), [a, c, p], "a popup opens on top");
+        assert_eq!(given_user_time(p), None);
+        drop(popup);
+
+        focus_window(host, engine, c);
+        engine
+            .change_property32(
+                xproto::PropMode::REPLACE,
+                c,
+                state,
+                xproto::AtomEnum::ATOM,
+                &[hidden],
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+        let (_sixth, f) = open(9207, false, WindowKind::Normal);
+        assert_eq!(order(&[a, c, f]), [a, c, f], "never below a minimized one");
+
+        focus_window(host, engine, a);
+        drop(first);
+        host.pump_for(Duration::from_millis(50));
+        let (_seventh, g) = open(9208, false, WindowKind::Normal);
+        assert_eq!(order(&[c, g]), [c, g], "nothing to go below once it closed");
+        drop(third);
+        host.pump_for(Duration::from_millis(50));
     }
 
     fn a_reused_floating_window_floats_over_the_window_it_was_brought_back_from(
