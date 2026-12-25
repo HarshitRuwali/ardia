@@ -1,6 +1,6 @@
 use x11rb::{
     connection::Connection,
-    errors::ConnectionError,
+    errors::{ConnectionError, ReplyError},
     protocol::xproto::{
         self, AtomEnum, ConfigWindow, ConfigureRequestEvent, ConfigureWindowAux,
         ConnectionExt as _, EventMask, PropMode, StackMode, Window,
@@ -63,15 +63,7 @@ impl UnfocusedOpen {
         xcb: &impl Connection,
         window: Window,
         user_time: xproto::Atom,
-    ) -> Result<(), ConnectionError> {
-        xcb.change_property32(
-            PropMode::REPLACE,
-            window,
-            user_time,
-            AtomEnum::CARDINAL,
-            &[NOT_OPENED_BY_THE_USER],
-        )?
-        .ignore_error();
+    ) -> Result<(), ReplyError> {
         if let Some(sibling) = self.below {
             xcb.configure_window(
                 window,
@@ -81,7 +73,14 @@ impl UnfocusedOpen {
             )?
             .ignore_error();
         }
-        Ok(())
+        xcb.change_property32(
+            PropMode::REPLACE,
+            window,
+            user_time,
+            AtomEnum::CARDINAL,
+            &[NOT_OPENED_BY_THE_USER],
+        )?
+        .check()
     }
 
     pub(crate) fn after_map(
