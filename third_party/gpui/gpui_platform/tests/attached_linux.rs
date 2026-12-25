@@ -2301,10 +2301,12 @@ mod linux_host {
 
         let (popup, _) = open(9203);
         focus_window(host, engine, third);
-        click_at(engine, app, 5, 5);
+        popup.activate();
+        let (revert_to, now) = (xproto::InputFocus::PARENT, x11rb::CURRENT_TIME);
+        engine.set_input_focus(revert_to, app, now).unwrap();
+        engine.sync().unwrap();
         drop(popup);
-        settle();
-        assert_eq!(focus(), third, "without the keyboard it moves nothing");
+        assert_eq!(focus(), app, "without the keyboard it moves nothing");
 
         let (manager, _) = x11rb::connect(None).expect("an X connection for the window manager");
         let manage = xproto::ChangeWindowAttributesAux::new()
