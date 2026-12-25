@@ -429,6 +429,7 @@ mod linux_host {
         a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
+        a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
             assert!(
@@ -2219,6 +2220,111 @@ mod linux_host {
         engine.destroy_window(other_app).unwrap();
         engine.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_popup_borrows_the_keyboard_from_another_app(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (key, wheel): (u8, u8) = (38, 5);
+        let nobody = u32::from(xproto::InputFocus::POINTER_ROOT);
+        let (app, third) = (create_page(engine), create_page(engine));
+        for (window, x) in [(app, 1000), (third, 1100)] {
+            let place = xproto::ConfigureWindowAux::new().x(x).y(700);
+            engine.configure_window(window, &place).unwrap();
+            engine.map_window(window).unwrap();
+        }
+        let focus = || engine.get_input_focus().unwrap().reply().unwrap().focus;
+        let settle = || host.pump_for(Duration::from_millis(50));
+        let type_key = || {
+            engine_events(engine);
+            for kind in [xproto::KEY_PRESS_EVENT, xproto::KEY_RELEASE_EVENT] {
+                fake_pointer(engine, kind, key, None);
+            }
+            settle();
+            let is_key = |event: &Event| matches!(event, Event::KeyPress(_));
+            engine_events(engine).iter().any(is_key)
+        };
+        let (heard, turns) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        let open = |id| {
+            focus_window(host, engine, app);
+            let mut params = window_params();
+            params.kind = WindowKind::PopUp;
+            let (popup, xid) = open_window_with(platform, id, params);
+            let (hears, turned) = (heard.clone(), turns.clone());
+            popup.on_input(Box::new(move |input| {
+                hears.set(hears.get() || matches!(input, PlatformInput::KeyDown(_)));
+                DispatchEventResult::default()
+            }));
+            popup.on_active_status_change(Box::new(move |_| turned.set(turned.get() + 1)));
+            turns.set(0);
+            host.pump_until(|| is_viewable(engine, xid), "the popup to map");
+            settle();
+            assert!(type_key(), "a popup nobody activated leaves the keys alone");
+            popup.activate();
+            host.pump_until(|| turns.get() == 1, "the popup to become active");
+            (popup, xid)
+        };
+
+        let (popup, xid) = open(9201);
+        assert!(!type_key() && heard.get(), "only the popup hears the key");
+        popup.activate();
+        let root = engine.setup().roots[0].root;
+        let (any, grab) = (xproto::ModMask::ANY, xproto::GrabMode::ASYNC);
+        let _shortcut = engine.grab_key(false, root, any, key, grab, grab);
+        assert!(type_key(), "a global shortcut goes to its owner");
+        engine.ungrab_key(key, root, any).unwrap();
+        click_at(engine, xid, 50, 50);
+        settle();
+        click_button_at(engine, app, 5, 5, wheel);
+        settle();
+        let unmanaged = xproto::ChangeWindowAttributesAux::new().override_redirect(1);
+        engine.change_window_attributes(third, &unmanaged).unwrap();
+        let kind = atom(engine, b"_NET_WM_WINDOW_TYPE");
+        let (replace, value) = (xproto::PropMode::REPLACE, xproto::AtomEnum::ATOM);
+        let _menu = engine.change_property32(replace, third, kind, value, &[kind]);
+        click_at(engine, third, 5, 5);
+        settle();
+        engine.delete_property(third, kind).unwrap();
+        assert!(
+            turns.get() == 1 && focus() == xid,
+            "a global shortcut, a click in the popup or a menu and the wheel leave it active"
+        );
+        click_at(engine, app, 5, 5);
+        host.pump_until(|| turns.get() == 2, "a click elsewhere to end it");
+        assert_eq!(focus(), app, "and give the keyboard back");
+        drop(popup);
+
+        drop(open(9202));
+        assert_eq!(focus(), app, "closing the popup gives the keyboard back");
+
+        let (popup, _) = open(9203);
+        focus_window(host, engine, third);
+        click_at(engine, app, 5, 5);
+        drop(popup);
+        settle();
+        assert_eq!(focus(), third, "without the keyboard it moves nothing");
+
+        let (manager, _) = x11rb::connect(None).expect("an X connection for the window manager");
+        let manage = xproto::ChangeWindowAttributesAux::new()
+            .event_mask(xproto::EventMask::SUBSTRUCTURE_REDIRECT);
+        let managed = manager.change_window_attributes(root, &manage).unwrap();
+        managed.check().unwrap();
+        for (id, clicked, next) in [(9204, third, nobody), (9205, app, app)] {
+            let (_popup, _) = open(id);
+            click_at(engine, clicked, 5, 5);
+            host.pump_until(|| turns.get() == 2, "a click elsewhere to end it");
+            assert_eq!(focus(), next, "a window manager picks another app itself");
+        }
+        drop(manager);
+
+        let (popup, _) = open(9206);
+        engine.destroy_window(app).unwrap();
+        engine.destroy_window(third).unwrap();
+        engine.sync().unwrap();
+        drop(popup);
+        assert_eq!(focus(), nobody, "with that app gone nobody holds the keys");
     }
 
     fn a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(

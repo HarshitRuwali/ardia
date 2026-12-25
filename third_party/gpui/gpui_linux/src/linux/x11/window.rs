@@ -364,6 +364,7 @@ pub(crate) struct X11WindowStatePtr {
     pub(crate) x_window: xproto::Window,
     pub(crate) native_views: Rc<super::X11NativeViews>,
     pub(crate) frame_demand: Rc<super::frame_timer::FrameDemand>,
+    pub(crate) popup_keyboard: Option<Rc<crate::fast::x11_popup_keyboard::PopupKeyboard>>,
 }
 
 impl rwh::HasWindowHandle for RawWindow {
@@ -951,6 +952,9 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 impl Drop for X11Window {
     fn drop(&mut self) {
         self.0.native_views.detach_all();
+        if let Some(keyboard) = &self.0.popup_keyboard {
+            keyboard.let_go(false);
+        }
         let mut state = self.0.state.borrow_mut();
 
         if let Some(parent) = state.parent.as_ref() {
@@ -1049,6 +1053,14 @@ impl X11Window {
         supports_xinput_gestures: bool,
         is_bgr: bool,
     ) -> anyhow::Result<Self> {
+        let popup_keyboard = (params.kind == WindowKind::PopUp).then(|| {
+            crate::fast::x11_popup_keyboard::PopupKeyboard::new(
+                xcb.clone(),
+                xcb.setup().roots[x_main_screen_index].root,
+                x_window,
+                *atoms,
+            )
+        });
         let ptr = X11WindowStatePtr {
             state: Rc::new(RefCell::new(X11WindowState::new(
                 handle,
@@ -1078,6 +1090,7 @@ impl X11Window {
                 atoms._ARDIA_FOCUS_MOVED,
             ),
             frame_demand: Rc::default(),
+            popup_keyboard,
         };
 
         ptr.read_wm_properties(&mut ptr.state.borrow_mut())?;
@@ -1832,6 +1845,10 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
+        if let Some(keyboard) = &self.0.popup_keyboard {
+            keyboard.take();
+            return;
+        }
         self.0.follow_floating_parent();
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
