@@ -1655,9 +1655,11 @@ mod linux_host {
         );
     }
 
+    const HOLE_ROWS: i32 = 28;
+
     fn band_cut(top: i32, [left, right, width, height]: [i32; 4]) -> Vec<[i32; 4]> {
         const INSETS: [i32; 8] = [6, 4, 3, 2, 2, 1, 1, 0];
-        let body = 12;
+        let body = HOLE_ROWS as usize - 2 * INSETS.len();
         let insets = INSETS
             .iter()
             .copied()
@@ -1722,19 +1724,27 @@ mod linux_host {
         engine.sync().unwrap();
         engine_events(engine);
 
+        let center = |row: i32| at((left + hole_x, top + row));
+        let mut shown = None;
         for step in [0, 5, 11, 18, 11, 5, 0] {
+            let last = step + HOLE_ROWS - 1;
+            let (opens, closes) = match shown.replace(step) {
+                None => (step, None),
+                Some(before) if before < step => (last, Some(before)),
+                Some(before) => (step, Some(before + HOLE_ROWS - 1)),
+            };
             shape_page(engine, page, &band_cut(step, hole));
             host.pump_until(
-                || at((left + hole_x, top + step + 14)) == x11rb::NONE,
+                || {
+                    center(opens) == x11rb::NONE
+                        && closes.is_none_or(|row| center(row) == container)
+                },
                 "the hole to move",
             );
             host.pump_for(Duration::from_millis(20));
         }
         unshape_page(engine, page);
-        host.pump_until(
-            || at((left + hole_x, top + 14)) == container,
-            "the hole to close",
-        );
+        host.pump_until(|| center(HOLE_ROWS / 2) == container, "the hole to close");
         host.pump_for(Duration::from_millis(20));
 
         let lowest = engine_events(engine)
@@ -1748,7 +1758,7 @@ mod linux_host {
             .max()
             .expect("a hole that moves uncovers a part of the page");
         assert!(
-            lowest <= 18 + 28,
+            lowest <= 18 + HOLE_ROWS,
             "the server repaints the page only where the hole was, not down to {lowest} of {height}"
         );
         let pixel = engine
