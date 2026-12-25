@@ -354,6 +354,14 @@ pub fn swap_pin_page(s: &BrowserState, id: &TabId) -> Option<Swapped> {
     Some(Swapped { state, holder })
 }
 
+fn take_pinned_place(tab: &mut Tab, place: &Tab) {
+    if tab.pin != place.pin || tab.pinned_url != place.pinned_url {
+        tab.pinned_favicon = place.pinned_favicon.clone();
+    }
+    tab.pin = place.pin.clone();
+    tab.pinned_url = place.pinned_url.clone();
+}
+
 fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
     let copy = next.tabs.get(id)?.clone();
     let mut holder = holder_of(next, id)?.clone();
@@ -383,13 +391,13 @@ fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
         let mut moved = (*holder).clone();
         moved.move_to_window(&to);
         moved.move_to_profile(copy.profile_id.clone());
-        moved.take_pin_of(&copy);
+        take_pinned_place(&mut moved, &copy);
         tabs.insert(a.clone(), Arc::new(moved));
         let mut frozen = (*copy).clone();
         take_shown_fields(&mut frozen, &holder);
         frozen.move_to_window(&from);
         frozen.move_to_profile(holder.profile_id.clone());
-        frozen.take_pin_of(&holder);
+        take_pinned_place(&mut frozen, &holder);
         next.frozen_count += usize::from(!is_frozen(&copy));
         frozen.page = frozen_on(&copy, &a);
         tabs.insert(b.clone(), Arc::new(frozen));
