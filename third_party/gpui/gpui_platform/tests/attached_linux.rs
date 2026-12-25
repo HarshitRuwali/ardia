@@ -878,6 +878,14 @@ mod linux_host {
             scale,
             (&*inputs, &*focused),
         );
+        a_moving_hole_repaints_only_its_own_part_of_a_rounded_page(
+            host,
+            engine,
+            window.as_ref(),
+            (xid, container, page),
+            page_id,
+            scale,
+        );
 
         engine_events(engine);
         inputs.borrow_mut().clear();
@@ -1426,15 +1434,7 @@ mod linux_host {
     }
 
     fn shape_page(engine: &RustConnection, page: xproto::Window, kept: &[[i32; 4]]) {
-        let rectangles: Vec<xproto::Rectangle> = kept
-            .iter()
-            .map(|[x, y, width, height]| xproto::Rectangle {
-                x: *x as i16,
-                y: *y as i16,
-                width: *width as u16,
-                height: *height as u16,
-            })
-            .collect();
+        let rectangles: Vec<xproto::Rectangle> = kept.iter().copied().map(x11_rect).collect();
         engine
             .shape_rectangles(
                 shape::SO::SET,
@@ -1653,6 +1653,148 @@ mod linux_host {
             !host_is_shaped(engine, container),
             "and to restore the host's whole rectangle"
         );
+    }
+
+    fn band_cut(top: i32, [left, right, width, height]: [i32; 4]) -> Vec<[i32; 4]> {
+        const INSETS: [i32; 8] = [6, 4, 3, 2, 2, 1, 1, 0];
+        let body = 12;
+        let insets = INSETS
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(0, body))
+            .chain(INSETS.iter().rev().copied())
+            .collect::<Vec<_>>();
+        let mut kept = vec![[0, 0, width, top]];
+        for (row, inset) in insets.iter().enumerate() {
+            let y = top + row as i32;
+            kept.push([0, y, left + inset, 1]);
+            kept.push([right - inset, y, width - right + inset, 1]);
+        }
+        let below = top + insets.len() as i32;
+        kept.push([0, below, width, height - below]);
+        kept.retain(|rect| rect[3] > 0);
+        kept
+    }
+
+    fn a_moving_hole_repaints_only_its_own_part_of_a_rounded_page(
+        host: &PollLoop,
+        engine: &RustConnection,
+        window: &dyn PlatformWindow,
+        (xid, container, page): (xproto::Window, xproto::Window, xproto::Window),
+        page_id: NativeViewId,
+        scale: f32,
+    ) {
+        let [left, top, width, height] = device(PAGE, scale);
+        let hole = [width / 3, width * 2 / 3, width, height];
+        let (hole_x, untouched) = (width / 2, (height / 2) as i16);
+        let at = |(x, y): (i32, i32)| child_at(engine, xid, x as i16, y as i16);
+        window.draw(&scene_with_page(page_id, scale));
+        let radius = px(12.);
+        window.set_native_view_corner_radius(
+            page_id,
+            Corners {
+                bottom_right: radius,
+                bottom_left: radius,
+                ..Corners::default()
+            },
+        );
+        host.pump_until(
+            || at((left, top + height - 1)) == x11rb::NONE,
+            "the page's bottom corners to be cut",
+        );
+        let attributes = |mask| xproto::ChangeWindowAttributesAux::new().event_mask(mask);
+        let before = engine
+            .get_window_attributes(page)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .your_event_mask;
+        engine
+            .change_window_attributes(page, &attributes(before | xproto::EventMask::EXPOSURE))
+            .unwrap();
+        let ink = engine.generate_id().unwrap();
+        let drawn = 0x336699;
+        engine
+            .create_gc(ink, page, &xproto::CreateGCAux::new().foreground(drawn))
+            .unwrap();
+        let whole = x11_rect([0, 0, width, height]);
+        engine.poly_fill_rectangle(page, ink, &[whole]).unwrap();
+        engine.sync().unwrap();
+        engine_events(engine);
+
+        for step in [0, 5, 11, 18, 11, 5, 0] {
+            shape_page(engine, page, &band_cut(step, hole));
+            host.pump_until(
+                || at((left + hole_x, top + step + 14)) == x11rb::NONE,
+                "the hole to move",
+            );
+            host.pump_for(Duration::from_millis(20));
+        }
+        unshape_page(engine, page);
+        host.pump_until(
+            || at((left + hole_x, top + 14)) == container,
+            "the hole to close",
+        );
+        host.pump_for(Duration::from_millis(20));
+
+        let lowest = engine_events(engine)
+            .iter()
+            .filter_map(|event| match event {
+                Event::Expose(expose) if expose.window == page => {
+                    Some(i32::from(expose.y) + i32::from(expose.height))
+                }
+                _ => None,
+            })
+            .max()
+            .expect("a hole that moves uncovers a part of the page");
+        assert!(
+            lowest <= 18 + 28,
+            "the server repaints the page only where the hole was, not down to {lowest} of {height}"
+        );
+        let pixel = engine
+            .get_image(
+                xproto::ImageFormat::Z_PIXMAP,
+                page,
+                (width / 2) as i16,
+                untouched,
+                1,
+                1,
+                u32::MAX,
+            )
+            .unwrap()
+            .reply()
+            .expect("the page is on screen")
+            .data;
+        assert_eq!(
+            pixel[..3],
+            [0x99, 0x66, 0x33],
+            "what the page drew away from the hole stays on screen"
+        );
+        assert_eq!(
+            at((left, top + height - 1)),
+            x11rb::NONE,
+            "the corners stay cut all along"
+        );
+
+        engine.free_gc(ink).unwrap();
+        engine
+            .change_window_attributes(page, &attributes(before))
+            .unwrap();
+        engine.sync().unwrap();
+        window.set_native_view_corner_radius(page_id, Corners::default());
+        host.pump_until(
+            || at((left, top + height - 1)) == container,
+            "the page to be square again",
+        );
+    }
+
+    fn x11_rect([x, y, width, height]: [i32; 4]) -> xproto::Rectangle {
+        xproto::Rectangle {
+            x: x as i16,
+            y: y as i16,
+            width: width as u16,
+            height: height as u16,
+        }
     }
 
     fn page_survives_its_window(

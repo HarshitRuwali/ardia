@@ -484,6 +484,7 @@ pub(crate) struct X11NativeViews {
     hit_test: Cell<Option<HitTestCallback>>,
     focused_callback: Cell<Option<FocusedCallback>>,
     host_visual: Cell<Option<Option<HostVisual>>>,
+    shape_stage: Cell<Option<xproto::Window>>,
     input: RefCell<Option<Vec<NativeViewInputStep>>>,
 }
 
@@ -541,6 +542,7 @@ impl X11NativeViews {
             hit_test: Cell::new(None),
             focused_callback: Cell::new(None),
             host_visual: Cell::new(None),
+            shape_stage: Cell::new(None),
             input: RefCell::new(None),
         })
     }
@@ -778,18 +780,12 @@ impl X11NativeViews {
         if wanted == attached.applied_shape && !(remirror_view && mirrors_view) {
             return false;
         }
+        let stage = match (wanted.mirrored_view_offset, &wanted.rounded) {
+            (Some(_), Some(_)) => self.shape_stage().unwrap_or(attached.container),
+            _ => attached.container,
+        };
         if let Some((x, y)) = wanted.mirrored_view_offset {
-            self.xcb
-                .shape_combine(
-                    shape::SO::SET,
-                    shape::SK::BOUNDING,
-                    shape::SK::BOUNDING,
-                    attached.container,
-                    x,
-                    y,
-                    attached.view,
-                )
-                .log_err();
+            self.copy_shape(attached.view, stage, (x, y));
         }
         match (&wanted.rounded, mirrors_view) {
             (Some(rounded), mirrors_view) => {
@@ -802,7 +798,7 @@ impl X11NativeViews {
                         },
                         shape::SK::BOUNDING,
                         xproto::ClipOrdering::UNSORTED,
-                        attached.container,
+                        stage,
                         0,
                         0,
                         &rounded
@@ -812,6 +808,9 @@ impl X11NativeViews {
                             .collect::<Vec<_>>(),
                     )
                     .log_err();
+                if stage != attached.container {
+                    self.copy_shape(stage, attached.container, (0, 0));
+                }
             }
             (None, false) => {
                 if attached.applied_shape.is_unshaped() {
@@ -832,6 +831,47 @@ impl X11NativeViews {
         }
         attached.applied_shape = wanted;
         true
+    }
+
+    fn copy_shape(&self, from: xproto::Window, to: xproto::Window, (x, y): (i16, i16)) {
+        self.xcb
+            .shape_combine(
+                shape::SO::SET,
+                shape::SK::BOUNDING,
+                shape::SK::BOUNDING,
+                to,
+                x,
+                y,
+                from,
+            )
+            .log_err();
+    }
+
+    fn shape_stage(&self) -> Option<xproto::Window> {
+        if self.shape_stage.get().is_none() {
+            self.shape_stage.set(self.create_shape_stage().log_err());
+        }
+        self.shape_stage.get()
+    }
+
+    fn create_shape_stage(&self) -> anyhow::Result<xproto::Window> {
+        let stage = self.xcb.generate_id()?;
+        self.xcb
+            .create_window(
+                0,
+                stage,
+                self.window,
+                -1,
+                -1,
+                1,
+                1,
+                0,
+                xproto::WindowClass::INPUT_ONLY,
+                x11rb::COPY_FROM_PARENT,
+                &xproto::CreateWindowAux::new(),
+            )?
+            .check()?;
+        Ok(stage)
     }
 
     fn create_container(&self) -> anyhow::Result<(xproto::Window, bool)> {
