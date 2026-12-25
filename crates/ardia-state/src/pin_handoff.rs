@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::ids::{TabId, WindowId};
+use crate::ids::{ProfileId, TabId, WindowId};
 use crate::pin_share::{holder_of, holder_of_page};
 use crate::state::BrowserState;
+use crate::tabs::Tab;
 
 pub const CAPTURE_DEADLINE: Duration = Duration::from_millis(250);
 pub const PAINT_DEADLINE: Duration = Duration::from_millis(120);
@@ -51,12 +52,46 @@ struct PendingSelection {
     moved_on: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    window: WindowId,
+    profile: ProfileId,
+}
+
+impl Place {
+    fn of(tab: &Tab) -> Place {
+        Place {
+            window: tab.window_id.clone(),
+            profile: tab.profile_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Frame<P> {
+    picture: P,
+    place: Place,
+    while_loading: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureRequest {
+    pub copy: TabId,
+    pub holder: TabId,
+    place: Place,
+    loading: bool,
+    stay: u64,
+    turn: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct PinHandoffs<P> {
     requests: u64,
     pending: HashMap<String, u64>,
     latest_in: HashMap<WindowId, PendingSelection>,
-    frames: HashMap<TabId, P>,
+    frames: HashMap<TabId, Frame<P>>,
+    asked: HashMap<TabId, PictureRequest>,
+    turns: u64,
     bridges: HashMap<WindowId, (u64, TabId, P)>,
     committing: Option<TabId>,
 }
@@ -68,6 +103,8 @@ impl<P> Default for PinHandoffs<P> {
             pending: HashMap::new(),
             latest_in: HashMap::new(),
             frames: HashMap::new(),
+            asked: HashMap::new(),
+            turns: 0,
             bridges: HashMap::new(),
             committing: None,
         }
@@ -184,8 +221,135 @@ impl<P: Clone> PinHandoffs<P> {
         }
     }
 
-    pub fn keep_frame(&mut self, copy: &TabId, picture: P) {
-        self.frames.insert(copy.clone(), picture);
+    pub fn keep_frame(&mut self, copy: &TabId, holder: &Tab, while_loading: bool, picture: P) {
+        self.frames.insert(
+            copy.clone(),
+            Frame {
+                picture,
+                place: Place::of(holder),
+                while_loading,
+            },
+        );
+    }
+
+    pub fn needs_no_pictures(&self, s: &BrowserState) -> bool {
+        s.frozen_count == 0 && self.frames.is_empty() && self.asked.is_empty()
+    }
+
+    fn has_frame_for(&self, request: &PictureRequest) -> bool {
+        self.frames.get(&request.copy).is_some_and(|frame| {
+            frame.place == request.place && (request.loading || !frame.while_loading)
+        })
+    }
+
+    fn picture_request(&self, s: &BrowserState, window: &WindowId) -> Option<PictureRequest> {
+        let copy = s.tabs.get(&active_in(s, window)?)?;
+        let holder = s.tabs.get(holder_of_page(Some(copy))?)?;
+        if copy.profile_id.is_incognito()
+            || !holder.page.has_page()
+            || holder.live.discarded
+            || self.is_moving(s, &copy.id)
+        {
+            return None;
+        }
+        let (stay, turn) = self
+            .asked
+            .get(&copy.id)
+            .map_or((0, 0), |asked| (asked.stay, asked.turn));
+        Some(PictureRequest {
+            copy: copy.id.clone(),
+            holder: holder.id.clone(),
+            place: Place::of(copy),
+            loading: holder.live.loading,
+            stay,
+            turn,
+        })
+    }
+
+    pub fn missing_pictures(&mut self, s: &BrowserState) -> Vec<PictureRequest> {
+        self.forget_stale(s);
+        let shown: Vec<PictureRequest> = s
+            .windows
+            .keys()
+            .filter_map(|window| self.picture_request(s, window))
+            .collect();
+        self.asked.retain(|copy, asked| {
+            shown.iter().any(|request| {
+                request.copy == *copy
+                    && request.holder == asked.holder
+                    && request.place == asked.place
+            })
+        });
+        let mut missing = Vec::new();
+        for request in shown {
+            if self.asked.get(&request.copy) == Some(&request) {
+                continue;
+            }
+            if !self.has_frame_for(&request) {
+                missing.push(request);
+            } else if request.loading {
+                self.ask_picture(request);
+            }
+        }
+        missing
+    }
+
+    pub fn ask_picture(&mut self, mut request: PictureRequest) -> PictureRequest {
+        self.turns += 1;
+        request.turn = self.turns;
+        if !self.asked.contains_key(&request.copy) {
+            request.stay = self.turns;
+        }
+        self.asked.insert(request.copy.clone(), request.clone());
+        request
+    }
+
+    pub fn picture_answered(
+        &mut self,
+        s: &BrowserState,
+        request: &PictureRequest,
+        picture: P,
+    ) -> bool {
+        let Some(latest) = self
+            .asked
+            .get(&request.copy)
+            .filter(|asked| asked.stay == request.stay)
+        else {
+            return false;
+        };
+        let loading_now = s
+            .tabs
+            .get(&request.holder)
+            .is_none_or(|holder| holder.live.loading);
+        let while_loading = request.loading || loading_now || latest != request;
+        let still_there = s.tabs.get(&request.copy).is_some_and(|copy| {
+            holder_of_page(Some(copy)) == Some(&request.holder) && Place::of(copy) == request.place
+        });
+        if !still_there || self.has_frame_for(request) {
+            return false;
+        }
+        self.frames.insert(
+            request.copy.clone(),
+            Frame {
+                picture,
+                place: request.place.clone(),
+                while_loading,
+            },
+        );
+        true
+    }
+
+    pub fn page_stayed(&mut self, s: &BrowserState, request: &HandoffRequest) {
+        if !self.is_moving(s, &request.copy)
+            && let Some(copy) = s.tabs.get(&request.copy)
+            && let Some(frame) = self.frames.get_mut(&request.copy)
+        {
+            frame.place = Place::of(copy);
+        }
+    }
+
+    fn frame(&self, copy: &TabId) -> Option<P> {
+        self.frames.get(copy).map(|frame| frame.picture.clone())
     }
 
     pub fn bridge(&mut self, request: &HandoffRequest, picture: P) {
@@ -218,28 +382,32 @@ impl<P: Clone> PinHandoffs<P> {
             .filter(|t| holder_of_page(s.tabs.get(*t).map(|t| &**t)).is_some());
         match frozen {
             Some(tab) => self
-                .frames
-                .get(tab)
-                .cloned()
+                .frame(tab)
                 .or_else(|| self.bridges.get(window).map(|(_, _, p)| p.clone())),
             None => self
                 .bridges
                 .get(window)
-                .map(|(_, copy, p)| self.frames.get(copy).cloned().unwrap_or_else(|| p.clone())),
+                .map(|(_, copy, p)| self.frame(copy).unwrap_or_else(|| p.clone())),
         }
     }
 
     pub fn picture_of(&self, s: &BrowserState, tab: &TabId) -> Option<P> {
         holder_of_page(s.tabs.get(tab).map(|t| &**t))?;
-        self.frames.get(tab).cloned()
+        self.frame(tab)
     }
 
     pub fn forget_stale(&mut self, s: &BrowserState) -> bool {
         let before = self.frames.len();
         let bridged: Vec<TabId> = self.bridges.values().map(|(_, c, _)| c.clone()).collect();
-        self.frames.retain(|id, _| {
-            holder_of_page(s.tabs.get(id).map(|t| &**t)).is_some() || bridged.contains(id)
+        let mut frames = std::mem::take(&mut self.frames);
+        frames.retain(|id, frame| {
+            s.tabs.get(id).is_some_and(|copy| {
+                holder_of_page(Some(copy)).is_some() && Place::of(copy) == frame.place
+            }) || bridged.contains(id)
+                || self.is_committing(id)
+                || self.is_moving(s, id)
         });
+        self.frames = frames;
         self.frames.len() != before
     }
 }
@@ -456,7 +624,7 @@ mod tests {
         let s = shared();
         let copy = TabId::new("b");
         let mut handoffs = PinHandoffs::<u8>::default();
-        handoffs.keep_frame(&copy, 7);
+        handoffs.keep_frame(&copy, &s.tabs[&TabId::new("a")], false, 7);
         let first = handoffs.begin(&s, &copy, 1).unwrap();
         let next = handoffs.begin(&s, &copy, 1).unwrap();
         handoffs.bridge(&next, 7);
@@ -467,7 +635,284 @@ mod tests {
         assert_eq!(handoffs.picture_in(&swapped, &WindowId::new("w1")), Some(7));
         assert_eq!(handoffs.picture_in(&swapped, &WindowId::new("w2")), None);
         assert!(!handoffs.forget_stale(&swapped));
+        handoffs.settle(&next);
         assert!(handoffs.forget_stale(&s));
         assert_eq!(handoffs.picture_in(&swapped, &WindowId::new("w1")), None);
+    }
+
+    fn edit(s: &mut BrowserState, id: &str, change: impl FnOnce(&mut Tab)) {
+        let tabs = Arc::make_mut(&mut s.tabs);
+        change(Arc::make_mut(tabs.get_mut(&TabId::new(id)).unwrap()));
+    }
+
+    fn show(s: &mut BrowserState, window: &str, id: &str) {
+        let windows = Arc::make_mut(&mut s.windows);
+        Arc::make_mut(windows.get_mut(&WindowId::new(window)).unwrap())
+            .active_tab_ids
+            .insert(ProfileId::default_profile(), TabId::new(id));
+    }
+
+    fn given_up() -> BrowserState {
+        swap_pin_page(&shared(), &TabId::new("b")).unwrap().state
+    }
+
+    fn only(missing: Vec<PictureRequest>) -> PictureRequest {
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        missing.into_iter().next().unwrap()
+    }
+
+    fn ask(handoffs: &mut PinHandoffs<u8>, s: &BrowserState) -> PictureRequest {
+        let request = only(handoffs.missing_pictures(s));
+        handoffs.ask_picture(request)
+    }
+
+    #[test]
+    fn a_window_left_without_the_page_asks_for_one_picture_of_it() {
+        let s = given_up();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let request = only(handoffs.missing_pictures(&s));
+        assert_eq!((request.copy.as_str(), request.holder.as_str()), ("b", "a"));
+        let request = handoffs.ask_picture(request);
+        assert!(handoffs.missing_pictures(&s).is_empty());
+        assert!(handoffs.picture_answered(&s, &request, 7));
+        assert_eq!(handoffs.picture_in(&s, &WindowId::new("w1")), Some(7));
+        assert!(handoffs.missing_pictures(&s).is_empty());
+    }
+
+    #[test]
+    fn nothing_is_asked_for_when_no_window_shows_a_picture() {
+        let s = shared();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        assert!(handoffs.needs_no_pictures(&s));
+        assert!(handoffs.missing_pictures(&s).is_empty());
+        let mut hidden = given_up();
+        show(&mut hidden, "w1", "elsewhere");
+        assert!(!handoffs.needs_no_pictures(&hidden));
+        assert!(handoffs.missing_pictures(&hidden).is_empty());
+    }
+
+    #[test]
+    fn a_page_going_back_and_forth_never_leaves_an_old_picture() {
+        let first = given_up();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let request = ask(&mut handoffs, &first);
+        assert!(handoffs.picture_answered(&first, &request, 1));
+        let back = swap_pin_page(&first, &TabId::new("b")).unwrap().state;
+        let again = only(handoffs.missing_pictures(&back));
+        assert_eq!(again.copy, request.copy);
+        assert_eq!(handoffs.picture_in(&back, &WindowId::new("w2")), None);
+        let again = handoffs.ask_picture(again);
+        assert!(!handoffs.picture_answered(&back, &request, 1));
+        assert!(handoffs.picture_answered(&back, &again, 2));
+        assert_eq!(handoffs.picture_in(&back, &WindowId::new("w2")), Some(2));
+    }
+
+    #[test]
+    fn a_picture_from_an_earlier_stay_is_not_shown_again() {
+        let there = given_up();
+        let mut taken_back = swap_pin_page(&there, &TabId::new("b")).unwrap().state;
+        show(&mut taken_back, "w2", "c");
+        for answered_late in [false, true] {
+            let mut handoffs = PinHandoffs::<u8>::default();
+            let request = ask(&mut handoffs, &there);
+            if !answered_late {
+                assert!(handoffs.picture_answered(&there, &request, 1));
+            }
+            assert!(handoffs.missing_pictures(&taken_back).is_empty());
+            let again = ask(&mut handoffs, &there);
+            assert!(!handoffs.picture_answered(&there, &request, 1));
+            assert_eq!(handoffs.picture_in(&there, &WindowId::new("w1")), None);
+            assert!(handoffs.picture_answered(&there, &again, 2));
+        }
+    }
+
+    #[test]
+    fn a_picture_taken_while_loading_is_replaced_once_the_page_is_there() {
+        let mut loading = given_up();
+        edit(&mut loading, "a", |t| t.live.loading = true);
+        let loaded = given_up();
+        for early_answer_is_late in [false, true] {
+            let mut handoffs = PinHandoffs::<u8>::default();
+            let early = ask(&mut handoffs, &loading);
+            if !early_answer_is_late {
+                assert!(handoffs.picture_answered(&loading, &early, 1));
+                assert!(handoffs.missing_pictures(&loading).is_empty());
+            }
+            let full = ask(&mut handoffs, &loaded);
+            assert!(handoffs.picture_answered(&loaded, &full, 2));
+            assert!(!handoffs.picture_answered(&loaded, &early, 1));
+            assert_eq!(handoffs.picture_of(&loaded, &TabId::new("b")), Some(2));
+            assert!(handoffs.missing_pictures(&loading).is_empty());
+            assert!(handoffs.missing_pictures(&loaded).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_picture_answered_after_a_reload_began_is_replaced_too() {
+        let loaded = given_up();
+        let mut loading = given_up();
+        edit(&mut loading, "a", |t| t.live.loading = true);
+        for reload_ended in [false, true] {
+            let mut handoffs = PinHandoffs::<u8>::default();
+            let before = ask(&mut handoffs, &loaded);
+            let during = ask(&mut handoffs, &loading);
+            if !reload_ended {
+                assert!(handoffs.picture_answered(&loading, &before, 1));
+                assert!(!handoffs.picture_answered(&loading, &during, 1));
+            }
+            let after = ask(&mut handoffs, &loaded);
+            if reload_ended {
+                assert!(handoffs.picture_answered(&loaded, &before, 1));
+            }
+            assert!(handoffs.picture_answered(&loaded, &after, 2));
+            assert_eq!(handoffs.picture_of(&loaded, &TabId::new("b")), Some(2));
+        }
+    }
+
+    #[test]
+    fn a_click_that_comes_to_nothing_leaves_the_picture_up() {
+        let s = given_up();
+        let copy = TabId::new("b");
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let request = ask(&mut handoffs, &s);
+        assert!(handoffs.picture_answered(&s, &request, 1));
+        let click = handoffs.begin(&s, &copy, 1).unwrap();
+        handoffs.keep_frame(&copy, &s.tabs[&TabId::new("a")], false, 2);
+        handoffs.settle(&click);
+        handoffs.page_stayed(&s, &click);
+        assert!(handoffs.missing_pictures(&s).is_empty());
+        assert_eq!(handoffs.picture_in(&s, &WindowId::new("w1")), Some(2));
+    }
+
+    #[test]
+    fn a_failed_picture_is_asked_for_again_only_after_something_changed() {
+        let s = given_up();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let failed = only(handoffs.missing_pictures(&s));
+        handoffs.ask_picture(failed);
+        assert!(handoffs.missing_pictures(&s).is_empty());
+
+        let mut reloading = s.clone();
+        edit(&mut reloading, "a", |t| t.live.loading = true);
+        ask(&mut handoffs, &reloading);
+        ask(&mut handoffs, &s);
+
+        let mut behind = s.clone();
+        show(&mut behind, "w2", "c");
+        assert!(handoffs.missing_pictures(&behind).is_empty());
+
+        let mut away = s.clone();
+        show(&mut away, "w1", "elsewhere");
+        assert!(handoffs.missing_pictures(&away).is_empty());
+        only(handoffs.missing_pictures(&s));
+    }
+
+    #[test]
+    fn sleeping_private_and_moving_pages_are_left_alone() {
+        let missing = |s: &BrowserState| PinHandoffs::<u8>::default().missing_pictures(s).len();
+        assert_eq!(missing(&given_up()), 1);
+        let mut unloaded = given_up();
+        edit(&mut unloaded, "a", |t| t.live.discarded = true);
+        assert_eq!(missing(&unloaded), 0);
+        let mut asleep = given_up();
+        edit(&mut asleep, "a", |t| t.page = crate::model::TabPage::ASLEEP);
+        assert_eq!(missing(&asleep), 0);
+        let mut private = given_up();
+        edit(&mut private, "b", |t| {
+            t.profile_id = ProfileId::new("incognito:w@default");
+        });
+        assert_eq!(missing(&private), 0);
+
+        let s = given_up();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let moving = handoffs.begin(&s, &TabId::new("b"), 1).unwrap();
+        assert!(handoffs.missing_pictures(&s).is_empty());
+        handoffs.settle(&moving);
+        only(handoffs.missing_pictures(&s));
+    }
+
+    #[test]
+    fn a_late_picture_of_a_window_that_moved_on_is_dropped() {
+        let s = given_up();
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let request = ask(&mut handoffs, &s);
+        assert!(!handoffs.picture_answered(&shared(), &request, 1));
+        let mut other_page = s.clone();
+        edit(&mut other_page, "b", |t| {
+            t.page.kind = crate::model::PageKind::Frozen {
+                holder: TabId::new("c"),
+            };
+        });
+        assert!(!handoffs.picture_answered(&other_page, &request, 1));
+        let mut closed = s.clone();
+        Arc::make_mut(&mut closed.tabs).retain(|id, _| id.as_str() != "b");
+        assert!(!handoffs.picture_answered(&closed, &request, 1));
+        assert!(handoffs.frames.is_empty());
+    }
+
+    #[test]
+    fn every_order_of_switching_loading_and_answering_keeps_to_the_current_stay() {
+        #[derive(Clone, Copy)]
+        struct Shot {
+            stay: u32,
+            whole: bool,
+        }
+        let copy = TabId::new("b");
+        let holder = TabId::new("a");
+        let mut checked = 0;
+        for start in 0..5usize.pow(7) {
+            let mut order = start;
+            let mut s = given_up();
+            let mut stay = 0;
+            let mut loads = 0;
+            let mut handoffs = PinHandoffs::<Shot>::default();
+            let mut asked: Vec<(PictureRequest, u32, u32)> = Vec::new();
+            for _ in 0..7 {
+                let step = order % 5;
+                order /= 5;
+                match step {
+                    0 => {
+                        s = swap_pin_page(&s, &copy).unwrap().state;
+                        stay += 1;
+                    }
+                    1 => {
+                        edit(&mut s, "a", |t| t.live.loading = !t.live.loading);
+                        loads += 1;
+                    }
+                    4 => drop(asked.pop()),
+                    _ if asked.is_empty() => {}
+                    _ => {
+                        let at = if step == 2 { 0 } else { asked.len() - 1 };
+                        let (request, of, seen) = asked.remove(at);
+                        let shot = Shot {
+                            stay: of,
+                            whole: seen == loads && loads % 2 == 0,
+                        };
+                        handoffs.picture_answered(&s, &request, shot);
+                    }
+                }
+                for request in handoffs.missing_pictures(&s) {
+                    asked.push((handoffs.ask_picture(request), stay, loads));
+                }
+                let loading = s.tabs[&holder].live.loading;
+                let frame = handoffs.frames.get(&copy);
+                assert!(
+                    frame.is_none_or(|f| f.picture.stay == stay),
+                    "{start}: an old picture"
+                );
+                assert!(
+                    frame.is_none_or(|f| f.while_loading || f.picture.whole),
+                    "{start}: half a page counts as the page"
+                );
+                let request = handoffs.asked.get(&copy);
+                assert!(
+                    frame.is_some_and(|f| loading || !f.while_loading)
+                        || request.is_some_and(|r| r.loading == loading),
+                    "{start}: nothing was asked for"
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 78_125);
     }
 }

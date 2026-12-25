@@ -3,10 +3,12 @@ use std::time::{Duration, Instant};
 
 use ardia_app::control_scope::ControlScope;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
+use ardia_engine::mock::MockCall;
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
 use ardia_state::actions::Action;
 use ardia_state::ids::IdGen;
 use ardia_state::model::{PageKind, TabPage, TabPin};
+use ardia_state::persistence::session::{LoadOptions, session_from_doc};
 use ardia_state::splits::SplitSide;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::{BrowserWindow, WindowKind};
@@ -326,4 +328,216 @@ fn a_pin_isnt_split_after_all_when_another_tab_is_picked_first() {
     let s = app.store().snapshot();
     assert!(s.splits.is_empty(), "nothing is split any more");
     assert_eq!(s.active_tab(w2.as_str()).map(|t| t.id.clone()), Some(extra));
+}
+
+const SHOT: &str = "Page.captureScreenshot";
+
+struct Pictured {
+    app: Arc<AppCoordinator>,
+    engine: Arc<MockBrowserEngine>,
+    w1: WindowId,
+    w2: WindowId,
+}
+
+impl Pictured {
+    fn new(state: BrowserState, w1: WindowId, w2: WindowId) -> Pictured {
+        let engine = Arc::new(MockBrowserEngine::started());
+        engine.set_devtools_handler(SHOT, |_, _| Ok(serde_json::json!({ "data": "AAAA" })));
+        let shared: Arc<dyn BrowserEngine> = engine.clone();
+        let store = Arc::new(BrowserStore::in_memory(state, IdGen::with_launch("pin")));
+        let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        pump(&app);
+        Pictured {
+            app,
+            engine,
+            w1,
+            w2,
+        }
+    }
+
+    fn act(&self, action: Action) {
+        self.app.dispatch(action);
+        pump(&self.app);
+    }
+
+    fn shots(&self) -> usize {
+        let calls = self.engine.calls();
+        calls
+            .iter()
+            .filter(|call| matches!(call, MockCall::DevTools(_, method, _) if method == SHOT))
+            .count()
+    }
+
+    fn shows(&self, window: &WindowId) -> PageKind {
+        let state = self.app.store().snapshot();
+        state
+            .active_tab(window.as_str())
+            .expect("a tab")
+            .page
+            .kind
+            .clone()
+    }
+
+    fn assert_pictured(&self, window: &WindowId, how: &str) {
+        assert!(
+            matches!(self.shows(window), PageKind::Frozen { .. }),
+            "{how} leaves the window without the page"
+        );
+        assert!(
+            self.app.frozen_picture(window).is_some(),
+            "{how} leaves the window with a picture of it"
+        );
+    }
+}
+
+#[test]
+fn the_window_that_gives_up_a_pinned_page_keeps_a_picture_however_it_was_taken() {
+    let _scope = ControlScope::isolated();
+    type Way = (&'static str, fn(WindowId) -> Action);
+    let ways: [Way; 3] = [
+        ("Ctrl+1", |window| Action::SelectTabAt {
+            window,
+            index: Some(0),
+        }),
+        ("the next tab", |window| Action::CycleTab {
+            window,
+            delta: 1,
+        }),
+        ("the previous tab", |window| Action::CycleTab {
+            window,
+            delta: -1,
+        }),
+    ];
+    for (how, action) in ways {
+        let (state, w1, w2) = shared_pin_state();
+        let it = Pictured::new(state, w1, w2);
+        assert_eq!(it.shots(), 0, "nothing needs a picture yet");
+        it.act(action(it.w2.clone()));
+        assert_eq!(it.shows(&it.w2), PageKind::Loaded, "{how} moves the page");
+        it.assert_pictured(&it.w1, how);
+        assert_eq!(it.shots(), 1, "{how} takes one picture");
+    }
+}
+
+#[test]
+fn closing_the_window_without_the_page_takes_no_picture() {
+    let _scope = ControlScope::isolated();
+    let (state, w1, w2) = shared_pin_state();
+    let it = Pictured::new(state, w1, w2);
+    it.act(Action::CloseWindow {
+        window: it.w2.clone(),
+    });
+    assert_eq!(it.shows(&it.w1), PageKind::Loaded);
+    assert_eq!(it.shots(), 0);
+}
+
+#[test]
+fn a_window_that_comes_back_to_a_page_held_elsewhere_shows_a_picture() {
+    let _scope = ControlScope::isolated();
+    let (mut state, w1, w2) = shared_pin_state();
+    let home = state.windows[&w2].profile_id.clone();
+    let work = state
+        .apply(
+            Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            },
+            0,
+            &IdGen::with_launch("work"),
+        )
+        .expect("a second profile")
+        .profile
+        .expect("its id");
+    let windows = Arc::make_mut(&mut state.windows);
+    let mut second = (*windows[&w2]).clone();
+    second
+        .active_tab_ids
+        .insert(home.clone(), TabId::new("pin-b"));
+    second.profile_id = work;
+    windows.insert(w2.clone(), Arc::new(second));
+    let it = Pictured::new(state, w1, w2);
+    let before = it.shots();
+    it.act(Action::SwitchProfile {
+        window: it.w2.clone(),
+        profile: home,
+    });
+    it.assert_pictured(&it.w2, "a profile switch");
+    assert_eq!(it.shots(), before + 1);
+}
+
+#[test]
+fn both_windows_showing_the_same_pin_at_launch_get_the_page_or_its_picture() {
+    let _scope = ControlScope::isolated();
+    let (mut state, w1, w2) = shared_pin_state();
+    let profile = state.windows[&w2].profile_id.clone();
+    let windows = Arc::make_mut(&mut state.windows);
+    let mut second = (*windows[&w2]).clone();
+    second.active_tab_ids.insert(profile, TabId::new("pin-b"));
+    windows.insert(w2.clone(), Arc::new(second));
+    let doc = serde_json::from_str(&state.session_json()).expect("a session");
+    let (saved, _) = session_from_doc(doc, LoadOptions::default());
+    let state = BrowserState::from_session(saved, 1);
+    assert!(state.tabs.values().all(|t| !t.page.has_page()));
+    let it = Pictured::new(state, w1, w2);
+    let kinds = [it.shows(&it.w1), it.shows(&it.w2)];
+    let pictured = if matches!(kinds[0], PageKind::Frozen { .. }) {
+        &it.w1
+    } else {
+        &it.w2
+    };
+    it.assert_pictured(pictured, "a launch");
+}
+
+#[test]
+fn a_page_that_couldnt_be_pictured_is_tried_again_when_it_has_loaded() {
+    let _scope = ControlScope::isolated();
+    let (state, w1, w2) = shared_pin_state();
+    let it = Pictured::new(state, w1, w2);
+    it.engine.set_devtools_handler(SHOT, |_, _| {
+        Err(ardia_engine::EngineError::failed("nothing painted"))
+    });
+    it.act(Action::SelectTabAt {
+        window: it.w2.clone(),
+        index: Some(0),
+    });
+    pump(&it.app);
+    assert_eq!(it.shots(), 1, "a failure isn't repeated by itself");
+    assert!(it.app.frozen_picture(&it.w1).is_none());
+
+    it.engine
+        .set_devtools_handler(SHOT, |_, _| Ok(serde_json::json!({ "data": "AAAA" })));
+    for loading in [true, false] {
+        it.act(Action::UpdatePage {
+            tab: TabId::new("pin-a"),
+            update: ardia_state::PageUpdate {
+                loading: Some(loading),
+                ..Default::default()
+            },
+        });
+    }
+    it.assert_pictured(&it.w1, "a reload");
+}
+
+#[test]
+fn switching_tabs_without_a_shared_page_takes_no_picture() {
+    let _scope = ControlScope::isolated();
+    let (state, w1, w2) = shared_pin_state();
+    let it = Pictured::new(state, w1, w2);
+    it.act(Action::NewTab {
+        window: it.w2.clone(),
+        tab: ardia_state::NewTab {
+            url: Some("https://y.example.com/".into()),
+            ..Default::default()
+        },
+    });
+    for index in [1, 2, 1, 2] {
+        it.act(Action::SelectTabAt {
+            window: it.w2.clone(),
+            index: Some(index),
+        });
+    }
+    assert_eq!(it.shots(), 0);
 }

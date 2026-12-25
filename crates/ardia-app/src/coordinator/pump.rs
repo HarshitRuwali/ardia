@@ -394,6 +394,7 @@ impl AppCoordinator {
             self.watch_engine_downloads();
             self.load_engine_bookmarks();
             crate::sync_engine::ui_bridge::engine(self);
+            self.take_missing_pictures();
         }
         if self.is_started() {
             self.report_cli_active_tab_owed(showing_windows);
