@@ -2453,7 +2453,7 @@ mod linux_host {
         focus_window(host, engine, a);
         drop(first);
         host.pump_for(Duration::from_millis(50));
-        let (_seventh, g) = open(9208, false, WindowKind::Normal);
+        let (seventh, g) = open(9208, false, WindowKind::Normal);
         assert_eq!(order(&[c, g]), [c, g], "nothing to go below once it closed");
 
         focus_window(host, engine, g);
@@ -2465,26 +2465,26 @@ mod linux_host {
         redirect(xproto::EventMask::SUBSTRUCTURE_REDIRECT);
         engine_events(engine);
         let (_eighth, h) = open(9209, false, WindowKind::Normal);
-        let heard = || {
+        let heard = |window| {
             host.pump_for(Duration::from_millis(50));
             let mut heard = engine_events(engine);
             heard.retain(|event| match event {
-                Event::MapRequest(event) => event.window == h,
-                Event::ConfigureRequest(event) => event.window == h,
+                Event::MapRequest(event) => event.window == window,
+                Event::ConfigureRequest(event) => event.window == window,
                 _ => false,
             });
             heard
         };
         assert!(
             matches!(
-                heard()[..],
+                heard(h)[..],
                 [Event::ConfigureRequest(_), Event::MapRequest(_)]
             ),
             "a window manager hears nothing more until it shows the window"
         );
         engine.map_window(h).unwrap();
         engine.sync().unwrap();
-        let [Event::ConfigureRequest(asked)] = heard()[..] else {
+        let [Event::ConfigureRequest(asked)] = heard(h)[..] else {
             panic!("a window manager hears once where the shown window belongs");
         };
         assert_eq!(
@@ -2494,6 +2494,21 @@ mod linux_host {
                 xproto::StackMode::BELOW,
                 xproto::ConfigWindow::SIBLING | xproto::ConfigWindow::STACK_MODE
             )
+        );
+
+        engine
+            .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, i16::MAX, i16::MAX)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+        drop(seventh);
+        host.pump_for(Duration::from_millis(50));
+        let (_ninth, i) = open(9210, false, WindowKind::Normal);
+        engine.map_window(i).unwrap();
+        engine.sync().unwrap();
+        assert!(
+            matches!(heard(i)[..], [Event::MapRequest(_)]),
+            "a window manager never hears of a closed window"
         );
         redirect(xproto::EventMask::NO_EVENT);
         focus_window(host, engine, root);
