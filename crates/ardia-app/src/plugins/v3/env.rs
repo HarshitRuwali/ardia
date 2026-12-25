@@ -45,6 +45,10 @@ pub enum DevtoolsOp {
 pub trait V3Env: Send + Sync {
     fn state(&self) -> Option<Arc<BrowserState>>;
 
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.state()
+    }
+
     fn watch(&self, changed: Watcher) -> Option<Guard>;
 
     fn watch_updates(&self, changed: UpdateWatcher) -> Option<Guard> {
@@ -83,6 +87,8 @@ pub trait V3Env: Send + Sync {
     fn turn_on_control(&self) -> Result<(), String> {
         Err("Command Line control is unavailable".into())
     }
+
+    fn turn_off_control(&self) {}
 
     fn theme_stale(&self) {}
 
@@ -280,6 +286,10 @@ impl V3Env for CoordinatorV3Env {
         self.with(|c| c.store().snapshot())
     }
 
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.with(|c| c.shown_state())
+    }
+
     fn watch(&self, changed: Watcher) -> Option<Guard> {
         self.with(|c| {
             let subscription = c.store().subscribe(
@@ -450,6 +460,21 @@ impl V3Env for CoordinatorV3Env {
             c.restore_migrated_control()
         })
         .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn turn_off_control(&self) {
+        self.with(|c| {
+            let off = ardia_state::settings::SettingsPatch::new()
+                .set(crate::program_control::CONTROL_KEY, false);
+            let saved = c.store().dispatch(Action::UpdateSettings {
+                patch: off,
+                from_sync: false,
+            });
+            if let Err(problem) = saved {
+                log::warn!(target: "ardia_app::plugins::v3", "Command Line: couldn't turn off control: {problem}");
+            }
+            c.sync_control_server();
+        });
     }
 
     fn changed(&self) {

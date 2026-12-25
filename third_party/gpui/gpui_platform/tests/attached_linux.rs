@@ -13,12 +13,13 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux_host {
     use gpui::{
-        AppContext as _, Bounds, ContentMask, Context, Corners, DispatchEventResult, FocusHandle,
-        Focusable as _, HitboxId, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-        NativeView, NativeViewId, NativeViewInputStep, PaintNativeView, ParentElement as _, Pixels,
-        Platform, PlatformInput, PlatformWindow, Point, Quad, Render, ScaledPixels, Scene,
-        Styled as _, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowId,
-        WindowKind, WindowOptions, WindowParams, div, point, px, rgba, size,
+        AppContext as _, Bounds, ContentMask, Context, Corners, DispatchEventResult, FileDropEvent,
+        FocusHandle, Focusable as _, HitboxId, Hsla, InteractiveElement as _, IntoElement,
+        MouseButton, NativeView, NativeViewId, NativeViewInputStep, PaintNativeView,
+        ParentElement as _, Pixels, Platform, PlatformInput, PlatformWindow, Point, Quad, Render,
+        ScaledPixels, Scene, Styled as _, Window, WindowBackgroundAppearance, WindowBounds,
+        WindowHandle, WindowId, WindowKind, WindowOptions, WindowParams, div, point, px, rgba,
+        size,
     };
     use gpui_platform::{ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch};
     use raw_window_handle::RawWindowHandle;
@@ -427,6 +428,8 @@ mod linux_host {
         a_window_builds_no_pipelines_until_it_draws(&host, &platform, &engine);
         a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
+        keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
+        a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
             assert!(
@@ -446,6 +449,7 @@ mod linux_host {
             a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(
                 &host, &platform, &engine,
             );
+            a_file_drag_lands_where_its_source_reported_it(&host, &platform, &engine);
             a_window_move_no_window_manager_takes_follows_the_pointer(&host, &platform, &engine);
             an_extra_press_neither_ends_the_move_nor_keeps_the_pointer(&host, &platform, &engine);
             unmapping_the_window_ends_the_move(&host, &platform, &engine);
@@ -454,6 +458,7 @@ mod linux_host {
             a_reused_floating_window_floats_over_the_window_it_was_brought_back_from(
                 &host, &platform, &engine,
             );
+            a_window_opened_without_focus_goes_below_the_one_used_last(&host, &platform, &engine);
         }
         quit_asks_the_host(&host, &platform);
 
@@ -1112,6 +1117,24 @@ mod linux_host {
         assert!(
             focused.borrow().is_empty(),
             "the pointer over a page doesn't move GPUI's focus to it"
+        );
+        let keys_follow_the_pointer =
+            || window_manager_focuses(xproto::InputFocus::POINTER_ROOT.into());
+        window.set_focused_native_view(Some(page_id));
+        host.pump_for(Duration::from_millis(20));
+        keys_follow_the_pointer();
+        window.set_focused_native_view(None);
+        key_reaches_page(
+            false,
+            "GPUI's focus takes the keys when no window holds them and the pointer is over the page",
+        );
+        keys_follow_the_pointer();
+        click_at(engine, xid, inside[0] as i16, inside[1] as i16);
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(
+            engine.get_input_focus().unwrap().reply().unwrap().focus,
+            page,
+            "a click gives the page the keys when no window holds them"
         );
         window.set_focused_native_view(Some(page_id));
         key_reaches_page(true, "a focused page takes its keys");
@@ -1955,6 +1978,9 @@ mod linux_host {
         );
 
         window.set_focused_native_view(None);
+        engine
+            .warp_pointer(x11rb::NONE, xid, 0, 0, 0, 0, 40, 40)
+            .unwrap();
         focus_window(host, engine, xproto::InputFocus::POINTER_ROOT.into());
         assert!(!window.keys_are_elsewhere(), "no window has the keys");
         window.set_focused_native_view(Some(id));
@@ -1968,6 +1994,375 @@ mod linux_host {
         engine.destroy_window(other_app).unwrap();
         engine.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
+    }
+
+    fn keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        if window_manager_gives_out_keys(engine) {
+            eprintln!("attached_linux: unheld keys skipped, a window manager gives out the keys");
+            return;
+        }
+        let root = engine.setup().roots[0].root;
+        let nobody = u32::from(xproto::InputFocus::POINTER_ROOT);
+        let (window, xid) = open_window(platform, 44);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let scale = window.scale_factor();
+        let gpui_keys = Rc::new(Cell::new(0));
+        window.on_input(Box::new({
+            let gpui_keys = gpui_keys.clone();
+            move |input| {
+                if matches!(input, PlatformInput::KeyDown(_)) {
+                    gpui_keys.set(gpui_keys.get() + 1);
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        let focused_page = Rc::new(Cell::new(None));
+        window.on_native_view_focused(Box::new({
+            let focused_page = focused_page.clone();
+            move |id| focused_page.set(Some(id))
+        }));
+        let page = create_page(engine);
+        let id = NativeViewId::for_test(44);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+        window.draw(&scene_with_page(id, scale));
+        host.pump_until(|| is_viewable(engine, page), "the page to show");
+        let other_app = create_page(engine);
+        engine.map_window(other_app).unwrap();
+        engine.sync().unwrap();
+
+        let focus = || engine.get_input_focus().unwrap().reply().unwrap().focus;
+        let point_at = |x: i16, y: i16| {
+            fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((x, y)));
+        };
+        let inside = device([150., 150., 0., 0.], scale);
+        let on_page = engine
+            .translate_coordinates(xid, root, inside[0] as i16, inside[1] as i16)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let settle = || host.pump_for(Duration::from_millis(100));
+        let field_takes_focus = || {
+            window.leave_keys_to_pointer(false);
+            window.set_focused_native_view(None);
+            settle();
+        };
+
+        engine
+            .configure_window(
+                other_app,
+                &xproto::ConfigureWindowAux::new()
+                    .x(700)
+                    .y(700)
+                    .width(100)
+                    .height(100)
+                    .stack_mode(xproto::StackMode::ABOVE),
+            )
+            .unwrap();
+        let point_at_ardia = || {
+            point_at(on_page.dst_x, on_page.dst_y);
+            settle();
+        };
+        let point_at_other_app = || {
+            point_at(750, 750);
+            settle();
+        };
+        let type_key = || {
+            settle();
+            engine_events(engine);
+            gpui_keys.set(0);
+            press_key(engine);
+            settle();
+            let heard = engine_events(engine);
+            let hears = |window: xproto::Window| {
+                heard
+                    .iter()
+                    .filter(|event| matches!(event, Event::KeyPress(key) if key.event == window))
+                    .count()
+            };
+            (gpui_keys.get(), hears(page), hears(other_app))
+        };
+        const ARDIA: (usize, usize, usize) = (1, 0, 0);
+        const PAGE_HEARS: (usize, usize, usize) = (0, 1, 0);
+        const OTHER_APP: (usize, usize, usize) = (0, 0, 1);
+        let click_page = || {
+            focused_page.set(None);
+            click_at(engine, xid, inside[0] as i16, inside[1] as i16);
+            settle();
+            if let Some(id) = focused_page.get() {
+                window.set_focused_native_view(Some(id));
+                settle();
+            }
+        };
+
+        point_at_ardia();
+        focus_window(host, engine, nobody);
+        click_page();
+        assert_eq!(type_key(), PAGE_HEARS, "a clicked page takes the keys");
+        point_at_other_app();
+        assert_eq!(
+            type_key(),
+            OTHER_APP,
+            "after a click, keys follow the pointer to another app"
+        );
+        point_at_ardia();
+        assert_eq!(type_key(), PAGE_HEARS, "and come back with it");
+
+        window.draw(&Scene::default());
+        host.pump_until(|| !is_viewable(engine, page), "the clicked page to hide");
+        settle();
+        assert_ne!(focus(), nobody, "Ardia keeps the keys of a page that hides");
+        point_at_other_app();
+        assert_eq!(
+            type_key(),
+            OTHER_APP,
+            "a page that hid doesn't keep keys from another app"
+        );
+        point_at_ardia();
+        assert_eq!(focus(), nobody, "a hidden page doesn't take them again");
+        window.draw(&scene_with_page(id, scale));
+        host.pump_until(|| is_viewable(engine, page), "the page to show again");
+
+        window.set_focused_native_view(None);
+        focus_window(host, engine, nobody);
+        point_at_other_app();
+        window.set_focused_native_view(Some(id));
+        settle();
+        assert!(window.keys_are_elsewhere(), "the keys go to another app");
+        assert_eq!(
+            type_key(),
+            OTHER_APP,
+            "a page that opens doesn't take keys from another app"
+        );
+        point_at_ardia();
+        assert_eq!(
+            type_key(),
+            PAGE_HEARS,
+            "it gets them once the pointer comes"
+        );
+
+        focus_window(host, engine, nobody);
+        field_takes_focus();
+        assert_eq!(type_key(), ARDIA, "Ardia's field takes the keys");
+        point_at_other_app();
+        assert_eq!(
+            type_key(),
+            OTHER_APP,
+            "with a field open, keys follow the pointer to another app"
+        );
+        point_at_ardia();
+        assert_eq!(type_key(), ARDIA, "the open field takes them again");
+        window.leave_keys_to_pointer(true);
+        window.set_focused_native_view(None);
+        settle();
+        assert_eq!(focus(), nobody, "a closed field gives the keys back");
+
+        field_takes_focus();
+        assert_eq!(type_key(), ARDIA, "a field takes the keys once more");
+        focus_window(host, engine, other_app);
+        point_at_other_app();
+        assert_eq!(
+            focus(),
+            other_app,
+            "another app that took the keys itself keeps them"
+        );
+        point_at_ardia();
+        field_takes_focus();
+        click_page();
+        assert_eq!(
+            focus(),
+            other_app,
+            "also when the pointer and a click come back to Ardia"
+        );
+
+        point_at_other_app();
+        focus_window(host, engine, nobody);
+        field_takes_focus();
+        assert_eq!(
+            focus(),
+            nobody,
+            "keys going to an app under the pointer stay there"
+        );
+
+        point_at_ardia();
+        focus_window(host, engine, nobody);
+        let redirect_root = |mask: xproto::EventMask| {
+            engine
+                .change_window_attributes(
+                    root,
+                    &xproto::ChangeWindowAttributesAux::new().event_mask(mask),
+                )
+                .unwrap()
+                .check()
+                .unwrap();
+        };
+        redirect_root(xproto::EventMask::SUBSTRUCTURE_REDIRECT);
+        field_takes_focus();
+        click_page();
+        assert_eq!(
+            focus(),
+            nobody,
+            "a window manager gives out the keys itself"
+        );
+        redirect_root(xproto::EventMask::NO_EVENT);
+
+        focus_window(host, engine, root);
+        drop(attachment);
+        drop(window);
+        engine.destroy_window(page).unwrap();
+        engine.destroy_window(other_app).unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_popup_borrows_the_keyboard_from_another_app(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        if window_manager_gives_out_keys(engine) {
+            eprintln!(
+                "attached_linux: borrowed keyboard skipped, a window manager gives out the keys"
+            );
+            return;
+        }
+        let (key, wheel): (u8, u8) = (38, 5);
+        let nobody = u32::from(xproto::InputFocus::POINTER_ROOT);
+        let (app, third) = (create_page(engine), create_page(engine));
+        for (window, x) in [(app, 1000), (third, 1100)] {
+            let place = xproto::ConfigureWindowAux::new().x(x).y(700);
+            engine.configure_window(window, &place).unwrap();
+            engine.map_window(window).unwrap();
+        }
+        let focus = || engine.get_input_focus().unwrap().reply().unwrap().focus;
+        let settle = || host.pump_for(Duration::from_millis(50));
+        let key_time = || {
+            engine_events(engine).iter().find_map(|event| match event {
+                Event::KeyPress(event) => Some(event.time),
+                _ => None,
+            })
+        };
+        let type_key = || {
+            engine_events(engine);
+            for kind in [xproto::KEY_PRESS_EVENT, xproto::KEY_RELEASE_EVENT] {
+                fake_pointer(engine, kind, key, None);
+            }
+            settle();
+            key_time()
+        };
+        let (heard, turns) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        let open = |id| {
+            focus_window(host, engine, app);
+            let mut params = window_params();
+            params.kind = WindowKind::PopUp;
+            let (popup, xid) = open_window_with(platform, id, params);
+            let (hears, turned) = (heard.clone(), turns.clone());
+            popup.on_input(Box::new(move |input| {
+                hears.set(hears.get() || matches!(input, PlatformInput::KeyDown(_)));
+                DispatchEventResult::default()
+            }));
+            popup.on_active_status_change(Box::new(move |_| turned.set(turned.get() + 1)));
+            turns.set(0);
+            host.pump_until(|| is_viewable(engine, xid), "the popup to map");
+            settle();
+            assert!(
+                type_key().is_some(),
+                "a popup nobody activated leaves the keys alone"
+            );
+            click_at(engine, third, 5, 5);
+            popup.activate();
+            host.pump_until(|| turns.get() > 0, "the popup to become active");
+            settle();
+            let kept = turns.get() == 1 && focus() == xid;
+            assert!(
+                kept,
+                "a click from before the popup had the keyboard leaves it active"
+            );
+            (popup, xid)
+        };
+
+        let (popup, xid) = open(9201);
+        assert!(
+            type_key().is_none() && heard.get(),
+            "only the popup hears the key"
+        );
+        popup.activate();
+        let root = engine.setup().roots[0].root;
+        let (any, grab) = (xproto::ModMask::ANY, xproto::GrabMode::ASYNC);
+        let _shortcut = engine.grab_key(false, root, any, key, grab, grab);
+        let lost_since = gpui_platform::x11_popup_lost_keyboard_since;
+        let shortcut = type_key().expect("a global shortcut goes to its owner");
+        assert!(!lost_since(shortcut), "and leaves the popup the keyboard");
+        engine.ungrab_key(key, root, any).unwrap();
+        click_at(engine, xid, 50, 50);
+        settle();
+        click_button_at(engine, app, 5, 5, wheel);
+        settle();
+        let unmanaged = xproto::ChangeWindowAttributesAux::new().override_redirect(1);
+        engine.change_window_attributes(third, &unmanaged).unwrap();
+        let kind = atom(engine, b"_NET_WM_WINDOW_TYPE");
+        let (replace, value) = (xproto::PropMode::REPLACE, xproto::AtomEnum::ATOM);
+        let _menu = engine.change_property32(replace, third, kind, value, &[kind]);
+        click_at(engine, third, 5, 5);
+        settle();
+        engine.delete_property(third, kind).unwrap();
+        assert!(
+            turns.get() == 1 && focus() == xid,
+            "a global shortcut, a click in the popup or a menu and the wheel leave it active"
+        );
+        click_at(engine, app, 5, 5);
+        host.pump_until(|| turns.get() == 2, "a click elsewhere to end it");
+        assert_eq!(focus(), app, "and give the keyboard back");
+        drop(popup);
+
+        drop(open(9202));
+        assert_eq!(focus(), app, "closing the popup gives the keyboard back");
+
+        let (popup, _) = open(9203);
+        focus_window(host, engine, third);
+        popup.activate();
+        let (revert_to, now) = (xproto::InputFocus::PARENT, x11rb::CURRENT_TIME);
+        engine.set_input_focus(revert_to, app, now).unwrap();
+        engine.sync().unwrap();
+        drop(popup);
+        assert_eq!(focus(), app, "without the keyboard it moves nothing");
+
+        let (popup, _) = open(9207);
+        let _shortcut = engine.grab_key(false, root, any, key, grab, grab);
+        fake_pointer(engine, xproto::KEY_PRESS_EVENT, key, None);
+        engine.set_input_focus(revert_to, app, now).unwrap();
+        fake_pointer(engine, xproto::KEY_RELEASE_EVENT, key, None);
+        engine.ungrab_key(key, root, any).unwrap();
+        let shortcut = key_time().expect("the shortcut's owner hears it");
+        host.pump_until(|| turns.get() == 2, "the shortcut to take the keyboard");
+        settle();
+        let next = type_key().expect("the first app has the keys again");
+        assert!(lost_since(shortcut) && !lost_since(next));
+        drop(popup);
+
+        let (manager, _) = x11rb::connect(None).expect("an X connection for the window manager");
+        let manage = xproto::ChangeWindowAttributesAux::new()
+            .event_mask(xproto::EventMask::SUBSTRUCTURE_REDIRECT);
+        let managed = manager.change_window_attributes(root, &manage).unwrap();
+        managed.check().unwrap();
+        for (id, clicked, next) in [(9204, third, nobody), (9205, app, app)] {
+            let (_popup, _) = open(id);
+            click_at(engine, clicked, 5, 5);
+            host.pump_until(|| turns.get() == 2, "a click elsewhere to end it");
+            assert_eq!(focus(), next, "a window manager picks another app itself");
+        }
+        drop(manager);
+
+        let (popup, _) = open(9206);
+        engine.destroy_window(app).unwrap();
+        engine.destroy_window(third).unwrap();
+        engine.sync().unwrap();
+        drop(popup);
+        assert_eq!(focus(), nobody, "with that app gone nobody holds the keys");
     }
 
     fn a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(
@@ -2117,6 +2512,193 @@ mod linux_host {
         host.pump_for(Duration::from_millis(100));
     }
 
+    fn a_window_opened_without_focus_goes_below_the_one_used_last(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let root = engine.setup().roots[0].root;
+        let atom = |name: &[u8]| {
+            let cookie = engine.intern_atom(false, name).unwrap();
+            cookie.reply().unwrap().atom
+        };
+        let [user_time, state, hidden] = [
+            &b"_NET_WM_USER_TIME"[..],
+            b"_NET_WM_STATE",
+            b"_NET_WM_STATE_HIDDEN",
+        ]
+        .map(atom);
+        let open = |id, focus, kind| {
+            let params = WindowParams {
+                focus,
+                kind,
+                ..window_params()
+            };
+            let opened = open_window_with(platform, id, params);
+            host.pump_for(Duration::from_millis(50));
+            engine.sync().unwrap();
+            opened
+        };
+        let order = |ours: &[xproto::Window]| {
+            let mut children = engine.query_tree(root).unwrap().reply().unwrap().children;
+            children.retain(|window| ours.contains(window));
+            children
+        };
+        let given_user_time = |window| {
+            let cookie = engine
+                .get_property(false, window, user_time, xproto::AtomEnum::CARDINAL, 0, 1)
+                .unwrap();
+            cookie.reply().unwrap().value32().and_then(|mut v| v.next())
+        };
+
+        let (first, a) = open(9201, true, WindowKind::Normal);
+        let (_second, b) = open(9202, false, WindowKind::Normal);
+        assert_eq!(order(&[a, b]), [b, a], "a restored window stays behind");
+        assert_eq!(given_user_time(a), None);
+        assert_eq!(given_user_time(b), Some(0));
+
+        let (third, c) = open(9203, true, WindowKind::Normal);
+        let (_fourth, d) = open(9204, false, WindowKind::Normal);
+        assert_eq!(
+            order(&[a, b, c, d]),
+            [b, a, d, c],
+            "below the newest window"
+        );
+
+        focus_window(host, engine, a);
+        let (_fifth, e) = open(9205, false, WindowKind::Normal);
+        assert_eq!(
+            order(&[a, d, e]),
+            [e, a, d],
+            "below the window with the keys"
+        );
+
+        let (popup, p) = open(9206, false, WindowKind::PopUp);
+        assert_eq!(order(&[a, c, p]), [a, c, p], "a popup opens on top");
+        assert_eq!(given_user_time(p), None);
+        focus_window(host, engine, p);
+        let (_tenth, j) = open(9211, false, WindowKind::Normal);
+        assert_eq!(
+            order(&[a, j, p]),
+            [j, a, p],
+            "a popup with the keys is no browser window"
+        );
+        drop(popup);
+
+        focus_window(host, engine, c);
+        let set_state = |window, states: &[xproto::Atom]| {
+            engine
+                .change_property32(
+                    xproto::PropMode::REPLACE,
+                    window,
+                    state,
+                    xproto::AtomEnum::ATOM,
+                    states,
+                )
+                .unwrap();
+            engine.sync().unwrap();
+            host.pump_for(Duration::from_millis(50));
+        };
+        set_state(c, &[hidden]);
+        let (_sixth, f) = open(9207, false, WindowKind::Normal);
+        assert_eq!(order(&[a, c, f]), [a, c, f], "never below a minimized one");
+
+        focus_window(host, engine, a);
+        drop(first);
+        host.pump_for(Duration::from_millis(50));
+        let (seventh, g) = open(9208, false, WindowKind::Normal);
+        assert_eq!(order(&[c, g]), [c, g], "nothing to go below once it closed");
+
+        focus_window(host, engine, g);
+        let redirect = |mask| {
+            let attributes = xproto::ChangeWindowAttributesAux::new().event_mask(mask);
+            let cookie = engine.change_window_attributes(root, &attributes).unwrap();
+            cookie.check().unwrap();
+        };
+        redirect(xproto::EventMask::SUBSTRUCTURE_REDIRECT);
+        engine_events(engine);
+        let (_eighth, h) = open(9209, false, WindowKind::Normal);
+        let heard = |window| {
+            host.pump_for(Duration::from_millis(50));
+            let mut heard = engine_events(engine);
+            heard.retain(|event| match event {
+                Event::MapRequest(event) => event.window == window,
+                Event::ConfigureRequest(event) => event.window == window,
+                _ => false,
+            });
+            heard
+        };
+        let asks_to_open_below = |window| {
+            assert!(
+                matches!(
+                    heard(window)[..],
+                    [Event::ConfigureRequest(_), Event::MapRequest(_)]
+                ),
+                "a window manager hears nothing more until it shows the window"
+            );
+        };
+        asks_to_open_below(h);
+        engine.map_window(h).unwrap();
+        engine.sync().unwrap();
+        let [Event::ConfigureRequest(asked)] = heard(h)[..] else {
+            panic!("a window manager hears once where the shown window belongs");
+        };
+        assert_eq!(
+            (asked.sibling, asked.stack_mode, asked.value_mask),
+            (
+                g,
+                xproto::StackMode::BELOW,
+                xproto::ConfigWindow::SIBLING | xproto::ConfigWindow::STACK_MODE
+            )
+        );
+
+        let (eleventh, k) = open(9212, false, WindowKind::Normal);
+        asks_to_open_below(k);
+        eleventh.activate();
+        engine.map_window(k).unwrap();
+        engine.sync().unwrap();
+        assert!(heard(k).is_empty(), "activating a window ends its wait");
+
+        let (_thirteenth, m) = open(9214, false, WindowKind::Normal);
+        asks_to_open_below(m);
+        set_state(g, &[hidden]);
+        engine.map_window(m).unwrap();
+        engine.sync().unwrap();
+        assert!(
+            heard(m).is_empty(),
+            "the window to go below was minimized before this one showed"
+        );
+        set_state(g, &[]);
+
+        let (_twelfth, l) = open(9213, false, WindowKind::Normal);
+        asks_to_open_below(l);
+        engine
+            .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, i16::MAX, i16::MAX)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+        drop(seventh);
+        host.pump_for(Duration::from_millis(50));
+        engine.map_window(l).unwrap();
+        engine.sync().unwrap();
+        assert!(
+            heard(l).is_empty(),
+            "the window to go below closed before this one showed"
+        );
+        host.pump_for(Duration::from_millis(50));
+        let (_ninth, i) = open(9210, false, WindowKind::Normal);
+        engine.map_window(i).unwrap();
+        engine.sync().unwrap();
+        assert!(
+            matches!(heard(i)[..], [Event::MapRequest(_)]),
+            "a window manager never hears of a closed window"
+        );
+        redirect(xproto::EventMask::NO_EVENT);
+        focus_window(host, engine, root);
+        drop(third);
+        host.pump_for(Duration::from_millis(50));
+    }
+
     fn a_reused_floating_window_floats_over_the_window_it_was_brought_back_from(
         host: &PollLoop,
         platform: &Rc<dyn Platform>,
@@ -2169,6 +2751,13 @@ mod linux_host {
         );
         drop(settings);
         host.pump_for(Duration::from_millis(50));
+    }
+
+    fn window_manager_gives_out_keys(engine: &RustConnection) -> bool {
+        let root = engine.setup().roots[0].root;
+        let root = engine.get_window_attributes(root).unwrap().reply().unwrap();
+        let redirect = xproto::EventMask::SUBSTRUCTURE_REDIRECT;
+        root.all_event_masks.contains(redirect)
     }
 
     fn window_manager_runs(engine: &RustConnection) -> bool {
@@ -2950,6 +3539,97 @@ mod linux_host {
             )
             .unwrap();
         engine.sync().unwrap();
+    }
+
+    fn a_file_drag_lands_where_its_source_reported_it(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        for display in platform.displays() {
+            a_file_drag_on_a_screen_lands_where_its_source_reported_it(
+                host,
+                platform,
+                engine,
+                display.id(),
+            );
+        }
+    }
+
+    fn a_file_drag_on_a_screen_lands_where_its_source_reported_it(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        display: gpui::DisplayId,
+    ) {
+        let (window, xid) = open_window_with(
+            platform,
+            47,
+            WindowParams {
+                display_id: Some(display),
+                ..window_params()
+            },
+        );
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let start = [100, 100, 400, 300];
+        place(engine, xid, start);
+        host.pump_until(
+            || device_bounds(window.as_ref()) == start,
+            "the window to settle where it was placed",
+        );
+        let positions = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let positions = positions.clone();
+            move |input| {
+                if let PlatformInput::FileDrop(FileDropEvent::Pending { position }) = input {
+                    positions.borrow_mut().push(position);
+                }
+                DispatchEventResult::default()
+            }
+        }));
+
+        let source = create_page(engine);
+        let send = |kind: &[u8], data: [u32; 5]| {
+            let event = xproto::ClientMessageEvent::new(32, xid, atom(engine, kind), data);
+            engine
+                .send_event(false, xid, xproto::EventMask::NO_EVENT, event)
+                .unwrap();
+            engine.sync().unwrap();
+        };
+        engine
+            .set_selection_owner(source, atom(engine, b"XdndSelection"), x11rb::CURRENT_TIME)
+            .unwrap();
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((120, 120)));
+        send(
+            b"XdndEnter",
+            [source, 5 << 24, atom(engine, b"text/uri-list"), 0, 0],
+        );
+        send(
+            b"XdndPosition",
+            [
+                source,
+                0,
+                (340 << 16) | 240,
+                0,
+                atom(engine, b"XdndActionCopy"),
+            ],
+        );
+        host.pump_until(
+            || !positions.borrow().is_empty(),
+            "the drag to reach the window",
+        );
+        let scale = window.scale_factor();
+        assert_eq!(
+            positions.borrow()[0],
+            point(px(240. / scale), px(140. / scale)),
+            "the drag is where its source said, not where the pointer is now"
+        );
+        send(b"XdndLeave", [source, 0, 0, 0, 0]);
+        host.pump_for(Duration::from_millis(20));
+        engine.destroy_window(source).unwrap();
+        engine.sync().unwrap();
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
     }
 
     fn window_that_moves_on_press(
