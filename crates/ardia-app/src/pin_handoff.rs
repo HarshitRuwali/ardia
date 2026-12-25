@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ardia_engine::{BrowserEngine, EngineTabId};
 use ardia_state::pin_handoff::{
-    CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PictureRequest, PinHandoffs,
+    CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PictureRequest, PinHandoffs, SECOND_LOOK,
 };
 use ardia_state::splits::SplitSide;
 use ardia_state::{Action, BrowserState, TabId, WindowId};
@@ -253,6 +253,27 @@ impl AppCoordinator {
             bridge.pin_handoffs.missing_pictures(&state)
         };
         for request in missing {
+            if self.engine_tab(&request.holder).is_none() {
+                continue;
+            }
+            let request = self.bridge.lock().pin_handoffs.ask_picture(request);
+            if request.loading {
+                let first = request.clone();
+                self.later_under(
+                    "ardia-pin-second-look",
+                    crate::counted::token(),
+                    SECOND_LOOK,
+                    move |me| me.look_again(&first),
+                );
+            }
+            self.take_missing_picture(request);
+        }
+    }
+
+    fn look_again(&self, first: &PictureRequest) {
+        let state = self.store.snapshot();
+        let again = self.bridge.lock().pin_handoffs.look_again(&state, first);
+        if let Some(request) = again {
             self.take_missing_picture(request);
         }
     }
@@ -261,7 +282,6 @@ impl AppCoordinator {
         let Some((engine, engine_tab)) = self.engine().zip(self.engine_tab(&request.holder)) else {
             return;
         };
-        let request = self.bridge.lock().pin_handoffs.ask_picture(request);
         let me = self.weak();
         self.spawn(async move {
             let picture = capture_still(engine, engine_tab, MISSING_PICTURE_DEADLINE).await;

@@ -8,6 +8,7 @@ use crate::tabs::Tab;
 
 pub const CAPTURE_DEADLINE: Duration = Duration::from_millis(250);
 pub const PAINT_DEADLINE: Duration = Duration::from_millis(120);
+pub const SECOND_LOOK: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HandoffRequest {
@@ -78,8 +79,9 @@ struct Frame<P> {
 pub struct PictureRequest {
     pub copy: TabId,
     pub holder: TabId,
+    pub loading: bool,
     place: Place,
-    loading: bool,
+    second_look: bool,
     stay: u64,
     turn: u64,
 }
@@ -238,7 +240,8 @@ impl<P: Clone> PinHandoffs<P> {
 
     fn has_frame_for(&self, request: &PictureRequest) -> bool {
         self.frames.get(&request.copy).is_some_and(|frame| {
-            frame.place == request.place && (request.loading || !frame.while_loading)
+            frame.place == request.place
+                && (!frame.while_loading || request.loading && !request.second_look)
         })
     }
 
@@ -252,15 +255,16 @@ impl<P: Clone> PinHandoffs<P> {
         {
             return None;
         }
-        let (stay, turn) = self
+        let (stay, turn, second_look) = self
             .asked
             .get(&copy.id)
-            .map_or((0, 0), |asked| (asked.stay, asked.turn));
+            .map_or((0, 0, false), |a| (a.stay, a.turn, a.second_look));
         Some(PictureRequest {
             copy: copy.id.clone(),
             holder: holder.id.clone(),
             place: Place::of(copy),
             loading: holder.live.loading,
+            second_look,
             stay,
             turn,
         })
@@ -297,11 +301,26 @@ impl<P: Clone> PinHandoffs<P> {
     pub fn ask_picture(&mut self, mut request: PictureRequest) -> PictureRequest {
         self.turns += 1;
         request.turn = self.turns;
+        request.second_look = false;
         if !self.asked.contains_key(&request.copy) {
             request.stay = self.turns;
         }
         self.asked.insert(request.copy.clone(), request.clone());
         request
+    }
+
+    pub fn look_again(
+        &mut self,
+        s: &BrowserState,
+        first: &PictureRequest,
+    ) -> Option<PictureRequest> {
+        let asked = self.asked.get_mut(&first.copy)?;
+        let still_loading = s.tabs.get(&first.holder)?.live.loading;
+        if asked != first || first.second_look || !still_loading {
+            return None;
+        }
+        asked.second_look = true;
+        Some(asked.clone())
     }
 
     pub fn picture_answered(
@@ -851,6 +870,41 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_keeps_loading_gets_one_more_picture() {
+        let mut loading = given_up();
+        edit(&mut loading, "a", |t| t.live.loading = true);
+        let copy = TabId::new("b");
+        for first_answered in [false, true] {
+            let mut handoffs = PinHandoffs::<u8>::default();
+            let first = ask(&mut handoffs, &loading);
+            if first_answered {
+                assert!(handoffs.picture_answered(&loading, &first, 1));
+            }
+            let second = handoffs.look_again(&loading, &first).unwrap();
+            assert!(handoffs.missing_pictures(&loading).is_empty());
+            assert!(handoffs.picture_answered(&loading, &second, 2));
+            assert_eq!(handoffs.picture_of(&loading, &copy), Some(2));
+            assert_eq!(handoffs.look_again(&loading, &first), None);
+            assert_eq!(handoffs.look_again(&loading, &second), None);
+            let last = ask(&mut handoffs, &given_up());
+            assert!(handoffs.picture_answered(&given_up(), &last, 3));
+            assert_eq!(handoffs.picture_of(&given_up(), &copy), Some(3));
+        }
+    }
+
+    #[test]
+    fn a_page_that_has_loaded_or_moved_on_gets_no_second_look() {
+        let mut loading = given_up();
+        edit(&mut loading, "a", |t| t.live.loading = true);
+        let mut handoffs = PinHandoffs::<u8>::default();
+        let first = ask(&mut handoffs, &loading);
+        assert_eq!(handoffs.look_again(&given_up(), &first), None);
+        ask(&mut handoffs, &given_up());
+        ask(&mut handoffs, &loading);
+        assert_eq!(handoffs.look_again(&loading, &first), None);
+    }
+
+    #[test]
     fn every_order_of_switching_loading_and_answering_keeps_to_the_current_stay() {
         #[derive(Clone, Copy)]
         struct Shot {
@@ -860,16 +914,16 @@ mod tests {
         let copy = TabId::new("b");
         let holder = TabId::new("a");
         let mut checked = 0;
-        for start in 0..5usize.pow(7) {
+        for start in 0..6usize.pow(6) {
             let mut order = start;
             let mut s = given_up();
             let mut stay = 0;
             let mut loads = 0;
             let mut handoffs = PinHandoffs::<Shot>::default();
             let mut asked: Vec<(PictureRequest, u32, u32)> = Vec::new();
-            for _ in 0..7 {
-                let step = order % 5;
-                order /= 5;
+            for _ in 0..6 {
+                let step = order % 6;
+                order /= 6;
                 match step {
                     0 => {
                         s = swap_pin_page(&s, &copy).unwrap().state;
@@ -880,6 +934,11 @@ mod tests {
                         loads += 1;
                     }
                     4 => drop(asked.pop()),
+                    5 => {
+                        let last = asked.last().map(|(request, ..)| request.clone());
+                        let again = last.and_then(|first| handoffs.look_again(&s, &first));
+                        asked.extend(again.map(|request| (request, stay, loads)));
+                    }
                     _ if asked.is_empty() => {}
                     _ => {
                         let at = if step == 2 { 0 } else { asked.len() - 1 };
@@ -913,6 +972,6 @@ mod tests {
             }
             checked += 1;
         }
-        assert_eq!(checked, 78_125);
+        assert_eq!(checked, 46_656);
     }
 }

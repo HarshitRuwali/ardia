@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_app::control_scope::ControlScope;
@@ -14,6 +15,7 @@ use ardia_state::tabs::Tab;
 use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{BrowserState, BrowserStore, TabId, WindowId};
 use ardia_ui::UiHost;
+use ardia_ui::host_data::HostTopics;
 use ardia_ui::msg::Msg;
 use ardia_ui::popovers::context_menu::{MenuEntry, find};
 use ardia_ui::popovers::menu_items::tab_menu;
@@ -419,6 +421,49 @@ fn the_window_that_gives_up_a_pinned_page_keeps_a_picture_however_it_was_taken()
         it.assert_pictured(&it.w1, how);
         assert_eq!(it.shots(), 1, "{how} takes one picture");
     }
+}
+
+#[test]
+fn a_key_moves_the_page_without_waiting_for_the_picture() {
+    let _scope = ControlScope::isolated();
+    let (state, w1, w2) = shared_pin_state();
+    let it = Pictured::new(state, w1, w2);
+    let unanswered = park_tasks(&it.app);
+    it.act(Action::SelectTabAt {
+        window: it.w2.clone(),
+        index: Some(0),
+    });
+    let now = it.app.store().snapshot();
+    let active = now.active_tab(it.w2.as_str()).expect("a tab");
+    assert_eq!(active.id.as_str(), "pin-a");
+    assert_eq!(active.page.kind, PageKind::Loaded);
+    assert!(it.app.frozen_picture(&it.w1).is_none());
+    finish_parked(&it.app, &unanswered);
+    it.assert_pictured(&it.w1, "Ctrl+1");
+}
+
+#[test]
+fn the_window_is_drawn_again_once_its_picture_is_there() {
+    let _scope = ControlScope::isolated();
+    let (state, w1, w2) = shared_pin_state();
+    let it = Pictured::new(state, w1, w2);
+    let told = Arc::new(AtomicBool::new(false));
+    let (app, window, seen) = (Arc::downgrade(&it.app), it.w1.clone(), told.clone());
+    let signal = it.app.host_signal().expect("the app's signal");
+    let _listening = signal.subscribe(HostTopics::PAGE, move |_| {
+        if app
+            .upgrade()
+            .is_some_and(|app| app.frozen_picture(&window).is_some())
+        {
+            seen.store(true, Ordering::Relaxed);
+        }
+    });
+    it.act(Action::SelectTabAt {
+        window: it.w2.clone(),
+        index: Some(0),
+    });
+    it.assert_pictured(&it.w1, "Ctrl+1");
+    assert!(told.load(Ordering::Relaxed));
 }
 
 #[test]
