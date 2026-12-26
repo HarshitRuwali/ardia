@@ -38,7 +38,9 @@ impl SettingsWindowView {
     }
 
     pub(super) fn note_key_down(&mut self, event: &KeyDownEvent) {
-        self.other_keys_down.insert(event.keystroke.key.clone());
+        if self.closing.is_none() && !event.is_held {
+            self.other_keys_down.insert(event.keystroke.key.clone());
+        }
     }
 
     pub(super) fn key_released(

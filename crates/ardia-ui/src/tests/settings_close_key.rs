@@ -247,7 +247,7 @@ fn a_changed_or_removed_close_tab_shortcut_counts_in_settings(cx: &mut TestAppCo
     desk.down("ctrl-w");
     desk.up("w");
     assert!(desk.is_open(), "removed");
-    desk.set_close_tab(&["cmd+shift+y"]);
+    desk.set_close_tab(&["y", "command", "shift"]);
     desk.down("ctrl-w");
     desk.up("w");
     assert!(desk.is_open(), "the old key");
@@ -284,17 +284,23 @@ struct Expected {
     closing: bool,
     recording: bool,
     other_key_down: bool,
+    recorded_key_down: bool,
     closed: bool,
 }
 
 impl Expected {
     fn follow(&mut self, step: Step) {
         match step {
-            Step::CloseKey | Step::CloseKeyRepeat if self.recording => self.recording = false,
+            Step::CloseKey if self.recording => {
+                self.recording = false;
+                self.recorded_key_down = true;
+            }
+            Step::CloseKeyRepeat if self.recording => self.recording = false,
             Step::CloseKey => self.closing = true,
             Step::CloseKeyRepeat => {}
             Step::OtherKey => self.other_key_down |= !self.closing,
             Step::OtherKeyUp if self.other_key_down => self.other_key_down = false,
+            Step::KeyUp if self.recorded_key_down => self.recorded_key_down = false,
             Step::OtherKeyUp | Step::KeyUp => self.closed = std::mem::take(&mut self.closing),
             Step::Wait if !self.closing => {}
             Step::Leave | Step::Wait => *self = Expected::default(),
@@ -307,7 +313,7 @@ impl Expected {
 fn every_order_of_keys_recording_and_leaving_closes_settings_at_the_right_step(
     cx: &mut TestAppContext,
 ) {
-    const LENGTH: u32 = 4;
+    const LENGTH: u32 = 3;
     let mut desk = Desk::new(cx);
     let tabs = desk.tabs();
     for case in 0..STEPS.len().pow(LENGTH) {

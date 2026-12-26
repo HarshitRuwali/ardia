@@ -1,0 +1,66 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  PKGS: xvfb xauth x11-utils libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libasound2-dev libssl-dev dbus pkg-config lld clang
+jobs:
+  crates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [tests, suite, mutants-1, mutants-2, mutants-3, mutants-4, clippy]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS >/dev/null
+      - shell: bash
+        run: |
+          K=crates/ardia-ui/src/settings/close_key.rs; M=crates/ardia-ui/src/settings/mod.rs; B=crates/ardia-ui/src/keybindings.rs; H=crates/ardia-ui/src/held_keys.rs
+          t() { timeout 1800 cargo test --locked -p ardia-ui --lib "$@" >t.log 2>&1; }
+          own() { t -- settings_close_key only_close_tab_joins held_shortcuts; }
+          m() { n=$1; f=$2; shift 2; cp $f /tmp/f.rs; perl -0pi -e "$1" $f; if cmp -s $f /tmp/f.rs; then echo "RESULT $n NO-OP"; bad=1; else touch $f; if own; then echo "RESULT $n SURVIVED"; bad=1; elif grep -q panicked t.log; then echo "RESULT $n KILLED $(grep '^test .*FAILED' t.log | sed 's/.*:://;s/ .*//' | tr '\n' ' ')"; else grep -E '^error' -A6 t.log | head -20; echo "RESULT $n NO BUILD"; bad=1; fi; fi; cp /tmp/f.rs $f; touch $f; }
+          bad=0
+          case "${{ matrix.v }}" in
+            tests) cargo fmt --check -p ardia-ui && echo "RESULT fmt ok" || { cargo fmt -p ardia-ui; git diff; echo "RESULT fmt FAIL"; }
+              own && echo "RESULT tests PASS $(grep 'test result' t.log)" || { grep -vE '\.\.\. ok$' t.log | tail -80; echo "RESULT tests FAIL"; exit 1; } ;;
+            suite) t --no-fail-fast; grep -E 'test result|FAILED|^error' t.log | sort -u | sed 's/^/RESULT suite /' ;;
+            mutants-1) own && echo "RESULT mutants baseline PASS" || { tail -40 t.log; echo "RESULT mutants baseline FAIL"; exit 1; }
+              m close-on-press $K 's/let own = window\.window_handle\(\)\.window_id\(\);/return self.run_command("closeTab", window, cx);\n        #[allow(unreachable_code)]\n        let own = window.window_handle().window_id();/'
+              m repeats-not-counted $K 's/closing\._release_never_came = release_never_came;/drop((closing, release_never_came));/'
+              m held-close-runs $H 's/action\.is::<CloseWhenReleased>\(\)\s+\|\| action/action/'
+              m not-bound $B 's/&& id == Command::CloseTab\.id\(\)/&& id == "nothing"/'
+              exit $bad ;;
+            mutants-2) own && echo "RESULT mutants baseline PASS" || { tail -40 t.log; echo "RESULT mutants baseline FAIL"; exit 1; }
+              m other-key-counts $K 's/if !other_key && /let _ = other_key;\n        if /'
+              m repeats-noted $K 's/self\.closing\.is_none\(\) && !event\.is_held/!event.is_held/'
+              m held-elsewhere-noted $K 's/self\.closing\.is_none\(\) && !event\.is_held/self.closing.is_none()/'
+              m stale-keys-kept $K 's/self\.other_keys_down\.clear\(\);//'
+              m repeats-not-swallowed $K 's/cx\.stop_propagation\(\);/let _ = &cx;/'
+              m lost-release-ignored $K 's/let _ = view\.update\(cx, \|view, _\| view\.forget_keys\(\)\);/let _ = (view, cx);/'
+              exit $bad ;;
+            mutants-3) own && echo "RESULT mutants baseline PASS" || { tail -40 t.log; echo "RESULT mutants baseline FAIL"; exit 1; }
+              m any-release-closes $K 's/if !other_key && self\.closing\.take\(\)\.is_some\(\)/if !other_key/'
+              m leaving-ignored $M 's/this\.forget_keys\(\);//'
+              m mac-bound-too $B 's/!platform\.is_mac\(\) && id == Command::CloseTab/id == Command::CloseTab/'
+              exit $bad ;;
+            mutants-4) own && echo "RESULT mutants baseline PASS" || { tail -40 t.log; echo "RESULT mutants baseline FAIL"; exit 1; }
+              m held-rule-flipped $H 's/action\.is::<CloseWhenReleased>\(\)/!action.is::<CloseWhenReleased>()/'
+              m release-unheard $M 's/\n\s+\.capture_key_up\(cx\.listener\(Self::key_released\)\)//'
+              m close-window-too $B 's/&& id == Command::CloseTab\.id\(\)/&& (id == Command::CloseTab.id() || id == Command::CloseWindow.id())/'
+              exit $bad ;;
+            clippy) c() { cargo clippy --locked --no-deps -p ardia-ui --all-targets --message-format=short 2>&1 | grep -E '(warning|error)(\[|:)' | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort; }; c >fix.txt; git apply -R .probe/fix.patch; c >base.txt; wc -l fix.txt base.txt; diff base.txt fix.txt && echo "RESULT clippy same as base" ;;
+            release*) [ ${{ matrix.v }} = release-base ] && git apply -R .probe/fix.patch; CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --locked --release -p ardia-app-host && mkdir lib && cp target/release/libardia_app_host.so lib/libardia_app.so && echo "RESULT ${{ matrix.v }} built" ;;
+          esac
+      - if: startsWith(matrix.v, 'release')
+        uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.v }}
+          path: lib
