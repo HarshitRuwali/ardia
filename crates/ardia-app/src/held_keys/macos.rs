@@ -27,7 +27,10 @@ fn forget(key: u16) {
 fn outlived_its_window(event: &NSEvent) -> bool {
     if matches!(
         event.r#type(),
-        NSEventType::LeftMouseDown | NSEventType::OtherMouseDown
+        NSEventType::LeftMouseDown
+            | NSEventType::LeftMouseUp
+            | NSEventType::OtherMouseDown
+            | NSEventType::OtherMouseUp
     ) {
         gpui::note_key_repeats(false);
         return false;
@@ -76,7 +79,9 @@ pub fn install() {
     let mask: u64 = (1 << NSEventType::KeyDown.0)
         | (1 << NSEventType::KeyUp.0)
         | (1 << NSEventType::LeftMouseDown.0)
-        | (1 << NSEventType::OtherMouseDown.0);
+        | (1 << NSEventType::LeftMouseUp.0)
+        | (1 << NSEventType::OtherMouseDown.0)
+        | (1 << NSEventType::OtherMouseUp.0);
     MONITOR.set(unsafe {
         msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: mask, handler: &*handler]
     });

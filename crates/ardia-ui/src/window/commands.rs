@@ -1280,7 +1280,7 @@ impl BrowserWindowView {
             }
             Command::ManageBookmarks => self.open_internal(PageKind::Bookmarks, window, cx),
             Command::ToggleSidebar => {
-                if !self.dismiss_full_screen_peek(window, cx) {
+                if !gpui::key_repeats() && !self.dismiss_full_screen_peek(window, cx) {
                     self.dispatch(Action::ToggleSidebar { window: window_id }, window, cx)
                 }
             }
