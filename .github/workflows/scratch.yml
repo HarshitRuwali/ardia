@@ -1,0 +1,80 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  PKGS: xvfb xauth x11-utils libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libasound2-dev libssl-dev dbus pkg-config lld clang x11-xserver-utils
+jobs:
+  keyd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { load: [idle, busy] } }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: bins, run-id: 51983516548, github-token: "${{ github.token }}" }
+      - shell: bash
+        run: |
+          set -x; chmod +x bins/*; ls bins
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends $PKGS xserver-xorg-core xserver-xorg-video-dummy xserver-xorg-input-evdev python3-evdev build-essential git >/dev/null
+          sudo modprobe uinput || sudo apt-get install -y -qq linux-modules-extra-$(uname -r) >/dev/null && sudo modprobe uinput; ls -l /dev/uinput
+          git clone -q --depth 1 --branch v2.5.0 https://github.com/rvaiya/keyd /tmp/keyd && make -C /tmp/keyd >/tmp/make.log 2>&1 || tail /tmp/make.log
+          sudo mkdir -p /etc/keyd; printf '[ids]\n*\n[main]\nf1 = macro(space space)\nf2 = macro(a a)\n' | sudo tee /etc/keyd/default.conf
+          mkfifo -m 666 /tmp/kbd /tmp/kbd.done
+          cat >/tmp/kbd.py <<'P'
+          import time
+          from evdev import UInput,ecodes as e
+          u=UInput({e.EV_KEY:list(range(1,120))},name='fake keyboard')
+          while True:
+              for l in open('/tmp/kbd'):
+                  k={'f1':e.KEY_F1,'f2':e.KEY_F2}[l.strip()]
+                  for v in (1,0): u.write(e.EV_KEY,k,v); u.syn(); time.sleep(.015)
+                  open('/tmp/kbd.done','w').write('x\n')
+          P
+          sudo sh -c '/usr/bin/python3 /tmp/kbd.py >/tmp/kbd.log 2>&1 &'; sleep 2; sudo sh -c '/tmp/keyd/bin/keyd >/tmp/keyd.log 2>&1 &'; sleep 3
+          ev=$(grep -A5 'keyd virtual keyboard' /proc/bus/input/devices | grep -oE 'event[0-9]+' | head -1); echo "keyd keyboard $ev"; cat /tmp/keyd.log /tmp/kbd.log
+          cat >/tmp/x.conf <<P
+          Section "ServerFlags"
+            Option "AutoAddDevices" "false"
+          EndSection
+          Section "Device"
+            Identifier "d"
+            Driver "dummy"
+            VideoRam 65536
+          EndSection
+          Section "Screen"
+            Identifier "s"
+            Device "d"
+            DefaultDepth 24
+            SubSection "Display"
+              Depth 24
+              Modes "1280x1024"
+            EndSubSection
+          EndSection
+          Section "InputDevice"
+            Identifier "k"
+            Driver "evdev"
+            Option "Device" "/dev/input/$ev"
+            Option "CoreKeyboard"
+          EndSection
+          Section "ServerLayout"
+            Identifier "l"
+            Screen "s"
+            InputDevice "k"
+          EndSection
+          P
+          [ ${{ matrix.load }} = idle ] || for k in 1 2 3 4; do timeout 700 taskset -c 0,1 yes >/dev/null & done
+          sudo sh -c 'taskset -c 0,1 Xorg :9 -config /tmp/x.conf -noreset -ac -novtswitch -sharevts vt7 >/tmp/xorg.log 2>&1 &'; sleep 5; tail -5 /tmp/xorg.log; sudo grep -i 'evdev\|(EE)' /var/log/Xorg.9.log | tail -12
+          mkdir -p /tmp/shim; cat >/tmp/shim/xdotool <<'P'
+          #!/bin/sh
+          case "$*" in "key space space") k=f1;; "type aa") k=f2;; *) exit 0;; esac
+          echo $k >/tmp/kbd; read x </tmp/kbd.done
+          P
+          chmod +x /tmp/shim/xdotool; set +x
+          for n in 1 2; do for w in base fix; do DISPLAY=:9 PATH=/tmp/shim:$PATH KEYPROBE="${{ matrix.load }} $w" PART=progs LIBGL_ALWAYS_SOFTWARE=1 timeout 100 taskset -c 0,1 bins/$w >r.log 2>&1; grep 'RESULT.*key space space\|RESULT.*type aa' r.log | sed 's/xdotool key space space/keyd macro space space/;s/xdotool type aa/keyd macro a a/' || tail -15 r.log; done; done
