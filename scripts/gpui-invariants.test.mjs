@@ -3076,6 +3076,10 @@ test("a server decoration alone never decides who supplies Linux window buttons"
     assert.ok(body, name);
     assert.doesNotMatch(body, /\bDecorations::Server\b|\.window_decorations\s*\(/, `${name} must follow the shared WindowFrame policy`);
   }
+  const strip = functionBody(maskLiterals(production(read(`${ui}/primitives/sheets.rs`))), "needs_own_drag_strip");
+  assert.ok(strip, "needs_own_drag_strip");
+  assert.match(strip, /\btitled_by_desktop\(/, "the window drag strip follows the shared title bar policy");
+  assert.doesNotMatch(strip, /\bDecorations::|\.window_decorations\s*\(/, "the window drag strip must not decide from the raw decorations");
 });
 
 test("every UI window that draws caption buttons redraws when the desktop's button layout changes", () => {
