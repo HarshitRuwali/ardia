@@ -8288,7 +8288,7 @@ mod tests {
         calls
             .iter()
             .filter(|(verb, args)| verb == "window.op" && args["done"] == json!(["c1"]))
-            .map(|(_, args)| args["tabs"].as_array().map_or(0, Vec::len))
+            .map(|(_, args)| args["tabs"].as_array().expect("tabs is a list").len())
             .collect()
     }
 
