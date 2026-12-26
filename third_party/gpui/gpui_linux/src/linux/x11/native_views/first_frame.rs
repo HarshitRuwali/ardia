@@ -102,10 +102,17 @@ impl FirstFrame {
     }
 
     fn hears(&mut self, event: &damage::NotifyEvent) -> bool {
-        match self {
-            Self::Awaited { watches, .. } => watches.iter_mut().any(|watch| watch.hears(event)),
-            Self::Hidden | Self::Drawn => false,
-        }
+        let Self::Awaited { watches, .. } = self else {
+            return false;
+        };
+        let Some(heard) = watches
+            .iter()
+            .position(|watch| watch.damage == event.damage)
+        else {
+            return false;
+        };
+        watches.drain(..heard);
+        watches[0].hears(event)
     }
 
     fn after(self, change: Change, began_at: u16, now: Instant) -> (Self, Steps) {
@@ -725,6 +732,9 @@ mod tests {
                 return;
             }
             let read = self.clone().reads_everything();
+            if let FirstFrame::Awaited { watches, .. } = &read.frame {
+                assert_eq!(watches.len(), 1, "keeps finished watches: {self:?}");
+            }
             assert!(
                 read.frame == FirstFrame::Drawn || !self.reported,
                 "a reported frame doesn't count: {self:?}"
