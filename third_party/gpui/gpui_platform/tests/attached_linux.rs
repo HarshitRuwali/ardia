@@ -3409,6 +3409,7 @@ mod linux_host {
                 server.sync().unwrap();
             });
             host.pump_until(|| server.is_finished(), "the keys to be sent");
+            host.pump_until(|| heard.borrow().len() >= expected.len(), "every key");
             host.pump_for(Duration::from_millis(50));
             assert_eq!(heard.take(), expected, "{first:?} {later:?}");
         };
@@ -3419,7 +3420,7 @@ mod linux_host {
         hears((DOWN, A, 1600), &[(DOWN, S, 1610)], "+a +s ");
         hears(
             (UP, A, 1660),
-            &[(DOWN, A, 1660), (UP, S, 1680), (DOWN, S, 1681)],
+            &[(DOWN, A, 1660), (UP, S, 1680), (DOWN, S, 1680)],
             "+a +s ",
         );
         hears((UP, A, 1700), &[(DOWN, S, 1700)], "-a +s ");
