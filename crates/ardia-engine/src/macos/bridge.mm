@@ -258,7 +258,6 @@ void ReplyForDelegateAttempt(uint64_t attempt, BOOL quit);
 namespace {
 
 ArdiaBridgeHost gHost = {};
-NSEvent *gKeyFromPage = nil;
 std::atomic<bool> gHostInstalled{false};
 bool gRunning = false;
 bool gStarted = false;
@@ -1789,10 +1788,6 @@ static void RevealInsertedTab(ArdiaCoreWindow *window, ArdiaCoreTab *tab, ArdiaC
 }
 
 - (BOOL)window:(ArdiaCoreWindow *)window handleKeyEvent:(NSEvent *)event {
-  gKeyFromPage = event;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    if (gKeyFromPage == event) gKeyFromPage = nil;
-  });
   const NSEventModifierFlags chord = event.modifierFlags &
       (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
   if (chord == NSEventModifierFlagCommand) {
@@ -3974,13 +3969,7 @@ extern "C" bool ardia_bridge_close_foreign_window(void *window) {
     Emit(@{@"event" : @"menuCommand", @"command" : @"closedForeignWindow", @"arg" : command[@"command"]});
     return;
   }
-  NSEvent *event = gKeyFromPage ?: NSApp.currentEvent;
-  Emit(@{
-    @"event" : @"menuCommand",
-    @"command" : command[@"command"] ?: @"",
-    @"arg" : command[@"arg"] ?: NSNull.null,
-    @"isRepeat" : @(event.type == NSEventTypeKeyDown && event.isARepeat)
-  });
+  Emit(@{@"event" : @"menuCommand", @"command" : command[@"command"] ?: @"", @"arg" : command[@"arg"] ?: NSNull.null});
 }
 
 - (void)pasteAndMatchStyle:(id)sender {

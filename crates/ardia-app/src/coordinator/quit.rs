@@ -403,7 +403,6 @@ impl AppCoordinator {
             let request = ardia_engine::EngineEvent::MenuCommand {
                 command: "terminateRequested".into(),
                 arg: open.arg(),
-                is_repeat: false,
             };
             if !self.event_in_flight(&request) {
                 self.terminate_requested(open.arg().as_deref());

@@ -1392,161 +1392,6 @@ mod appkit {
         the_child_check_passes(EDIT_MENU_CHECK_CHILD, "Edit menu")
     }
 
-    const MENU_REPEAT_CHECK_CHILD: &str = "--menu-repeat-child";
-
-    mod menu_events {
-        use std::cell::RefCell;
-        use std::ffi::{CStr, c_char, c_void};
-
-        thread_local! {
-            static HEARD: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
-        }
-
-        #[repr(C)]
-        struct Host {
-            size: u32,
-            context: *mut c_void,
-            event: extern "C" fn(*mut c_void, *const c_char),
-            decide: extern "C" fn() -> i32,
-            unused: [extern "C" fn() -> usize; 4],
-        }
-
-        unsafe extern "C" {
-            fn ardia_bridge_install(host: *const Host) -> i32;
-        }
-
-        extern "C" fn heard(_: *mut c_void, json: *const c_char) {
-            let json = unsafe { CStr::from_ptr(json) }.to_string_lossy();
-            if let Some(ardia_engine::EngineEvent::MenuCommand {
-                command, is_repeat, ..
-            }) = ardia_engine::bridge_event::decode_bridge_event(&json)
-            {
-                HEARD.with_borrow_mut(|events| events.push((command, is_repeat)));
-            }
-        }
-
-        extern "C" fn no_opinion() -> i32 {
-            -1
-        }
-
-        extern "C" fn no_answer() -> usize {
-            0
-        }
-
-        pub fn listen() -> i32 {
-            let host = Host {
-                size: std::mem::size_of::<Host>() as u32,
-                context: std::ptr::null_mut(),
-                event: heard,
-                decide: no_opinion,
-                unused: [no_answer; 4],
-            };
-            unsafe { ardia_bridge_install(&host) }
-        }
-
-        pub fn take() -> Vec<(String, bool)> {
-            HEARD.with_borrow_mut(std::mem::take)
-        }
-    }
-
-    fn menu_commands_say_when_a_held_key_repeats_them_child(
-        mtm: MainThreadMarker,
-    ) -> Result<(), String> {
-        use objc2::runtime::{AnyClass, AnyObject, Bool};
-        use objc2::{class, msg_send, sel};
-        use objc2_foundation::NSString;
-
-        let status = menu_events::listen();
-        ensure(status == 0, format!("the bridge took the host: {status}"))?;
-        let app = NSApplication::sharedApplication(mtm);
-        let new = |name: &std::ffi::CStr| -> Result<Retained<AnyObject>, String> {
-            let class = AnyClass::get(name).ok_or(format!("{name:?} is missing"))?;
-            Ok(unsafe { msg_send![class, new] })
-        };
-        let (target, delegate) = (new(c"ABMenuTarget")?, new(c"ABWindowDelegate")?);
-        let (bar, menu) = (new(c"NSMenu")?, new(c"NSMenu")?);
-        let text = NSString::from_str;
-        let press = |key: &str, modifiers: Modifiers, held: bool| -> Retained<AnyObject> {
-            unsafe {
-                msg_send![
-                    class!(NSEvent),
-                    keyEventWithType: 10usize,
-                    location: NSPoint::new(0., 0.),
-                    modifierFlags: modifiers.0 as usize,
-                    timestamp: 0f64,
-                    windowNumber: 0isize,
-                    context: std::ptr::null_mut::<AnyObject>(),
-                    characters: &*text(key),
-                    charactersIgnoringModifiers: &*text(key),
-                    isARepeat: Bool::new(held),
-                    keyCode: 1u16
-                ]
-            }
-        };
-        let make_current = |event: &AnyObject| {
-            let _: Option<Retained<AnyObject>> = unsafe {
-                let _: () = msg_send![&*app, postEvent: event, atStart: Bool::YES];
-                msg_send![
-                    &*app,
-                    nextEventMatchingMask: 1usize << 10,
-                    untilDate: std::ptr::null_mut::<AnyObject>(),
-                    inMode: &*text("kCFRunLoopDefaultMode"),
-                    dequeue: Bool::YES
-                ]
-            };
-        };
-        unsafe {
-            let root: *mut AnyObject = msg_send![&*bar, addItemWithTitle: &*text("View"), action: Option::<objc2::runtime::Sel>::None, keyEquivalent: &*text("")];
-            let _: () = msg_send![root, setSubmenu: &*menu];
-            let item: *mut AnyObject = msg_send![&*menu, addItemWithTitle: &*text("Auto-Hide Tabs"), action: sel!(perform:), keyEquivalent: &*text("s")];
-            let command: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionaryWithObject: &*text("toggleSidebar"), forKey: &*text("command")];
-            let _: () = msg_send![item, setTarget: &*target];
-            let _: () = msg_send![item, setRepresentedObject: &*command];
-            let _: () = msg_send![&*app, setMainMenu: &*bar];
-        }
-        let choose = |event: &AnyObject| -> Vec<(String, bool)> {
-            let _: Bool = unsafe { msg_send![&*bar, performKeyEquivalent: event] };
-            menu_events::take()
-        };
-        let sent = |repeat: bool| vec![("toggleSidebar".to_owned(), repeat)];
-        let straight = |held: bool| {
-            let event = press("s", Modifiers::COMMAND, held);
-            make_current(&event);
-            let events = choose(&event);
-            ensure(
-                events == sent(held),
-                format!("Cmd-S, repeat {held}, sent {events:?}"),
-            )
-        };
-        straight(false)?;
-        straight(true)?;
-        for (current, held) in [(false, true), (true, false), (true, true)] {
-            let event = press("s", Modifiers::COMMAND, held);
-            make_current(&press("x", Modifiers::NONE, current));
-            let _: Bool = unsafe {
-                msg_send![&*delegate, window: std::ptr::null_mut::<AnyObject>(), handleKeyEvent: &*event]
-            };
-            let events = choose(&event);
-            ensure(
-                events == sent(held),
-                format!(
-                    "Cmd-S a page gave back late, repeat {held}, sent {events:?} while a key with repeat {current} was current"
-                ),
-            )?;
-        }
-        unsafe {
-            let until: *mut AnyObject =
-                msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.05f64];
-            let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
-            let _: () = msg_send![run_loop, runUntilDate: until];
-        }
-        straight(false)
-    }
-
-    fn menu_commands_say_when_a_held_key_repeats_them(_: MainThreadMarker) -> Result<(), String> {
-        the_child_check_passes(MENU_REPEAT_CHECK_CHILD, "menu repeat")
-    }
-
     fn app_delegate(app: &NSApplication) -> *mut objc2::runtime::AnyObject {
         unsafe { objc2::msg_send![app, delegate] }
     }
@@ -2284,10 +2129,6 @@ mod appkit {
             Some(EDIT_MENU_CHECK_CHILD) => {
                 Some(("Edit menu", edit_menu_rebuilds_keep_emoji_and_symbols_child))
             }
-            Some(MENU_REPEAT_CHECK_CHILD) => Some((
-                "menu repeat",
-                menu_commands_say_when_a_held_key_repeats_them_child,
-            )),
             _ => None,
         };
         if let Some((what, check)) = child {
@@ -2299,7 +2140,7 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 27] = [
+        let checks: [(&str, Check); 26] = [
             (
                 "a hidden start is a background app before AppKit starts",
                 a_hidden_start_is_a_background_app_before_appkit_starts,
@@ -2391,10 +2232,6 @@ mod appkit {
             (
                 "an Edit menu rebuild keeps Emoji & Symbols",
                 edit_menu_rebuilds_keep_emoji_and_symbols,
-            ),
-            (
-                "menu commands say when a held key repeats them",
-                menu_commands_say_when_a_held_key_repeats_them,
             ),
             (
                 "the tab under the pointer is found through its page view",

@@ -1380,20 +1380,17 @@ impl AppCoordinator {
                 urls,
                 activation,
             } => self.open_relaunch_window(private, &urls, activation),
-            EngineEvent::MenuCommand { command, arg, .. } if command == "terminateRequested" => {
+            EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
             }
-            EngineEvent::MenuCommand { command, arg, .. } if command == "terminateUnanswered" => {
+            EngineEvent::MenuCommand { command, arg } if command == "terminateUnanswered" => {
                 self.engine_quit_unanswered(arg.as_deref());
                 ardia_telemetry::counts::count("system_quits_unanswered");
             }
             EngineEvent::MenuCommand { command, .. } if command == "closedForeignWindow" => {
                 ardia_telemetry::counts::count("menu_close_closed_key_window");
             }
-            EngineEvent::MenuCommand {
-                command, is_repeat, ..
-            } if is_repeat && ardia_ui::held_keys::runs_once_per_press(&command) => {}
-            EngineEvent::MenuCommand { command, arg, .. } => {
+            EngineEvent::MenuCommand { command, arg } => {
                 self.focus_platform_window();
                 if let Err(problem) = self.run_menu_command(&command, arg.as_deref()) {
                     log::warn!("menu command {command} didn't run: {problem}");
@@ -2983,33 +2980,10 @@ impl AppCoordinator {
     }
 
     fn note_page_scroll(&self, tab: EngineTabId, json: &str) {
-        let Some(state_tab) = self.state_tab(tab) else {
-            return;
-        };
-        let down = serde_json::from_str::<serde_json::Value>(json)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("state")
-                    .and_then(|s| s.as_str())
-                    .map(|s| s == "down")
-            });
-        let Some(down) = down else {
-            return;
-        };
-        let hides = self.store.snapshot().settings.hide_toolbar_while_scrolling;
-        let hidden = down && hides;
-        let was_hidden = std::mem::replace(
-            &mut self.bridge.lock().runtime_mut(&state_tab).scrolled_down,
-            hidden,
-        );
-        if hidden != was_hidden {
-            if hidden {
-                crate::telemetry_events::note_toolbar_hidden(state_tab.as_str());
-            } else {
-                crate::telemetry_events::note_toolbar_shown(state_tab.as_str());
-            }
-            self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
+        if let Some(state_tab) = self.state_tab(tab)
+            && let Ok(told) = serde_json::from_str(json)
+        {
+            self.note_scroll_direction(&state_tab, &told);
         }
     }
 

@@ -92,7 +92,6 @@ mod macos {
         EngineEvent::MenuCommand {
             command: command.into(),
             arg: Some("1".into()),
-            is_repeat: false,
         }
     }
 

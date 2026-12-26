@@ -44,7 +44,6 @@ fn terminate_requested(attempt: Option<&str>) -> EngineEvent {
     EngineEvent::MenuCommand {
         command: "terminateRequested".into(),
         arg: attempt.map(str::to_owned),
-        is_repeat: false,
     }
 }
 

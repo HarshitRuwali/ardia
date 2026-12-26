@@ -339,14 +339,12 @@ impl AppCoordinator {
         if command.starts_with("tabSwitcher:") {
             ardia_telemetry::counts::count("mac_page_tab_switcher_taken");
         }
-        if !(event.is_repeat && ardia_ui::held_keys::runs_once_per_press(&command)) {
-            self.effect(crate::coordinator::ShellEffect::RunCommand {
-                window,
-                window_number: None,
-                command,
-                mouse_flags: None,
-            });
-        }
+        self.effect(crate::coordinator::ShellEffect::RunCommand {
+            window,
+            window_number: None,
+            command,
+            mouse_flags: None,
+        });
         true
     }
 
@@ -433,9 +431,6 @@ impl AppCoordinator {
         ) else {
             return false;
         };
-        if event.is_repeat && ardia_ui::held_keys::runs_once_per_press(&command) {
-            return true;
-        }
         if platform == Platform::Windows {
             if ardia_ui::keybindings::is_reserved_on(platform, &command) {
                 return false;

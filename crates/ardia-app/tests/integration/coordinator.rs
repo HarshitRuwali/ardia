@@ -1200,7 +1200,6 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     h.engine.emit(EngineEvent::MenuCommand {
         command: "newWindow".into(),
         arg: None,
-        is_repeat: false,
     });
     h.pump();
     assert_eq!(h.windows(WindowKind::Main).len(), 2);
@@ -1243,27 +1242,15 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     h.engine.emit(EngineEvent::MenuCommand {
         command: "newTab".into(),
         arg: None,
-        is_repeat: false,
     });
     h.pump();
     assert_eq!(tabs(&first), before + 1);
     let hidden = || h.state().auto_hides_tabs(first.as_str());
-    let shown_at_first = !hidden();
-    for (command, is_repeat, hidden_then, opened) in [
-        ("toggleSidebar", false, shown_at_first, 1),
-        ("toggleSidebar", true, shown_at_first, 1),
-        ("newTab", true, shown_at_first, 2),
-        ("toggleSidebar", false, !shown_at_first, 2),
-    ] {
-        h.engine.emit(EngineEvent::MenuCommand {
-            command: command.into(),
-            arg: None,
-            is_repeat,
-        });
-        h.pump();
-        assert_eq!(hidden(), hidden_then, "{command}, repeat {is_repeat}");
-        assert_eq!(tabs(&first), before + opened);
-    }
+    let before = hidden();
+    gpui::note_key_repeats(true);
+    h.app.run_command("toggleSidebar", None).unwrap();
+    gpui::note_key_repeats(false);
+    assert_eq!(hidden(), !before, "a held key says nothing about a script");
     let (bf, bs) = (tabs(&first), tabs(&second));
     h.app.run_command("newTab", None).unwrap();
     h.pump();

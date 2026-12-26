@@ -341,7 +341,6 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "menuCommand" => EngineEvent::MenuCommand {
             command: text(event, "command"),
             arg: optional_text(event, "arg"),
-            is_repeat: flag(event, "isRepeat"),
         },
         "scrollAck" => EngineEvent::PageScroll {
             view: view(event)?,
@@ -942,25 +941,13 @@ mod tests {
             decoded(json!({"event": "overscroll", "view": 0, "allowed": true})),
             None
         );
-        for (sent, is_repeat) in [
-            (
-                json!({"event": "menuCommand", "command": "newTab", "arg": null}),
-                false,
-            ),
-            (
-                json!({"event": "menuCommand", "command": "newTab", "arg": null, "isRepeat": true}),
-                true,
-            ),
-        ] {
-            assert_eq!(
-                decoded(sent),
-                Some(EngineEvent::MenuCommand {
-                    command: "newTab".into(),
-                    arg: None,
-                    is_repeat,
-                })
-            );
-        }
+        assert_eq!(
+            decoded(json!({"event": "menuCommand", "command": "newTab", "arg": null})),
+            Some(EngineEvent::MenuCommand {
+                command: "newTab".into(),
+                arg: None
+            })
+        );
         assert_eq!(
             decoded(
                 json!({"event": "continueActivity", "url": "https://h.example/", "pointer": [1, 2.5]})

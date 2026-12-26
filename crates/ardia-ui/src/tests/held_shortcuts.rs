@@ -1,5 +1,8 @@
 use ardia_state::platform::Platform;
-use gpui::{AnyWindowHandle, KeyDownEvent, Keystroke, PlatformInput, TestAppContext};
+use gpui::{
+    AnyWindowHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseUpEvent, PlatformInput,
+    Point, TestAppContext,
+};
 
 use super::shortcut_rebinds::rebound;
 use super::support::Browser;
@@ -17,6 +20,7 @@ fn send(browser: &Browser, cx: &mut TestAppContext, event: KeyDownEvent, press: 
         is_held: matches!(press, Press::Repeat),
         ..event
     });
+    gpui::note_key_repeats(!matches!(press, Press::New));
     let left = window
         .update(cx, |_, window, cx| {
             gpui::dispatch_native_key(matches!(press, Press::X11Repeat), Vec::new(), || {
@@ -84,19 +88,17 @@ fn other_held_shortcuts_still_repeat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_held_character_that_shares_the_shortcuts_keys_keeps_typing(cx: &mut TestAppContext) {
-    let browser = Browser::open_on(cx, Platform::Windows);
-    rebound(&browser, cx, &[("toggleSidebar", Some("⌥⌘Q"))]);
-    browser.run(cx, "focusCommandBar");
-    browser.redraw(cx);
+fn a_click_on_the_sidebar_button_counts_while_a_key_is_held(cx: &mut TestAppContext) {
+    let browser = Browser::open_on(cx, Platform::Linux);
     let before = hides_the_sidebar(&browser);
-    for press in [Press::New, Press::Repeat, Press::X11Repeat] {
-        let typed = KeyDownEvent {
-            keystroke: Keystroke::parse("ctrl-alt-q->@").expect("keys"),
-            is_held: false,
-            prefer_character_input: true,
-        };
-        assert!(send(&browser, cx, typed, press), "{press:?}");
-    }
-    assert_eq!(hides_the_sidebar(&browser), before);
+    key(&browser, cx, "down", Press::New);
+    key(&browser, cx, "down", Press::Repeat);
+    browser.visual(cx).simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: Point::default(),
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    });
+    browser.run(cx, "toggleSidebar");
+    assert_eq!(hides_the_sidebar(&browser), !before);
 }
