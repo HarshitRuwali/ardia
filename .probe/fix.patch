@@ -1,0 +1,255 @@
+diff --git a/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs b/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs
+index fd2c2201c7..88e4ec117a 100644
+--- a/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs
++++ b/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs
+@@ -5,7 +5,7 @@ use x11rb::{
+     protocol::{
+         Event,
+         xinput::{RawKeyReleaseEvent, XIEventMask},
+-        xproto::{ConnectionExt as _, KeyPressEvent, Keycode, Timestamp},
++        xproto::{ConnectionExt as _, KeyPressEvent, KeyReleaseEvent, Keycode, Timestamp},
+     },
+     xcb_ffi::XCBConnection,
+ };
+@@ -44,6 +44,32 @@ fn is_before(sequence: u16, other: u16) -> bool {
+     sequence.wrapping_sub(other) > u16::MAX / 2
+ }
+ 
++pub(crate) fn next_event<T, E>(
++    poll: impl Fn() -> Result<Option<T>, E>,
++    a_release_waits: bool,
++    sync_with_server: impl FnOnce(),
++) -> Result<Option<T>, E> {
++    let next = poll()?;
++    if next.is_some() || !a_release_waits {
++        return Ok(next);
++    }
++    sync_with_server();
++    poll()
++}
++
++pub(crate) fn is_fake_release(
++    release: &KeyReleaseEvent,
++    press: &KeyPressEvent,
++    asked_server: bool,
++) -> bool {
++    let is_close = if asked_server {
++        press.time == release.time
++    } else {
++        press.time.saturating_sub(release.time) <= 20
++    };
++    release.detail == press.detail && is_close
++}
++
+ impl KeyRepeats {
+     pub(crate) fn watching() -> Self {
+         gpui::watch_key_holds();
+@@ -147,7 +173,64 @@ impl KeyRepeats {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED};
++    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED, is_fake_release, next_event};
++    use std::cell::{Cell, RefCell};
++
++    #[test]
++    fn a_waiting_release_asks_once_for_what_the_server_sent_after_it() {
++        for (arrived, on_the_way) in (0..4).flat_map(|a| (0..4).map(move |b| (a, b))) {
++            for a_release_waits in [false, true] {
++                let read = RefCell::new((0..arrived).collect::<Vec<_>>());
++                let syncs = Cell::new(0);
++                let next = || {
++                    next_event(
++                        || {
++                            let mut read = read.borrow_mut();
++                            let any = !read.is_empty();
++                            Ok::<_, ()>(any.then(|| read.remove(0)))
++                        },
++                        a_release_waits,
++                        || {
++                            syncs.set(syncs.get() + 1);
++                            read.borrow_mut().extend(arrived..arrived + on_the_way);
++                        },
++                    )
++                };
++                let first = next();
++                let asks = a_release_waits && arrived == 0;
++                assert_eq!(
++                    first,
++                    Ok((arrived > 0 || asks && on_the_way > 0).then_some(0))
++                );
++                assert_eq!(syncs.get(), u32::from(asks), "{arrived} {on_the_way}");
++            }
++        }
++        let broken = next_event(
++            || Err::<Option<()>, _>("gone"),
++            true,
++            || panic!("no server"),
++        );
++        assert_eq!(broken, Err("gone"));
++    }
++
++    #[test]
++    fn a_press_the_server_had_to_be_asked_for_is_a_repeat_only_at_the_same_time() {
++        let key = |detail, time| KeyPressEvent {
++            detail,
++            time,
++            ..Default::default()
++        };
++        for after in 0..40 {
++            let (release, press) = (key(65, 100), key(65, 100 + after));
++            assert_eq!(is_fake_release(&release, &press, true), after == 0);
++            assert_eq!(is_fake_release(&release, &press, false), after <= 20);
++            assert_eq!(is_fake_release(&press, &release, true), after == 0);
++            for asked_server in [false, true] {
++                let another = key(36, 100 + after);
++                assert!(!is_fake_release(&release, &another, asked_server));
++            }
++        }
++    }
+ 
+     #[test]
+     fn a_press_at_the_time_of_its_own_release_is_a_repeat() {
+diff --git a/third_party/gpui/gpui_linux/src/linux/x11/client.rs b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
+index ee186130a3..18c835f58e 100644
+--- a/third_party/gpui/gpui_linux/src/linux/x11/client.rs
++++ b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
+@@ -784,13 +784,21 @@ impl X11Client {
+ 
+             self.0.borrow_mut().fast_key_repeats.forget_dispatched();
+             let mut last_key_release = None;
++            let mut asked_server = false;
+ 
+             // event handlers for new keyboard / remapping refresh the state without using event
+             // details, this deduplicates them.
+             let mut last_keymap_change_event: Option<Event> = None;
+ 
+             loop {
+-                match xcb_connection.poll_for_event() {
++                match crate::fast::x11_key_repeats::next_event(
++                    || xcb_connection.poll_for_event(),
++                    last_key_release.is_some(),
++                    || {
++                        asked_server = true;
++                        xcb_connection.sync().log_err();
++                    },
++                ) {
+                     Ok(Some(event)) => {
+                         self.0.borrow_mut().fast_key_repeats.observe(&event);
+                         match event {
+@@ -813,12 +821,12 @@ impl X11Client {
+                                 windows_to_refresh.insert(expose_event.window);
+                             }
+                             Event::KeyRelease(_) => {
++                                if let Some(release_event) = last_key_release.take() {
++                                    events.push(release_event);
++                                }
+                                 if let Some(last_keymap_change_event) =
+                                     last_keymap_change_event.take()
+                                 {
+-                                    if let Some(last_key_release) = last_key_release.take() {
+-                                        events.push(last_key_release);
+-                                    }
+                                     events.push(last_keymap_change_event);
+                                 }
+ 
+@@ -839,9 +847,11 @@ impl X11Client {
+                                 {
+                                     // We ignore that last KeyRelease if it's too close to this KeyPress,
+                                     // suggesting that it's auto-generated by X11 as a key-repeat event.
+-                                    if key_release.detail != key_press.detail
+-                                        || key_press.time.saturating_sub(key_release.time) > 20
+-                                    {
++                                    if !crate::fast::x11_key_repeats::is_fake_release(
++                                        &key_release,
++                                        &key_press,
++                                        asked_server,
++                                    ) {
+                                         events.push(Event::KeyRelease(key_release));
+                                     }
+                                 }
+diff --git a/third_party/gpui/gpui_platform/tests/attached_linux.rs b/third_party/gpui/gpui_platform/tests/attached_linux.rs
+index ce056f5bd4..515909e0b7 100644
+--- a/third_party/gpui/gpui_platform/tests/attached_linux.rs
++++ b/third_party/gpui/gpui_platform/tests/attached_linux.rs
+@@ -594,6 +594,7 @@ mod linux_host {
+         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
+         a_key_grab_never_activates_the_window_under_the_pointer(&host, &platform, &engine);
+         a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
++        a_release_waits_for_what_the_server_sends_after_it(&host, &platform, &engine);
+         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
+         if window_manager_runs(&engine) {
+             assert!(
+@@ -2959,6 +2960,72 @@ mod linux_host {
+             .and_then(|mut values| values.next())
+     }
+ 
++    fn a_release_waits_for_what_the_server_sends_after_it(
++        host: &PollLoop,
++        platform: &Rc<dyn Platform>,
++        engine: &RustConnection,
++    ) {
++        const A: u8 = 38;
++        const S: u8 = 39;
++        const DOWN: u8 = xproto::KEY_PRESS_EVENT;
++        const UP: u8 = xproto::KEY_RELEASE_EVENT;
++        let (window, xid) = open_window(platform, 9301);
++        host.pump_until(|| is_viewable(engine, xid), "the window to map");
++        let heard = Rc::new(RefCell::new(String::new()));
++        window.on_input(Box::new({
++            let heard = heard.clone();
++            move |input| {
++                let (sign, key) = match input {
++                    PlatformInput::KeyDown(event) => ("+", event.keystroke.key),
++                    PlatformInput::KeyUp(event) => ("-", event.keystroke.key),
++                    _ => return DispatchEventResult::default(),
++                };
++                heard.borrow_mut().push_str(&format!("{sign}{key} "));
++                DispatchEventResult::default()
++            }
++        }));
++        let root = engine.setup().roots[0].root;
++        let hears = |first: (u8, u8, u32), later: (u8, u8, u32), expected: &str| {
++            let server = std::thread::spawn(move || {
++                let (server, _) = x11rb::connect(None).expect("a connection that sends keys");
++                let send = |(response_type, detail, time)| {
++                    let key = xproto::KeyPressEvent {
++                        response_type,
++                        detail,
++                        time,
++                        root,
++                        event: xid,
++                        same_screen: true,
++                        ..Default::default()
++                    };
++                    server
++                        .send_event(false, xid, xproto::EventMask::NO_EVENT, key)
++                        .unwrap();
++                    server.sync().unwrap();
++                };
++                server.grab_server().unwrap();
++                send(first);
++                std::thread::sleep(Duration::from_millis(50));
++                send(later);
++                server.ungrab_server().unwrap();
++                server.sync().unwrap();
++            });
++            host.pump_until(|| server.is_finished(), "the keys to be sent");
++            host.pump_for(Duration::from_millis(50));
++            assert_eq!(heard.take(), expected, "{first:?} {later:?}");
++        };
++        hears((DOWN, A, 1000), (DOWN, S, 1100), "+a +s ");
++        hears((UP, S, 1400), (DOWN, S, 1400), "+s ");
++        hears((UP, A, 1420), (UP, S, 1420), "-a -s ");
++        hears((DOWN, A, 1500), (UP, A, 1540), "+a -a ");
++        hears((DOWN, A, 1600), (DOWN, S, 1610), "+a +s ");
++        hears((UP, S, 1650), (DOWN, S, 1651), "-s +s ");
++        hears((UP, A, 1700), (DOWN, S, 1700), "-a +s ");
++        hears((UP, S, 1800), (UP, S, 1900), "-s -s ");
++        drop(window);
++        host.pump_for(Duration::from_millis(50));
++    }
++
+     fn focus_window(host: &PollLoop, engine: &RustConnection, xid: xproto::Window) {
+         engine
+             .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
