@@ -1,5 +1,19 @@
 pub use crate::shortcuts::Platform;
 
+use crate::ids::ProfileId;
+use crate::shortcuts::{ShortcutMap, ShortcutSource, default_sources};
+use crate::state::BrowserState;
+
+pub fn current_default_sources(profiles: &[ProfileId]) -> Vec<ShortcutSource> {
+    default_sources(Platform::current(), profiles)
+}
+
+impl BrowserState {
+    pub fn current_shortcut_map(&self) -> ShortcutMap {
+        self.shortcut_map(Platform::current())
+    }
+}
+
 impl Platform {
     pub const ALL: [Platform; 3] = [Platform::Mac, Platform::Windows, Platform::Linux];
 }
@@ -79,6 +93,26 @@ impl PlatformCapabilities {
     pub const fn toolbar_right_menu(self) -> bool {
         matches!(self.0, Platform::Linux)
     }
+
+    pub const fn password_app_pairs_by_command(self) -> bool {
+        matches!(self.0, Platform::Linux)
+    }
+
+    pub const fn offers_the_safe_choice_as_cancel(self) -> bool {
+        matches!(self.0, Platform::Linux)
+    }
+
+    pub const fn file_names_ignore_case(self) -> bool {
+        matches!(self.0, Platform::Mac | Platform::Windows)
+    }
+
+    pub const fn mac_key_codes(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn file_stamps_show_every_change(self) -> bool {
+        matches!(self.0, Platform::Mac | Platform::Linux)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +121,7 @@ pub struct ChromeProfile {
     pub floating_kind: FloatingWindowKind,
     pub inline_delete_profile_dialog: bool,
     pub alert_requires_display: bool,
+    pub overlays_fade_over_pages: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,6 +158,7 @@ impl ChromeProfile {
             },
             inline_delete_profile_dialog: matches!(platform, Platform::Linux),
             alert_requires_display: matches!(platform, Platform::Linux),
+            overlays_fade_over_pages: matches!(platform, Platform::Mac),
         }
     }
 }
@@ -170,10 +206,16 @@ mod tests {
         assert!(mac.capabilities.safari_import_tile());
         assert!(!mac.capabilities.async_import_refresh());
         assert!(mac.capabilities.updater_explains_not_set_up());
+        assert!(!mac.capabilities.password_app_pairs_by_command());
+        assert!(!mac.capabilities.offers_the_safe_choice_as_cancel());
+        assert!(mac.capabilities.file_names_ignore_case());
+        assert!(mac.capabilities.mac_key_codes());
+        assert!(mac.capabilities.file_stamps_show_every_change());
         assert_eq!(mac.chrome.chrome_background, ChromeBackground::LiquidGlass);
         assert_eq!(mac.chrome.floating_kind, FloatingWindowKind::Normal);
         assert!(!mac.chrome.inline_delete_profile_dialog);
         assert!(!mac.chrome.alert_requires_display);
+        assert!(mac.chrome.overlays_fade_over_pages);
         assert!(!mac.input.wheel_burst_quiet_hold);
         assert_eq!(
             mac.input.edge_strip_over_pages,
@@ -188,11 +230,17 @@ mod tests {
         assert!(!windows.capabilities.safari_import_tile());
         assert!(windows.capabilities.async_import_refresh());
         assert!(!windows.capabilities.updater_explains_not_set_up());
+        assert!(!windows.capabilities.password_app_pairs_by_command());
+        assert!(!windows.capabilities.offers_the_safe_choice_as_cancel());
+        assert!(windows.capabilities.file_names_ignore_case());
+        assert!(!windows.capabilities.mac_key_codes());
+        assert!(!windows.capabilities.file_stamps_show_every_change());
         assert!(windows.capabilities.app_saves_frames());
         assert_eq!(windows.chrome.chrome_background, ChromeBackground::Opaque);
         assert_eq!(windows.chrome.floating_kind, FloatingWindowKind::Normal);
         assert!(!windows.chrome.inline_delete_profile_dialog);
         assert!(!windows.chrome.alert_requires_display);
+        assert!(!windows.chrome.overlays_fade_over_pages);
         assert!(!windows.input.wheel_burst_quiet_hold);
         assert_eq!(
             windows.input.edge_strip_over_pages,
@@ -207,11 +255,17 @@ mod tests {
         assert!(!linux.capabilities.safari_import_tile());
         assert!(linux.capabilities.async_import_refresh());
         assert!(!linux.capabilities.updater_explains_not_set_up());
+        assert!(linux.capabilities.password_app_pairs_by_command());
+        assert!(linux.capabilities.offers_the_safe_choice_as_cancel());
+        assert!(!linux.capabilities.file_names_ignore_case());
+        assert!(!linux.capabilities.mac_key_codes());
+        assert!(linux.capabilities.file_stamps_show_every_change());
         assert!(linux.capabilities.app_saves_frames());
         assert_eq!(linux.chrome.chrome_background, ChromeBackground::Opaque);
         assert_eq!(linux.chrome.floating_kind, FloatingWindowKind::Floating);
         assert!(linux.chrome.inline_delete_profile_dialog);
         assert!(linux.chrome.alert_requires_display);
+        assert!(!linux.chrome.overlays_fade_over_pages);
         assert!(linux.input.wheel_burst_quiet_hold);
         assert_eq!(
             linux.input.edge_strip_over_pages,
@@ -225,5 +279,20 @@ mod tests {
             PlatformProfile::current(),
             PlatformProfile::for_os(Platform::current())
         );
+    }
+
+    #[test]
+    fn current_shortcuts_match_current_platform() {
+        let profiles = [ProfileId::new("default"), ProfileId::new("work")];
+        assert_eq!(
+            current_default_sources(&profiles),
+            default_sources(Platform::current(), &profiles)
+        );
+        let state = BrowserState::default();
+        let current = state.current_shortcut_map();
+        let expected = state.shortcut_map(Platform::current());
+        for source in current_default_sources(&state.profile_order) {
+            assert_eq!(current.primary(&source.id), expected.primary(&source.id));
+        }
     }
 }
