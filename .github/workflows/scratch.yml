@@ -1,0 +1,64 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  PKGS: xvfb xauth x11-utils libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libasound2-dev libssl-dev dbus pkg-config lld clang x11-xserver-utils xdotool
+jobs:
+  bins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS >/dev/null
+      - shell: bash
+        run: |
+          set -eo pipefail; mkdir bins
+          b() { cargo test --locked -p gpui_platform --features x11 --test attached_linux --no-run 2>&1 | tee build.log | tail -3; cp "$(grep -oE 'Executable .*attached_linux.*\((.*)\)' build.log | sed -E 's/.*\((.*)\)/\1/')" bins/$1; }
+          python3 .probe/insert.py; b fix; git apply -R .probe/src.patch; b base
+      - uses: actions/upload-artifact@v4
+        with: { name: bins, path: bins }
+  progs:
+    needs: bins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { load: [idle, busy] }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: bins }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS >/dev/null; chmod +x bins/*
+      - shell: bash
+        run: |
+          [ ${{ matrix.load }} = idle ] || for k in 1 2 3 4; do timeout 500 taskset -c 0,1 yes >/dev/null & done
+          for w in base fix; do KEYPROBE="${{ matrix.load }} $w" PART=progs LIBGL_ALWAYS_SOFTWARE=1 timeout 240 taskset -c 0,1 xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" bins/$w 2>&1 | grep 'RESULT\|panicked' -A1 || true; done
+  gnome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [release-base, release]
+        load: [0, 4]
+        what: ["hold-button", "taps-button", "held-text,compose", "ibus,hold-button", "ibus,taps-button", "ibus,held-text,compose"]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, filter: "blob:none" }
+      - uses: actions/download-artifact@v4
+        with: { name: "lib-${{ matrix.v }}", path: lib, run-id: 51963683623, github-token: "${{ github.token }}" }
+      - shell: bash
+        run: |
+          docker build -q -t lab -f .probe/lab/Dockerfile.gnome .probe/lab & (scripts/linux/fetch-engine.sh --nearest | tail -1 >engine.dir) & wait
+          mkdir -m 777 out run; cp -r "$(cat engine.dir)" run/e; cp lib/libardia_app.so run/e/; chmod -R a+rX run; chmod +x run/e/chrome*
+          docker run --rm --init --shm-size 2g --cpuset-cpus 0,1 --user 1000:1000 -v $PWD/.probe/lab:/lab:ro -v $PWD/run/e:/run/lab/e:ro -v $PWD/out:/out lab sh -c "for i in \$(seq ${{ matrix.load }}); do timeout 400 yes >/dev/null & done; timeout -k 5 400 python3 /lab/case.py mutter /run/lab/e /out 61 '${{ matrix.what }}'" 2>&1 | sed 's/^/RESULT ${{ matrix.v }} load${{ matrix.load }} ${{ matrix.what }} | /'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "gnome-${{ strategy.job-index }}", path: out }
