@@ -153,14 +153,14 @@ function assertRepoJobStartsOnNamedPaths(repo, files, root = REPO) {
 test("Checks starts on the paths its jobs read, the same on pull requests and on main", () => {
   const text = workflow("checks.yml");
   const filters = changeFilters(text);
-  assert.deepEqual(Object.keys(filters).sort(), ["code", "docs", "pin", "repo", "translate", "vault"]);
+  assert.deepEqual(Object.keys(filters).sort(), ["code", "dashboard", "docs", "pin", "repo", "site", "translate", "vault"]);
   assertTriggersMatchFilters(triggerPaths(text, "pull_request"), filters, ".github/workflows/checks.yml");
   assert.match(text, /^  push:\n    branches: \[main\]\n    paths: \*inputs$/m);
 });
 
 test("every Checks job runs when its filter matches, when the filter can't tell and when the changes job fails", () => {
   const text = workflow("checks.yml");
-  for (const name of ["code", "docs", "repo", "pin", "vault", "translate"]) {
+  for (const name of ["code", "docs", "repo", "pin", "vault", "translate", "site", "dashboard"]) {
     const fallback = `      ${name}: \${{ steps.filter.outcome != 'success' || steps.filter.outputs.${name} == 'true' }}`;
     assert.ok(text.includes(fallback), `${name} falls back to running`);
   }
@@ -169,17 +169,17 @@ test("every Checks job runs when its filter matches, when the filter can't tell 
   const changes = jobs.find((job) => job.startsWith("changes:\n"));
   assert.match(changes, new RegExp(`\\n    needs: gate\\n    if: \\$\\{\\{ !cancelled\\(\\) && ${letThrough} \\}\\}\\n`), "the changes job waits for the fork vouch gate");
   const downstream = jobs.filter((job) => /\n    needs: \[gate, changes\]\n/.test(job));
-  assert.equal(downstream.length, 4, "four jobs wait on the vouch gate and the changes job");
+  assert.equal(downstream.length, 6, "six jobs wait on the vouch gate and the changes job");
   for (const job of downstream) {
     const name = job.match(/^[a-z0-9-]+/)[0];
     assert.match(
       job,
-      new RegExp(`\\n    if: \\$\\{\\{ !cancelled\\(\\) && ${letThrough} && \\(needs\\.changes\\.result != 'success' \\|\\| needs\\.changes\\.outputs\\.(code|repo|vault|translate) == 'true'\\) \\}\\}\\n`),
+      new RegExp(`\\n    if: \\$\\{\\{ !cancelled\\(\\) && ${letThrough} && \\(needs\\.changes\\.result != 'success' \\|\\| needs\\.changes\\.outputs\\.(code|repo|vault|translate|site|dashboard) == 'true'\\) \\}\\}\\n`),
       `${name} runs when the changes job failed or timed out, but never past a vouch gate that held it back`,
     );
     assert.match(
       job,
-      /\n    concurrency:\n      group: checks-(?:code|vault|translate|repo-\$\{\{ matrix\.shard \}\})-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
+      /\n    concurrency:\n      group: checks-(?:code|vault|translate|site|dashboard|repo-\$\{\{ matrix\.shard \}\})-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
       `${name} cancels only superseded runs of the same job on main`,
     );
   }
@@ -862,6 +862,16 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
     policy(`${fallback_base}-${plainScope}`, { BASE: fallback_base, FALLBACK_BASE: "", EVENT: "push", HIT: "false" }),
     { save: "true", main_lock_hit: "true" },
   );
+  mkdirSync(join(dir, "target"));
+  const stage = windows.steps.find((step) => step.run?.includes("stage-windows-incremental"));
+  assert.equal(stage.env.LOCK, "${{ steps.env.outputs.lock }}");
+  for (const [lock, hit] of [["abc", { fallback_lock_hit: "true" }], ["other", {}]]) {
+    const stamped = spawnSync("bash", ["--norc", "-euo", "pipefail", "-c", `python() { :; }\n${stage.run}`], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, LOCK: lock } });
+    assert.equal(stamped.status, 0, stamped.stderr);
+    assert.deepEqual(policy(""), { save: "true", main_lock_hit: "false", ...hit }, `main's copy was built from lockfile ${lock}`);
+    assert.deepEqual(policy(`${base}-main-other-tree`), { save: "true", main_lock_hit: "false" }, "only a copy is judged by its stamp");
+  }
+  rmSync(join(dir, "target"), { recursive: true });
   assert.equal(policy(fallback, { SAME_REPO: "false" }).save, "false");
   assert.equal(policy(fallback, { RUNNER_ENVIRONMENT: "github-hosted" }).save, "false");
   for (const key of ["", `${base}-main-other-tree`, `${fallback_base}-main-abcd-tree`, `${fallback_base}-pr-11811-abc`]) {
@@ -1124,6 +1134,129 @@ test("GPUI Linux unifies focused builds on warm sticky disks and prunes stale ar
   check("", false);
 });
 
+const WINDOWS_SOURCE = "third_party/gpui/gpui_windows/src";
+const WINDOWS_TESTS_RUN_BY_HAND = [
+  "fast::app_borrow::tests::nested_pump_while_app_borrowed",
+  "fast::drop_target_helper::tests::bench_drag_enter_latency",
+  "fast::drop_target_helper::tests::bench_windows_platform_startup",
+  "fast::initial_placement::tests::window_opens_at_its_size_on_every_display",
+  "fast::native_tests::interactive_frame_lifecycle",
+];
+const WINDOWS_CHECKS_IN_PARALLEL = ["window icon", "shadow knockout"];
+const WINDOWS_CHECKS_TO_KEEP = [...WINDOWS_CHECKS_IN_PARALLEL, "foreign window shade", "window frame", "taskbar icon", "file dialogs", "real clipboard"];
+const COUNTED_OPTIONS = ["--ignored", "--include-ignored", "--test-threads=1"];
+
+function windowsChecks(source) {
+  const table = source.match(/^GPUI_WINDOWS_CHECKS = \(\n((?: {4}[^\n]*\n)+)\)/m)?.[1] ?? "";
+  return table.trimEnd().split("\n").map((line) => {
+    const row = line.match(/^ {4}\("([^"]+)", "([^"]+)", (\(\)|\("[^"]+",\)|\("[^"]+"(?:, "[^"]+")+\)), (\d+)\),$/);
+    assert.ok(row, `a row of GPUI_WINDOWS_CHECKS this test can't read: ${line}`);
+    return { name: row[1], selector: row[2], options: [...row[3].matchAll(/"([^"]+)"/g)].map(([, option]) => option), count: Number(row[4]) };
+  });
+}
+
+const modulesOf = (file) => file.replace(/\.rs$/, "").split("/").filter((part) => part !== "mod" && part !== "gpui_windows");
+
+function testsIn(files, read) {
+  const placed = new Map(files.map((file) => [file, modulesOf(file)]));
+  for (const file of files) {
+    for (const [, path, module] of read(file).matchAll(/^#\[path = "([^"]+)"\]\s*(?:pub(?:\([^)]*\))? )?mod (\w+);/gm)) {
+      placed.set(posix.join(posix.dirname(file), path), [...modulesOf(file), module]);
+    }
+  }
+  return [...placed].flatMap(([file, modules]) => rustTests(modules, read(file)));
+}
+
+const RUST_TEXT_OR_COMMENT = /r#"[^]*?"#|"(?:[^"\\]|\\.)*"|'(?:[^'\\\n]|\\[^'\n]+)'|\/\*[^]*?\*\/|\/\/[^\n]*/g;
+
+function rustTests(modules, source) {
+  const inside = [];
+  const found = [];
+  let attributes = [];
+  let open = null;
+  for (const line of source.replace(RUST_TEXT_OR_COMMENT, (found) => (found.startsWith("/") ? "" : found)).replace(/\] +(?=#\[|(?:pub|async|unsafe|fn)\b)/g, "]\n").split("\n")) {
+    const code = line.trim();
+    if (open !== null || code.startsWith("#[")) {
+      open = `${open ?? ""}${code}`;
+      if (code.endsWith("]")) {
+        attributes.push(open);
+        open = null;
+      }
+      continue;
+    }
+    if (code === "") continue;
+    const indent = line.length - line.trimStart().length;
+    if (code === "}" && inside.at(-1)?.indent === indent) inside.pop();
+    const module = code.match(/^(?:pub(?:\([^)]*\))? )?mod (\w+) \{$/)?.[1];
+    if (module) inside.push({ name: module, indent });
+    const name = code.match(/^(?:pub(?:\([^)]*\))? )?(?:async )?(?:unsafe )?fn (\w+)/)?.[1];
+    if (name && attributes.some((attribute) => /^#\[(?:\w+::)?test\b/.test(attribute))) {
+      found.push({ path: [...modules, ...inside.map((entry) => entry.name), name].join("::"), ignored: attributes.some((attribute) => /^#\[ignore\b/.test(attribute)) });
+    }
+    attributes = [];
+  }
+  return found;
+}
+
+function windowsCheckProblems(checks, tests, { byHand, parallel }) {
+  const problems = [];
+  const ran = new Set();
+  for (const { name, selector, options, count } of checks) {
+    const uncounted = options.filter((option) => !COUNTED_OPTIONS.includes(option));
+    if (uncounted.length) problems.push(`${name}: this test can't count with ${uncounted.join(" ")}`);
+    if (options.includes("--test-threads=1") === parallel.includes(name)) problems.push(`${name}: ${parallel.includes(name) ? "is listed as parallel but runs one test at a time" : "needs --test-threads=1"}`);
+    const selected = tests.filter(({ path, ignored }) => path.includes(selector) && (options.includes("--include-ignored") || ignored === options.includes("--ignored")));
+    if (selected.length === 0 || selected.length !== count) problems.push(`${name}: the source has ${selected.length}, GPUI_WINDOWS_CHECKS says ${count}`);
+    for (const { path } of selected) ran.add(path);
+  }
+  const left = tests.filter(({ path, ignored }) => ignored && !ran.has(path)).map(({ path }) => path);
+  for (const path of left.filter((found) => !byHand.includes(found))) problems.push(`${path} is ignored and no check runs it`);
+  for (const path of byHand.filter((found) => !left.includes(found))) problems.push(`${path} is listed as run by hand, but isn't`);
+  return problems;
+}
+
+test("GPUI_WINDOWS_CHECKS counts the tests its selectors match, and every other ignored gpui_windows test is listed as run by hand", () => {
+  const files = globSync("**/*.rs", { cwd: join(REPO, WINDOWS_SOURCE) }).map((file) => file.replaceAll("\\", "/"));
+  const tests = testsIn(files, (file) => repoFile(posix.join(WINDOWS_SOURCE, file)));
+  assert.ok(tests.some(({ path }) => path.startsWith("fast::layers::tests::frame_blur_tests::")), "a file named by #[path] belongs to the module that declares it");
+  const lists = { byHand: WINDOWS_TESTS_RUN_BY_HAND, parallel: WINDOWS_CHECKS_IN_PARALLEL };
+  const checks = windowsChecks(repoFile("scripts/ci/gpui-tests.py"));
+  assert.deepEqual(windowsCheckProblems(checks, tests, lists), []);
+  assert.deepEqual(WINDOWS_CHECKS_TO_KEEP.filter((name) => !checks.some((check) => check.name === name)), [], "a check that runs in every Windows job was dropped");
+});
+
+test("the GPUI_WINDOWS_CHECKS rules see every way to write a test and every row they can't count", () => {
+  const source = [
+    "fn helper() {}", "", "mod tests {", "    #[test] // a note", "    fn one() {}", "",
+    "    #[ignore = \"a desktop // see the issue\"]", "    // why it is ignored", "    #[test]", "    fn two() {}", "",
+    "    mod one_cases {", "        #[gpui::test]", "        async fn draws() {}", "    }", "}", "",
+    "mod more {", "    #[test]", "    /* a comment", "       after the test attribute */", "    #[cfg(any(", "        windows,", "    ))]", "    #[ignore]", "    fn two() {}", "}", "",
+  ].join("\n");
+  const testsOf = (sources) => testsIn(Object.keys(sources).filter((file) => !file.startsWith("..")), (file) => sources[file]);
+  const tests = testsOf({ "deep/part/mod.rs": source });
+  const [one, two, draws, other] = ["tests::one", "tests::two", "tests::one_cases::draws", "more::two"].map((path) => `deep::part::${path}`);
+  assert.deepEqual(tests, [{ path: one, ignored: false }, { path: two, ignored: true }, { path: draws, ignored: false }, { path: other, ignored: true }]);
+  const top = "#[test]\nfn at_the_top() {}\n";
+  assert.deepEqual(testsOf({ "deep.rs": "#[test] #[ignore] fn on_one_line() {}\n" }), [{ path: "deep::on_one_line", ignored: true }]);
+  const placed = testsOf({ "deep/tests.rs": `#[path = "blur.rs"]\nmod blur_cases;\n#[path = "../../shared.rs"]\nmod shared;\n\n${top}`, "deep/blur.rs": top, "../shared.rs": top });
+  assert.deepEqual(placed.map(({ path }) => path), ["deep::tests::at_the_top", "deep::tests::blur_cases::at_the_top", "deep::tests::shared::at_the_top"]);
+
+  const table = (...rows) => windowsChecks(`GPUI_WINDOWS_CHECKS = (\n${rows.map((row) => `    ${row},\n`).join("")})\n`);
+  const problems = (rows, lists = {}) => windowsCheckProblems(table(...rows), tests, { byHand: [], parallel: [], ...lists });
+  const serial = '"--test-threads=1"';
+  assert.deepEqual(problems([`("all", "deep::part::", ("--include-ignored", ${serial}), 4)`]), []);
+  assert.deepEqual(problems([`("one", "tests::one", (${serial},), 2)`], { byHand: [two, other] }), [], "a name that starts another module's selects both");
+  assert.deepEqual(problems([`("tests", "part::tests::", ("--ignored", ${serial}), 1)`]), [`${other} is ignored and no check runs it`], "the other test of that name isn't covered");
+  assert.deepEqual(problems([`("all", "deep::part::", ("--include-ignored", ${serial}), 3)`]), ["all: the source has 4, GPUI_WINDOWS_CHECKS says 3"]);
+  assert.deepEqual(problems([`("all", "deep::part::", ("--include-ignored", ${serial}), 4)`], { byHand: [two] }), [`${two} is listed as run by hand, but isn't`]);
+  assert.deepEqual(problems(['("all", "deep::part::", ("--include-ignored",), 4)']), ["all: needs --test-threads=1"]);
+  assert.deepEqual(problems(['("all", "deep::part::", ("--include-ignored",), 4)'], { parallel: ["all"] }), []);
+  assert.deepEqual(problems([`("all", "deep::part::", ("--include-ignored", ${serial}, "--exact"), 4)`]), ["all: this test can't count with --exact"]);
+  assert.deepEqual(problems([`("gone", "elsewhere::", (${serial},), 0)`], { byHand: [two, other] }), ["gone: the source has 0, GPUI_WINDOWS_CHECKS says 0"]);
+  assert.throws(() => table('("odd", "deep::part::", [], 1)'), /can't read/);
+  assert.throws(() => table(`("odd", "deep::part::", (${serial}), 1)`), /can't read/, "without its comma it is a string, not a tuple");
+});
+
 test("gpui.yml builds and runs the Windows tests on one Blacksmith desktop with every Windows-only check", () => {
   const text = workflow("gpui.yml");
   const { jobs } = YAML.parse(text);
@@ -1153,29 +1286,6 @@ test("gpui.yml builds and runs the Windows tests on one Blacksmith desktop with 
   const overrides = [...repoFile("scripts/ci/gpui-tests.py").matchAll(/"--config", "(profile\.test\.package\.[\w-]+\.opt-level=\d+)"/g)].map(([, flag]) => `--config ${flag}`).join(" ");
   assert.ok(overrides, "gpui-tests.py raises some packages' test opt-level");
   assert.equal(linux.match(/^      GPUI_TEST_PROFILE: (.+)$/m)?.[1], overrides, "the one-off cargo test steps reuse the binaries gpui-tests.py built");
-  const gpuiTests = repoFile("scripts/ci/gpui-tests.py");
-  const checks = gpuiTests.match(/^GPUI_WINDOWS_CHECKS = \(\n((?: {4}[^\n]*\n)+)\)/m)?.[1] ?? "";
-  const windowsChecks = [...checks.matchAll(/^ {4}\("([^"]+)", "([^"]+)", (\([^)]*\)), (\d+)\),$/gm)]
-    .map(([, , selector, options, count]) => [selector, options, Number(count)]);
-  const windowFrame = repoFile("third_party/gpui/gpui_windows/src/window_frame.rs");
-  assert.equal(
-    windowsChecks.find(([selector]) => selector === "window_frame::")?.[2],
-    windowFrame.match(/^[ \t]*#\[test\][ \t]*$/gm)?.length ?? 0,
-    "GPUI_WINDOWS_CHECKS must match the number of tests in window_frame.rs",
-  );
-  assert.deepEqual(
-    windowsChecks,
-    [
-      ["window_icon::", "()", 7],
-      ["foreign_window_shade::", '("--test-threads=1",)', 11],
-      ["window_frame::", '("--test-threads=1",)', 14],
-      ["taskbar_icon::", '("--test-threads=1",)', 7],
-      ["dialog::tests::", '("--include-ignored", "--test-threads=1")', 13],
-      ["clipboard::native_tests::", '("--ignored", "--test-threads=1")', 4],
-      ["fast::layers::tests::a_knocked_out_shadow", "()", 1],
-    ],
-    "every gpui_windows check keeps its selector, options and exact passing count",
-  );
   const plan = text.match(/^  plan:\n((?: {4}[^\n]*\n|\n)+)/m)?.[1];
   assert.ok(plan.indexOf("      - id: draft\n") < plan.indexOf("      - id: scope\n"), "the label step runs before the plan reads it");
   assert.match(plan, /case "\$labels" in \*'"full-ci"'\*\) full_ci=true ;; esac/);
@@ -1213,7 +1323,8 @@ test("native macOS and Windows discover focused tests after source checkout duri
     assert.equal(steps[scan].if, "needs.plan.outputs.windows_tests == 'focused' || needs.plan.outputs.windows_tests == 'mixed'");
     assert.match(steps[scan].run, /sources\.status[\s\S]*== 0[\s\S]*gpui-tests\.py windows-selectors .*--crates "\$GPUI_CRATES" --portable-crates "\$PORTABLE_CRATES"[\s\S]*nohup .*&\s*$/);
     const build = steps.find((step) => step.run?.includes("gpui-tests.py windows-build"));
-    assert.equal(build.env.GPUI_WINDOWS_SELECTORS, "${{ steps.selectors.outputs.path }}");
+    const tests = steps.find((step) => step.name === "Tests and harnesses");
+    for (const step of [build, tests]) assert.equal(step.env.GPUI_WINDOWS_SELECTORS, "${{ steps.selectors.outputs.path }}", step.name);
   }
 });
 
@@ -1537,7 +1648,7 @@ test("Linux GPUI consumers wait only for their own architecture's build", () => 
   }
 });
 
-test("only the fast arm64 build runs the compiler frontend on threads, and its dependencies never see the unstable flag", (t) => {
+test("every unversioned arm64 build runs the compiler frontend on threads, releases and x64 never do, and its dependencies never see the unstable flag", (t) => {
   const { env, run } = YAML.parse(workflow("linux.yml")).jobs["gpui-arm64"].steps.find((step) => step.id === "build");
   assert.equal(env.RUSTC_BOOTSTRAP, undefined);
   assert.doesNotMatch(workflow("linux.yml"), /RUSTC_BOOTSTRAP|RUSTC_WRAPPER/, "an exported RUSTC_BOOTSTRAP recompiles every dependency");
@@ -1552,8 +1663,12 @@ test("only the fast arm64 build runs the compiler frontend on threads, and its d
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  assert.equal(wrapper("1", "arm64", "false"), "rustc-threads.sh");
-  for (const other of [["1", "x64", "false"], ["0", "arm64", "false"], ["0", "arm64", "true"]]) assert.equal(wrapper(...other), "none", other.join());
+  for (const fast of ["1", "0"]) {
+    assert.equal(wrapper(fast, "arm64", "false"), "rustc-threads.sh", `an unversioned arm64 build with FAST_CI=${fast}`);
+    for (const other of [["x64", "false"], ["x64", "true"], ["arm64", "true"]]) assert.equal(wrapper(fast, ...other), "none", [fast, ...other].join());
+  }
+  const { env: job } = YAML.parse(workflow("linux.yml")).jobs["gpui-arm64"];
+  assert.equal(job.RELEASE_MODE, "${{ inputs.version != '' && 'true' || 'false' }}", "every versioned build counts as a release");
   const compiler = spawnSync(join(REPO, "scripts/linux/rustc-threads.sh"), ["sh", "-c", 'echo "$RUSTC_BOOTSTRAP $*"', "rustc", "--crate-name", "ardia_ui"], { encoding: "utf8" });
   assert.equal(compiler.stdout.trim(), "1 --crate-name ardia_ui -Zthreads=8");
 });
@@ -2126,7 +2241,7 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
     for (const job of [packages, flatpak, verifyJob, ...(cpu === "x64" ? [jobs["gpui-install"]] : [])]) {
       const i = job.steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@"));
       assert.deepEqual(job.steps[i].with, { name: upload.with.name, path: "${{ runner.temp }}/linux-bins-archive" });
-      const extract = job.steps[i + 1].run;
+      const extract = job.steps.slice(i + 1).find((step) => step.run).run;
       assert.match(extract, /tar -I 'zstd -d -T0' -xf "\$RUNNER_TEMP\/linux-bins-archive\/linux-bins\.tar\.zst" -C "\$RUNNER_TEMP\/linux-bins"/);
       assert.ok(extract.includes('chmod +x "$RUNNER_TEMP/linux-bins/ardia-update-verify"'));
     }
@@ -3167,8 +3282,8 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
 test("Windows x64 package and smoke extract both compressed binaries before assembly", (t) => {
   const { jobs } = YAML.parse(workflow("windows.yml"));
   const build = jobs["gpui-x64-build"].steps;
-  const artifact = (steps) => steps.findIndex((step) => step.with?.name === "windows-x64-bins");
-  const upload = artifact(build);
+  const download = (steps) => steps.findIndex((step) => step.id === "first-bins");
+  const upload = build.findIndex((step) => step.with?.name === "windows-x64-bins");
   const dir = mkdtempSync(join(tmpdir(), "windows binaries "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "win-bins"));
@@ -3191,11 +3306,12 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
   checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
   for (const id of ["gpui-x64", "gpui-x64-smoke", "gpui-x64-update"]) {
     const { steps } = jobs[id];
-    const download = artifact(steps);
-    assert.equal(steps[download].with.path, "${{ runner.temp }}/win-bins");
-    assert.equal(steps[download + 1].if, steps[download].if);
-    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
-    assert.ok(download + 1 < steps.findIndex((step) => step.id === "assemble"));
+    const first = download(steps);
+    const extract = steps.findIndex((step) => step.id === "bins");
+    assert.ok(first > 0 && extract === first + 3);
+    assert.equal(steps[first].with.path, "${{ runner.temp }}/win-bins");
+    checkZstd(steps[extract], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
+    assert.ok(extract < steps.findIndex((step) => step.id === "assemble"));
   }
   const armBuild = jobs["gpui-arm64-build"].steps;
   const armUpload = armBuild.findIndex((step) => step.with?.name === "windows-arm64-bins");
@@ -3205,11 +3321,13 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
   assert.equal(armBuild[armUpload].with["compression-level"], 0);
   checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
   const armPackage = jobs["gpui-arm64"].steps;
-  const armDownload = armPackage.findIndex((step) => step.with?.name === "windows-arm64-bins");
+  const armDownload = download(armPackage);
+  const armExtract = armPackage.findIndex((step) => step.id === "bins");
+  assert.ok(armDownload > 0 && armExtract === armDownload + 3);
   assert.equal(armPackage[armDownload].with.path, "${{ runner.temp }}/win-bins");
-  assert.equal(armPackage[armDownload + 1].if, armPackage[armDownload].if);
-  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
-  assert.ok(armDownload + 1 < armPackage.findIndex((step) => step.id === "assemble"));
+  assert.equal(armPackage[armExtract].if, armPackage[armDownload].if);
+  checkZstd(armPackage[armExtract], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
+  assert.ok(armExtract < armPackage.findIndex((step) => step.id === "assemble"));
 });
 
 test("Linux and Windows package triggers drop unused actions and scripts and Windows cache uses zstd -1", () => {
@@ -3725,7 +3843,7 @@ test("Windows Cargo cache compresses distant duplicates and restores every compi
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { steps } = YAML.parse(workflow("gpui.yml")).jobs["windows-build"];
   const save = steps.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
-  assert.deepEqual(steps.slice(save + 1).map((step) => step.id ?? step.with?.name), ["cache-saved", "gpui-windows-cache-saved"], "packing moves target away, so only the save marker follows it");
+  assert.deepEqual(steps.slice(save + 1).map((step) => step.id ?? step.with?.name), ["cache-saved", "gpui-windows-cache-saved", "cache-copy", "gpui-windows-cargo-cache-x64-${{ steps.windows-rust.outputs.channel }}.tar.zst"], "packing moves target away, so only the save marker and the packed copy follow it");
   const cache = windowsCacheScripts(steps);
   const enable = steps[save - 1];
   assert.equal(enable.if, "steps.env.outputs.save == 'true'");
@@ -4177,7 +4295,7 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.equal(steps[save].with.cache_path, "~/.cargo/registry/index\n~/.cargo/git/db\ntarget\n");
     assert.equal(steps.find((step) => step.id === "env").with.cache_path, steps[save].with.cache_path);
     const copies = steps.filter((step) => step.id === "cache-copy");
-    assert.deepEqual(copies.map((step) => step.run), cpu === "arm64" ? ['mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"'] : []);
+    assert.deepEqual(copies.map((step) => step.run), ['mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"']);
     assert.doesNotMatch(JSON.stringify(steps.slice(save + 1).filter((step) => !copies.includes(step))), /(?<!core-rs\/)\btarget\b/);
     assert.equal(steps[save].env.ZSTD_CLEVEL, "1");
     const cratesRestore = steps.find((step) => step.id === "crates-cache");

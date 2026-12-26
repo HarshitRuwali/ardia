@@ -206,6 +206,13 @@ impl TestAppContext {
         }
     }
 
+    #[allow(missing_docs)]
+    pub fn application_handle(&self) -> crate::ApplicationHandle {
+        crate::ApplicationHandle {
+            app: self.app.clone(),
+        }
+    }
+
     /// Disables accessibility for subsequently created test windows.
     pub fn disable_accessibility(&mut self) {
         self.update(|cx| cx.accessibility_force_disabled = true);
@@ -716,6 +723,25 @@ impl TestAppContext {
     /// Returns the `TestWindow` backing the given handle.
     pub(crate) fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
         test_window(&self.app, window)
+    }
+
+    #[allow(missing_docs)]
+    pub fn leaves_keys_to_pointer(&self, window: AnyWindowHandle) -> bool {
+        self.test_window(window).leaves_keys_to_pointer()
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_frame_on_screen(&self, window: AnyWindowHandle, shown: Option<bool>) {
+        self.test_window(window).set_frame_on_screen(shown);
+    }
+
+    #[allow(missing_docs)]
+    pub fn show_next_frame(&self, window: AnyWindowHandle) {
+        self.test_window(window)
+            .simulate_frame_request(crate::RequestFrameOptions {
+                require_presentation: true,
+                ..Default::default()
+            });
     }
 
     #[allow(missing_docs)]

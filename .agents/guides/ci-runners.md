@@ -37,7 +37,7 @@ workflows don't obey it yet (#13659). The switch is a file on the `ci-lane` bran
 
 | Label | Machine | Used for |
 | - | - | - |
-| `ubuntu-24.04-arm` | Native arm64 | reserved for lightweight native ARM64 checks |
+| `ubuntu-24.04-arm` | Native arm64 | `scripts/agent/run --runner ubuntu-24.04-arm`; otherwise reserved for lightweight native ARM64 checks |
 | `ubuntu-24.04` | 4 vCPU, 16 GB | the Land gate, vouch, CLA, stale, the PR shepherd, caches, every `gate`, `changes`, `plan`, `identity`, `coverage`, `tables` and verdict job, `checks.yml`, conventions, the site and telemetry deploys, symbolication, the engine bots, `gpui.yml`'s `GPUI Linux shards` check, the `linux.yml` and `windows.yml` GPUI jobs of a pull request that skips the package build, the Windows source pack, the release's `preflight`, `checks`, `checks-macos`, `linux-sign`, `linux-rpm-sign`, `windows-sign`, `publish` and `aur`, the iPhone release's App Store Connect jobs |
 | `macos-26` | M1, 3 vCPU, 7 GB | `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `gpui-invariants`, `gpui-smoke` and `gpui-update-smoke`, `ios-release.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `macos-tests (signed)`, `macos-scripts.yml` `test`, `scripts/agent/run --runner macos-26` on CI |
 | `macos-15` | M1, 3 vCPU, 7 GB | only `scripts/agent/run --runner macos-15`, by hand, to try something on the oldest macOS GitHub still has (Ardia supports 14 and later); no Cargo cache |
@@ -106,10 +106,11 @@ spends no REST budget, and a failed build uploads a marker that ends it at once.
 8-vCPU rate, because they are paid for while they wait. On a run that records what the main thread
 waits on, `gpui-verify` does so right after its smoke test, and the login password and location checks run in `gpui-reauth` on
 free `ubuntu-24.04` runners. Don't run them beside the recorder: a busy machine makes threads late, and late threads are part of
-what it lists. The recorder itself took 108 seconds on a free runner, so it stays on Blacksmith. The fast arm64 build also runs the compiler frontend
+what it lists. The recorder itself took 108 seconds on a free runner, so it stays on Blacksmith. Every unversioned arm64 build, `full-ci` included, runs the compiler frontend
 on 8 threads (`scripts/linux/rustc-threads.sh`): `ardia-ui` and `ardia-app` compile one after the other and each spent about 55
 seconds there on one thread, so more vCPUs alone didn't help. The wrapper sets `RUSTC_BOOTSTRAP` itself, because exporting it
-recompiles every dependency. Releases and x64 keep the stable single-threaded frontend.
+recompiles every dependency. Releases and x64 keep the stable single-threaded frontend. `full-ci` builds
+without it took 183 to 199 seconds against 95 for the fast build (#17449).
 
 `deploy.yml` builds the docs and dashboard on the runner, in the same pinned Alpine image production uses, and sends
 Hexclave a Dockerfile and one `app.tar` (#16292). Hexclave's own builder has one worker and a slow disk: there the docs' npm installs
@@ -158,6 +159,11 @@ that has no binaries yet. A build that fails after its upload turns the run red,
 binaries go on. Binaries older than the run's `identity` job, or than the build's last failure, don't count: re-running
 every job, or a failed build, waits for the new binaries, and re-running only a test job reuses those of a build that
 passed. The build uploads its binaries before it saves its Cargo cache (#17175).
+
+The download right after a wait can still answer "Artifact not found", because it asks for the list again. So in
+`linux.yml` and `windows.yml` it may fail once: the job then waits until five looks in a row, two seconds apart, show the
+artifact, for at most 2 minutes, and downloads it again. If that fails too, the job fails (#17486).
+`scripts/ci/artifact-wait.test.mjs` holds every job that waits like this to it.
 
 On `windows-11-arm` the Defender exclusions don't finish when they start with the job, not even in 60 seconds. Repeated
 after the engine is ready they take about 30, so those jobs repeat them before they wait for the build.
@@ -235,6 +241,8 @@ execution environment.
   Keep the state of the test builds as well as the libraries. It is most of the 3 GB test cache, but without it an
   `ardia-state` edit took 105 to 116 seconds to build on 8 vCPUs instead of 39 to 41, and restoring the older 1 GB cache was only
   about 15 seconds faster (#16548).
+  The test cache also keeps `gpui`'s library and test state (`WINDOWS_TEST_INCREMENTAL_UNITS`), about 0.6 GB compressed. On 8 vCPUs a
+  one-line `gpui` edit rebuilt the tests in 38 and 95 seconds with it, and in 124 and 131 without (#17417).
 - `macos` compiles its tests incrementally too. On 6 vCPUs, three real pull request diffs rebuilt in 60, 62 and 33 seconds
   instead of 100, 106 and 120 (#17133). `stage-macos-incremental` keeps the state of the slowest crates
   (`MACOS_INCREMENTAL_UNITS`) in `target/macos-incremental` and fails when the build left none.
@@ -250,10 +258,18 @@ execution environment.
   (#16874). The PR shepherd starts `windows.yml` on `main` with `build=x64-app` when neither the last `windows-app-cache-saved`
   artifact, its own last start nor the last manual run of `windows.yml` on `main` is under 45 minutes old. A cron can't do this: GitHub ran `caches.yml`'s 15-minute schedule
   every 4 to 8 hours. Main pushes alone left the cache over an hour old 31% of the time.
-- Blacksmith also drops the Arm64 app cache, within minutes to hours of a save. `main`'s Arm64 builds upload the archive they
-  just packed as the unzipped artifact `windows-arm64-cargo-<toolchain>.tar.zst`, kept 3 days, after their binaries and cache.
+- The 45 minutes don't cover every drop. On 2026-12-26 Blacksmith twice dropped every Windows x64 cache, the engine's included,
+  within 29 and 35 minutes of `main`'s last save, and builds took 179 to 216 seconds instead of 10 to 75 (#17575). It drops the Arm64 app
+  cache too. So `main`'s x64 and Arm64 builds upload the archive they just packed as the unzipped artifact
+  `windows-<cpu>-cargo-<toolchain>.tar.zst`, kept 3 days, after their binaries and cache.
   `rust-env`'s `fallback_artifact` restores the newest one from `main` in 16 parallel parts, only when no cache matched, while Rust installs (#17246).
   Join the parts into a file before unpacking: piping them through Git Bash's `cat` into Windows `tar` took 135 seconds, a file 17.
+- `GPUI Windows (x64)` does the same for its test cache, which Blacksmith dropped 22 minutes after a save (#17583). `main` uploads
+  `gpui-windows-cargo-cache-x64-<toolchain>.tar.zst`, kept 2 days, after the `gpui-windows-cache-saved` marker. At 3.7 to 3.9 GB it adds
+  about 33 seconds to a `main` run that saves. A 3.5 GB copy restored in 49 to 60 seconds on a fresh runner, and a cold build took 268. 40 parts were no faster than 16.
+  `fallback_workflow` names the one workflow whose `main` runs may supply a copy, so `gpui.yml` and `windows.yml` never restore
+  each other's. The cache carries its lockfile hash in `target/gpui-lock-hash`: a copy has no cache key to show it, and a focused build
+  must turn on `UNIFY_CRATES` when it matches, or Cargo rebuilds dependencies with other features.
 - On a warm macOS or Windows test build, select `ardia-test-features` alongside the requested packages.
   Focused Windows pushes also need it on a lockfile miss so the next full PR can reuse the saved dependency
   features. Keep fresh tests for packages used only for feature unification when pruning a scoped cache.

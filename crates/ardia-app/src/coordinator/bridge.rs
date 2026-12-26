@@ -55,6 +55,13 @@ pub enum LeaveState {
     Asking,
     Prompting,
     Confirmed,
+    Agreed { document: i32 },
+}
+
+impl LeaveState {
+    pub(crate) fn may_close(self) -> bool {
+        matches!(self, Self::Confirmed | Self::Agreed { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -240,6 +247,23 @@ impl Bridge {
         let listed = self.tabs.by_right(&page);
         let mut frames = self.page_slots.get(window).into_iter().flatten();
         frames.any(|(tab, _)| Some(tab) == listed)
+    }
+
+    pub(crate) fn page_holes_closed(&self, window: &WindowId) -> bool {
+        let wanted = self.page_holes.get(window);
+        let mut placed = self.placed_slots.get(window).into_iter().flatten();
+        placed.all(|(page, slot)| {
+            let slot = match slot {
+                crate::reconcile::SlotPlacement::Hidden => return true,
+                crate::reconcile::SlotPlacement::Pending { attempts, .. } => return *attempts == 0,
+                crate::reconcile::SlotPlacement::Placed(slot) => slot,
+            };
+            let tab = self.tabs.by_right(page);
+            slot.holes.iter().all(|open| {
+                let mut holes = wanted.into_iter().flatten();
+                holes.any(|(cut, hole)| Some(cut) == tab && hole == open)
+            })
+        })
     }
 
     pub(crate) fn asks_in(&self, frames: &[(TabId, Rect)]) -> bool {

@@ -153,6 +153,7 @@ chromium chromium-ardia-layer.patch mac
 chromium chromium-session-ending-hook.patch mac
 chromium chromium-ardia-linux-layer.patch linux
 chromium chromium-linux-background-windows.patch linux,win
+chromium chromium-linux-background-clipboard.patch linux
 chromium chromium-linux-launch-config.patch linux
 chromium chromium-linux-companion-browsers.patch linux,win
 chromium chromium-desktop-hosted-closed-tabs.patch linux,win
@@ -183,6 +184,7 @@ chromium chromium-linux-wayland-tab-drag.patch linux
 chromium chromium-linux-wayland-scroll-without-focus.patch linux
 chromium chromium-linux-accessibility-check-never-blocks.patch linux
 chromium chromium-linux-lost-zygote-report-waits.patch linux
+chromium chromium-linux-wayland-hosted-pointer-lock.patch linux
 
 chromium chromium-blink-page-snapshot.patch
 chromium chromium-agent-tab-interceptors.patch
