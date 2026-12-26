@@ -1,0 +1,60 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  PKGS: xvfb xauth x11-utils libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libasound2-dev libssl-dev dbus pkg-config lld clang x11-xserver-utils
+jobs:
+  crates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [gpui, mutants, clippy]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS >/dev/null
+      - shell: bash
+        run: |
+          set -o pipefail
+          case "${{ matrix.v }}" in
+            gpui) f() { cargo fmt --check -p gpui_linux -p gpui_platform 2>&1 | grep '^[+-]' | sort || true; }; f >f.txt; git apply -R .probe/fix.patch; f >b.txt; git apply .probe/fix.patch; diff b.txt f.txt && echo "RESULT fmt same as base ($(wc -l <b.txt) lines)" || echo "RESULT fmt BAD"
+              cargo test --locked -p gpui_linux --all-features 2>&1 | grep -v '\.\.\. ok$' | sed 's/^test result/RESULT &/'
+              ;;
+            mutants) F=third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs; cp $F /tmp/k.rs; bad=0
+              m() { cp /tmp/k.rs $F; python3 - "$F" "$2" "$3" <<'P'
+          import sys
+          f,a,b=sys.argv[1:]; s=open(f).read(); assert s.count(a)==1,(s.count(a),a); open(f,'w').write(s.replace(a,b))
+          P
+              if cargo test --locked -p gpui_linux --all-features -- x11_key_repeats >t.log 2>&1; then echo "RESULT mutant $1 SURVIVED"; bad=1; elif grep -q 'test result: FAILED' t.log; then echo "RESULT mutant $1 KILLED"; else tail -20 t.log; echo "RESULT mutant $1 DIDN'T BUILD"; bad=1; fi; }
+              m never-asks 'if next.is_some() || self.release.is_none() || self.asked_server {' 'if true {'
+              m always-asks 'if next.is_some() || self.release.is_none() || self.asked_server {' 'if next.is_some() || self.asked_server {'
+              m asks-first 'if next.is_some() || self.release.is_none() || self.asked_server {' 'if self.release.is_none() || self.asked_server {'
+              m asks-again 'if next.is_some() || self.release.is_none() || self.asked_server {' 'if next.is_some() || self.release.is_none() {'
+              m no-second-look $'        sync_with_server();\n        poll()' $'        sync_with_server();\n        Ok(None)'
+              m no-sync $'        sync_with_server();\n        poll()' $'        let _ = sync_with_server;\n        poll()'
+              m not-told 'self.asked_server = true;' ''
+              m sticky '        self.asked_server = false;' ''
+              m asked-loosely '(press.time, press.event) == (release.time, release.event)' 'press.time.saturating_sub(release.time) <= 20'
+              m always-strict 'press.time.saturating_sub(release.time) <= 20' '(press.time, press.event) == (release.time, release.event)'
+              m earlier-too '(press.time, press.event) == (release.time, release.event)' 'press.time <= release.time && press.event == release.event'
+              m any-window '(press.time, press.event) == (release.time, release.event)' 'press.time == release.time'
+              m any-key 'release.detail == press.detail && is_close' 'is_close'
+              m last-press $'        if !is_fake {\n            self.went_down' $'        if true {\n            self.went_down'
+              m no-first-press ' && !just_went_down' ' && (true || just_went_down)'
+              exit $bad ;;
+            clippy) c() { cargo clippy --locked --no-deps -p gpui_linux -p gpui_platform --features gpui_linux/x11,gpui_linux/wayland,gpui_platform/x11 --all-targets --message-format=short 2>&1 | grep -E '(warning|error)(\[|:)' | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort; }; set +o pipefail; c >fix.txt; git apply -R .probe/fix.patch; c >base.txt; wc -l fix.txt base.txt; diff base.txt fix.txt && echo "RESULT clippy same as base ($(wc -l <base.txt) lines)" ;;
+            release*) if [ "${{ matrix.v }}" = release-base ]; then git apply -R .probe/src.patch; fi; CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --locked --release -p ardia-app-host && mkdir lib && cp target/release/libardia_app_host.so lib/libardia_app.so ;;
+          esac
+      - if: startsWith(matrix.v, 'release')
+        uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.v }}
+          path: lib
