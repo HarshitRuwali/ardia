@@ -109,7 +109,10 @@ impl Ids {
 }
 
 fn tid(ids: &mut Ids, s: &BrowserState, profile: &ProfileId, key: &str) -> String {
-    let taken = s.tabs.get(key).is_some_and(|t| t.profile_id != *profile);
+    let taken = s
+        .tabs
+        .get(key)
+        .is_some_and(|t| t.profile_id != *profile || t.pin_key() != key);
     ids.local(false, taken, key)
 }
 
@@ -117,7 +120,7 @@ fn gid(ids: &mut Ids, s: &BrowserState, profile: &ProfileId, key: &str) -> Strin
     let taken = s
         .groups
         .get(key)
-        .is_some_and(|g| g.profile_id != *profile || !g.pinned);
+        .is_some_and(|g| g.profile_id != *profile || !g.pinned || g.pin_key() != key);
     ids.local(true, taken, key)
 }
 
@@ -1126,6 +1129,7 @@ const PIN_HOME_KEY: &str = super::PIN_HOME;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_state::sync_engine::scope::ScopeState;
     use serde_json::json;
 
     #[test]
@@ -1139,5 +1143,88 @@ mod tests {
             Some(ardia_state::tabs::NEW_TAB_ADDRESS)
         );
         assert_eq!(synced_home(Some(&json!(""))), None);
+    }
+
+    #[test]
+    fn a_synced_pin_never_lands_on_a_tab_that_holds_another_pin() {
+        let (mut s, id) = open_docs();
+        let tab = tab_mut(&mut s, id.as_str()).unwrap();
+        tab.pin = Some(TabPin::Row);
+        tab.pinned_url = Some(DOCS.into());
+        tab.pin_key = Some("moved".into());
+        let pin = |url: &str| json!({"u": url, "ti": "Docs", "pos": "a0"});
+        let back = format!("{PIN_TAB}{id}");
+        let records = [
+            (back.clone(), pin("https://back.example/")),
+            (format!("{PIN_TAB}moved"), pin(DOCS)),
+        ];
+        let after = apply(&s, records, &back);
+        let pins = after.tabs.values().filter(|t| t.pin.is_some());
+        let keys: HashSet<&str> = pins.map(|t| t.pin_key()).collect();
+        assert_eq!(keys, HashSet::from(["moved", id.as_str()]));
+        assert_eq!(after.tabs[&id].pin_key(), "moved");
+    }
+
+    #[test]
+    fn a_synced_folder_never_lands_on_a_folder_that_holds_another_key() {
+        let (mut s, tab) = open_docs();
+        let owner = s.tabs[&tab].clone();
+        let id = GroupId::new("folder");
+        let mut group = TabGroup::new(
+            id.clone(),
+            owner.window_id.clone(),
+            owner.profile_id.clone(),
+            vec![tab.clone()],
+            0,
+        );
+        group.pinned = true;
+        group.name = "Kept".into();
+        group.pin_key = Some("moved".into());
+        Arc::make_mut(&mut s.groups).insert(id.clone(), Arc::new(group));
+        let folder = |name: &str| json!({"n": name, "pos": "a0"});
+        let member = |g: &str| json!({"u": DOCS, "ti": "Docs", "pos": "a0", "g": g});
+        let back = format!("{PIN_GROUP}{id}");
+        let records = [
+            (back.clone(), folder("Back")),
+            (format!("{PIN_GROUP}moved"), folder("Kept")),
+            (format!("{PIN_TAB}{tab}"), member("moved")),
+            (format!("{PIN_TAB}other"), member(id.as_str())),
+        ];
+        let after = apply(&s, records, &back);
+        let folders = after.groups.values().filter(|g| g.pinned);
+        let folders: HashSet<(&str, &str)> =
+            folders.map(|g| (g.pin_key(), g.name.as_str())).collect();
+        assert_eq!(
+            folders,
+            HashSet::from([("moved", "Kept"), (id.as_str(), "Back")])
+        );
+        assert_eq!(after.groups[&id].pin_key(), "moved");
+    }
+
+    const DOCS: &str = "https://docs.example/";
+
+    fn open_docs() -> (BrowserState, TabId) {
+        let m = crate::tests::mac("rekeyed-pin");
+        let profile = crate::rebase_tests::default_profile();
+        crate::tests::open_win(&m.store, &profile, Some(DOCS));
+        let s = (*m.store.snapshot()).clone();
+        let id = s.tabs.values().find(|t| t.url == DOCS).unwrap().id.clone();
+        (s, id)
+    }
+
+    fn apply<const N: usize>(
+        s: &BrowserState,
+        records: [(String, Value); N],
+        changed: &str,
+    ) -> BrowserState {
+        let profile = crate::rebase_tests::default_profile();
+        let scope = ScopeState::default();
+        let held = || false;
+        let context = ApplyRecords::new(&scope, 2, 0, true, &held);
+        let changed = [changed.to_owned()].into_iter().collect();
+        let visible = records.into_iter().collect();
+        pinned_state(s, &profile, &visible, &changed, &context)
+            .unwrap()
+            .state
     }
 }

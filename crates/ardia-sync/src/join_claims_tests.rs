@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ardia_state::actions::{Action, NewTab};
+use ardia_state::actions::{Action, GroupPatch, NewTab};
 use ardia_state::model::TabPin;
 use ardia_state::sync_engine::scope::{ExtractContext, ScopeState};
 use ardia_state::{BrowserState, ProfileId};
@@ -617,5 +617,66 @@ fn a_page_in_a_nested_group_never_takes_the_place_of_the_same_page_one_level_up(
             .collect();
         assert_eq!(inside, [page], "{}: {here:?}", m.name);
         assert_eq!(here.pins[page].len(), 2, "{}: {here:?}", m.name);
+    }
+}
+
+fn sync_both(a: &Mac, b: &Mac) {
+    for _ in 0..4 {
+        a.cycles(1);
+        b.cycles(1);
+    }
+}
+
+#[test]
+fn a_pin_and_a_folder_matched_when_joining_stay_when_their_old_keys_arrive_from_another_computer() {
+    const RENAMED: &str = "https://renamed.example/";
+    let (first, second) = (tmp(), tmp());
+    let (a, b, c) = (mac("pc-a"), mac("pc-b"), mac("pc-c"));
+    for m in [&a, &b] {
+        set_up(m, &TILES[..1], true);
+    }
+    set_up(&c, &[], false);
+    let path = pstr(first.path());
+    b.engine.turn_on(&path).unwrap();
+    b.cycles(2);
+    c.engine.enter_phrase(&path, &b.words()).unwrap();
+    sync_both(&c, &b);
+    b.engine.stop(false);
+    c.engine.stop(false);
+    let s = c.store.snapshot();
+    let tab = s.tabs.values().find(|t| t.pin.is_some()).unwrap();
+    let tab = tab.id.clone();
+    let url = Some(RENAMED.into());
+    c.store.dispatch(Action::SetPinnedUrl { tab, url }).unwrap();
+    let group = s.groups.values().find(|g| g.pinned).unwrap().id.clone();
+    let patch = GroupPatch {
+        name: Some("Team".into()),
+        ..GroupPatch::default()
+    };
+    c.store
+        .dispatch(Action::UpdateGroup { group, patch })
+        .unwrap();
+
+    let path = pstr(second.path());
+    a.engine.turn_on(&path).unwrap();
+    a.cycles(2);
+    b.engine.enter_phrase(&path, &a.words()).unwrap();
+    sync_both(&a, &b);
+    c.engine.enter_phrase(&path, &a.words()).unwrap();
+    for _ in 0..3 {
+        sync_both(&c, &b);
+        a.cycles(1);
+    }
+    for (m, name) in [(&a, "a"), (&b, "b"), (&c, "c")] {
+        let area = area(&m.store.snapshot());
+        for home in [TILES[0], RENAMED, MEMBER] {
+            assert!(area.pins.contains_key(home), "{name} lost {home}: {area:?}");
+        }
+        for folder in [GROUP, "Team"] {
+            assert!(
+                area.groups.contains_key(folder),
+                "{name} lost {folder}: {area:?}"
+            );
+        }
     }
 }
