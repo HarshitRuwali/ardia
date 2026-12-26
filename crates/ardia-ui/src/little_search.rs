@@ -194,6 +194,7 @@ impl LittleSearchView {
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.observe_window_activation(window, Self::on_activation),
             cx.observe_window_appearance(window, |this, window, cx| this.restyle(window, cx)),
+            crate::held_keys::ignore_key_held_since_before(window.window_handle(), cx),
         ];
         let mut view = LittleSearchView {
             host,
