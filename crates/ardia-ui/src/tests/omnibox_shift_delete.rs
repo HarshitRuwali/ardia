@@ -82,6 +82,44 @@ fn shift_delete_cuts_selected_text_and_keeps_the_suggestion(cx: &mut TestAppCont
     }
 }
 
+fn shift_delete(browser: &Browser, cx: &mut TestAppContext, repeats: bool) {
+    let mut visual = browser.visual(cx);
+    gpui::note_key_repeats(repeats);
+    visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("shift-delete").expect("the chord"),
+        is_held: repeats,
+        prefer_character_input: false,
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn holding_shift_delete_after_a_cut_never_removes_a_suggestion(cx: &mut TestAppContext) {
+    for platform in [Platform::Linux, Platform::Windows] {
+        let browser = searching(cx, platform);
+        browser.keys(cx, "cmd-a");
+        browser.typed(cx, "https://alpha.example/one");
+        browser.keys(cx, "shift-left shift-left shift-left");
+        shift_delete(&browser, cx, false);
+        assert_eq!(clipboard(cx).as_deref(), Some("one"), "{platform:?}");
+        for _ in 0..5 {
+            shift_delete(&browser, cx, true);
+        }
+        assert_eq!(visited(&browser), VISITED.len(), "{platform:?}");
+        assert_eq!(
+            field(&browser, cx),
+            "https://alpha.example/",
+            "{platform:?}"
+        );
+        shift_delete(&browser, cx, false);
+        assert_eq!(
+            visited(&browser),
+            VISITED.len() - 1,
+            "{platform:?}: a new press removes the highlighted one"
+        );
+    }
+}
+
 #[gpui::test]
 fn shift_delete_removes_the_row_that_completes_inline(cx: &mut TestAppContext) {
     for platform in [Platform::Linux, Platform::Windows] {
