@@ -1332,7 +1332,7 @@ class Profile;
 struct DevToolsUIBindings {
   std::string shown;
   static DevToolsUIBindings* ForWebContents(content::WebContents* frontend);
-  void CallClientMethod(const std::string&, const std::string& method, base::Value panel) { assert(method == "showPanel"); shown = panel.text; }
+  void CallClientMethod(const std::string& api, const std::string& method, base::Value panel) { assert(api == "DevToolsAPI" && method == "showPanel"); shown = panel.text; }
 };
 struct DevToolsWindow {
   content::WebContents frontend;

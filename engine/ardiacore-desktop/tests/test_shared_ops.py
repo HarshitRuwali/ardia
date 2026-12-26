@@ -4071,7 +4071,7 @@ void TestDesktopDevToolsPanel() {
     sent.push_back({std::string(topic), std::move(payload)});
   });
   auto expect = [&](std::string key, bool open, const char* panel) {
-    assert(sent.size() == 1 && *sent.front().payload.FindString("event") == "devToolsChanged");
+    assert(sent.size() == 1 && sent.front().topic == "bridge" && *sent.front().payload.FindString("event") == "devToolsChanged");
     const auto& event = sent.front().payload;
     const std::string* reported = event.FindString("panel");
     assert(*event.FindString("key") == key && event.FindBool("open") == open);
