@@ -9,6 +9,8 @@ const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url);
 
+const LATE_SECURE_OBJECTS = ["MediaKeySystemAccess", "MediaKeys", "MediaKeySession", "MediaKeyStatusMap", "Notification", "ServiceWorkerRegistration"];
+
 function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {} } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
@@ -25,6 +27,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   const openCalls = [];
   let drmReject = null;
   let keysReject = null;
+  let keysAnswer = null;
   let pageMedia = [];
   let pageHosts = [];
 
@@ -43,9 +46,10 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   class EventTarget {
     addEventListener(type, fn, options) {
       const capture = typeof options === "boolean" ? options : !!(options && options.capture);
+      const once = !!(options && typeof options === "object" && options.once);
       const list = bucketFor(this);
       if (!list.some((entry) => entry.type === type && entry.fn === fn && entry.capture === capture)) {
-        list.push({ type, fn, capture });
+        list.push({ type, fn, capture, once });
       }
     }
     removeEventListener(type, fn, options) {
@@ -60,6 +64,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       const list = [...(listeners.get(key) ?? [])];
       for (const entry of list) {
         if (entry.type !== event.type) continue;
+        if (entry.once) this.removeEventListener(entry.type, entry.fn, entry.capture);
         entry.fn.call(key, event);
         if (event._stopped) break;
       }
@@ -311,6 +316,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   }
 
   class HTMLElement extends Element {
+    querySelectorAll() {
+      return [];
+    }
     constructor(init = {}) {
       super(init);
       this._contentEditable = !!init.isContentEditable;
@@ -451,6 +459,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return this._keySystem;
     }
     createMediaKeys() {
+      if (keysAnswer) return keysAnswer;
       if (keysReject) return Promise.reject(keysReject);
       return Promise.resolve(new MediaKeys());
     }
@@ -508,7 +517,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       this.#cb = cb;
     }
     observe(target, options) {
-      observed.push({ target, options });
+      observed.push({ target, options, deliver: (record) => this.#cb([{ type: "childList", target, addedNodes: [], removedNodes: [], ...record }], this) });
       if (options?.attributes && typeof this.#cb === "function") {
         const entry = {
           target,
@@ -571,10 +580,6 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     UIEvent,
     Navigator,
     DOMException,
-    MediaKeySystemAccess,
-    MediaKeys,
-    MediaKeySession,
-    MediaKeyStatusMap,
     URL: PageURL,
     MutationObserver,
     isSecureContext: false,
@@ -618,12 +623,18 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   sandbox.parent = sandbox.top;
   sandbox.self = sandbox;
 
+  const readTooEarly = new Set();
+  const lateNames = LATE_SECURE_OBJECTS.filter((name) => !(name in sandbox));
+  for (const name of lateNames) Object.defineProperty(sandbox, name, { get: () => void readTooEarly.add(name), configurable: true });
+
   const context = vm.createContext(sandbox);
   contextGlobal = vm.runInContext("globalThis", context);
   const installer = vm.runInContext(source, context);
   const receive = installer((kind, json) => {
     messages.push({ kind, data: JSON.parse(json) });
   });
+  for (const name of lateNames) delete sandbox[name];
+  Object.assign(sandbox, { MediaKeySystemAccess, MediaKeys, MediaKeySession, MediaKeyStatusMap });
 
   const runFrames = () => {
     for (const fn of frames.splice(0)) fn(nowMs);
@@ -690,6 +701,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     frames,
     observed,
     pendingDelays,
+    readTooEarly,
     listenerTypes,
     dispatchAlong,
     layoutReads: () => layoutReads,
@@ -705,6 +717,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     setKeysReject: (error) => {
       keysReject = error;
+    },
+    setKeysAnswer: (answer) => {
+      keysAnswer = answer;
     },
     setPageMedia: (media) => {
       pageMedia = media;
@@ -1141,6 +1156,141 @@ test("a shadow-root video playing cancels the offer a click armed in a subframe"
   assert.deepEqual(drmReports(env), []);
 });
 
+test("asking for Widevine without creating keys stays quiet, clicked or not", async () => {
+  for (const clicked of [true, false]) {
+    const env = loadPageScript();
+    env.setPageMedia([shownVideo(env)]);
+    env.setUserActive(clicked);
+    await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+    env.flushTimers();
+    assert.deepEqual(drmReports(env), [], `clicked: ${clicked}`);
+  }
+});
+
+test("keys that are created stay quiet", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  const access = await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  assert.ok(await access.createMediaKeys());
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("keys refused after a click stay quiet on a page without a video and in a hidden frame", async () => {
+  const videoless = loadPageScript();
+  await refuseKeys(videoless, "com.widevine.alpha", 1, { clicked: true });
+  videoless.flushTimers();
+  assert.deepEqual(drmReports(videoless), []);
+
+  const hidden = loadPageScript({ top: false, viewport: { width: 0, height: 0 } });
+  hidden.setPageMedia([shownVideo(hidden)]);
+  await refuseKeys(hidden, "com.widevine.alpha", 1, { clicked: true });
+  hidden.flushTimers();
+  assert.deepEqual(drmReports(hidden), []);
+});
+
+const pressPlay = (env, video, fields = {}) => {
+  Object.assign(video, { _paused: false, ended: false, ...fields });
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("play", video));
+};
+
+test("a stalled video offers after refused keys, but not in a hidden frame", async () => {
+  for (const [viewport, wanted] of [[{ width: 640, height: 360 }, 1], [{ width: 0, height: 0 }, 0]]) {
+    const env = loadPageScript({ top: false, viewport });
+    const video = shownVideo(env);
+    env.setPageMedia([video]);
+    await refuseWidevineKeys(env);
+    pressPlay(env, video);
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, `${viewport.width} px wide`);
+  }
+});
+
+test("an ordinary file that loads slowly after refused keys stays quiet, a stream that needs them offers", async () => {
+  for (const [currentSrc, wanted] of [["https://site.example/clip.mp4", 0], ["blob:https://site.example/1", 1]]) {
+    const env = loadPageScript();
+    const video = shownVideo(env);
+    env.setPageMedia([video]);
+    await refuseWidevineKeys(env);
+    pressPlay(env, video, { networkState: 2, currentSrc });
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, currentSrc);
+  }
+});
+
+test("an ordinary file that loads slowly inside an open shadow root stays quiet too", async () => {
+  for (const [currentSrc, wanted] of [["https://site.example/clip.mp4", 0], ["blob:https://site.example/1", 1]]) {
+    const env = loadPageScript();
+    const video = Object.assign(shownVideo(env), { networkState: 2, currentSrc });
+    env.setPageHosts([shadowHostOf([video])]);
+    await refuseWidevineKeys(env);
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, currentSrc);
+  }
+});
+
+test("a page reports refused keys once", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  env.flushTimers();
+  await refuseKeys(env, "com.widevine.alpha", 2, { clicked: true });
+  env.flushTimers();
+  assert.equal(drmReports(env).length, 1);
+});
+
+const keyMethods = (env) => [
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeySystemAccess.prototype, "createMediaKeys"),
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeys.prototype, "createSession"),
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeySession.prototype, "update"),
+];
+
+test("a page that never asks for protected playback keeps the browser's own key methods", async () => {
+  const env = loadPageScript();
+  const before = keyMethods(env);
+  env.flushTimers();
+  await env.navigator.requestMediaKeySystemAccess("org.w3.clearkey", [{}]);
+  assert.deepEqual(keyMethods(env), before);
+});
+
+test("a page that replaces the object functions doesn't see or stop the watching of refused keys", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  vm.runInContext(
+    `globalThis.seen = []; for (const name of ["defineProperty", "getOwnPropertyDescriptor", "getPrototypeOf"]) Object[name] = () => { seen.push(name); throw new Error(name); };`,
+    env.context,
+  );
+  await refuseWidevineKeys(env);
+  env.flushTimers();
+  assert.equal(env.sandbox.seen.length, 0);
+  assert.equal(drmReports(env).length, 1);
+});
+
+test("the watched key methods look and answer like the browser's own", async () => {
+  const env = loadPageScript();
+  const before = keyMethods(env);
+  const error = new Error("CDM Factory creation failed.");
+  const asked = env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  const watchedByThen = asked.then(() => keyMethods(env)[0].value !== before[0].value);
+  const access = await asked;
+  assert.equal(await watchedByThen, true);
+  keyMethods(env).forEach(({ value, ...flags }, i) => {
+    const { value: native, ...nativeFlags } = before[i];
+    assert.deepEqual(flags, nativeFlags);
+    assert.equal(value.name, native.name);
+    assert.equal(value.length, native.length);
+    assert.match(Function.prototype.toString.call(value), /\[native code\]/);
+  });
+  const answer = Promise.reject(error);
+  env.setKeysAnswer(answer);
+  assert.equal(access.createMediaKeys(), answer);
+  await assert.rejects(answer, error);
+});
+
+test("the script reads no object at start that a secure page only gets later, except ones it asks for again", () => {
+  assert.deepEqual([...loadPageScript().readTooEarly], ["Notification"]);
+});
+
 test("a Widevine probe refused without a click stays quiet", async () => {
   const env = loadPageScript();
   env.setUserActive(false);
@@ -1573,7 +1723,8 @@ test("the top frame reports its theme right after its first paint and watches th
     [{ color: "#FFFFFF", source: "background" }],
   );
   assert.ok(env.layoutReads() > 0);
-  assert.equal(env.observed.some((o) => o.target === env.document.head), false, "theme-color is not watched");
+  const head = env.observed.find((o) => o.target === env.document.head);
+  assert.equal(head.options.attributeFilter.includes("content"), false, "theme-color is not watched");
   assert.ok(env.observed.some((o) => o.target === env.document.body && o.options.attributes));
   assert.ok(env.listenerTypes(env.document).includes("selectionchange"));
 });
@@ -1912,6 +2063,120 @@ test("a translucent fixed header keeps sampling at most every 100 ms while scrol
   page.gesture(1, -2480);
   assert.equal(page.framesAsked, 2, "returning to the top promotes the pending delayed sample instead of waiting 100 ms");
   assert.equal(page.reads.hits, 8);
+});
+
+function styledPage({ children = () => [] } = {}) {
+  const env = loadPageScript({ idle: true });
+  env.document.documentElement.children = children(env);
+  env.document.body.children = [];
+  env.paintFirstFrame();
+  env.flushTimers();
+  env.runIdle();
+  env.runFrames();
+  const element = (localName, target = env.document.head) => Object.assign(new env.sandbox.HTMLElement({ localName }), { parentNode: target });
+  const changed = (target, record) => {
+    const { type = "childList", target: at = target, attributeName } = record;
+    const heard = env.observed.filter(
+      ({ target: watched, options }) => watched === target && options[type] && (at === target || options.subtree) && (type !== "attributes" || (options.attributeFilter?.includes(attributeName) ?? true)),
+    );
+    assert.ok(heard.length, `an observer asked for ${type} changes ${at === target ? "of" : "below"} ${target.localName}`);
+    heard.at(-1).deliver(record);
+  };
+  const settle = () => {
+    env.flushTimers();
+    env.runIdle();
+    env.runFrames();
+    return env.messages.filter((m) => m.kind === "theme").at(-1).data.color;
+  };
+  return { env, element, changed, settle, root: env.document.documentElement, head: env.document.head };
+}
+
+test("a stylesheet added, edited or removed after the page settled gives the toolbar its new color, as Stylus does", () => {
+  const { env, element, changed, settle, root, head } = styledPage();
+  const text = (style) => ({ nodeType: 3, parentNode: style });
+  const inHead = element("style");
+  const stylus = element("style", root);
+  const inBody = element("style", env.document.body);
+  const steps = {
+    "a style in the head": () => changed(head, { addedNodes: [inHead] }),
+    "its text replaced": () => changed(head, { target: inHead, addedNodes: [text(inHead)] }),
+    "its text edited": () => changed(head, { type: "characterData", target: text(inHead) }),
+    "its media changed": () => changed(head, { type: "attributes", target: inHead, attributeName: "media" }),
+    "it removed": () => changed(head, { removedNodes: [inHead] }),
+    "a style after the body": () => changed(root, { addedNodes: [stylus] }),
+    "that one edited": () => changed(stylus, { addedNodes: [text(stylus)] }),
+    "that one removed": () => changed(root, { removedNodes: [stylus] }),
+    "a style in the body": () => changed(env.document.body, { addedNodes: [inBody] }),
+    "the one in the body edited": () => changed(inBody, { addedNodes: [text(inBody)] }),
+    "the one in the body removed": () => changed(env.document.body, { removedNodes: [inBody] }),
+  };
+  Object.entries(steps).forEach(([what, step], index) => {
+    env.setPageColor(`rgb(${index + 1}, 0, 0)`);
+    step();
+    assert.equal(settle(), `#${(index + 1).toString(16).padStart(2, "0").toUpperCase()}0000`, what);
+  });
+});
+
+test("a style that sat behind the body before the page was read is watched, too", () => {
+  let early = null;
+  const { env, changed, settle } = styledPage({ children: (env) => [(early = new env.sandbox.HTMLElement({ localName: "style" }))] });
+  env.setPageColor("rgb(16, 56, 32)");
+  changed(early, { addedNodes: [{ nodeType: 3, parentNode: early }] });
+  assert.equal(settle(), "#103820");
+});
+
+test("a linked stylesheet counts once it has loaded, also after its address changes", () => {
+  const { env, element, changed, settle, head } = styledPage();
+  const link = element("link");
+  changed(head, { addedNodes: [link] });
+  assert.equal(settle(), "#FFFFFF");
+  env.setPageColor("rgb(16, 56, 32)");
+  link.dispatchEvent(new env.sandbox.Event("load"));
+  assert.equal(settle(), "#103820");
+  changed(head, { type: "attributes", target: link, attributeName: "href" });
+  settle();
+  env.setPageColor("rgb(1, 2, 3)");
+  link.dispatchEvent(new env.sandbox.Event("load"));
+  assert.equal(settle(), "#010203");
+});
+
+test("a head that replaces the first one is watched, too, with the stylesheets still loading in it", () => {
+  const { env, element, changed, settle, root } = styledPage();
+  const head = element("head", root);
+  const link = element("link", head);
+  head.querySelectorAll = () => [link];
+  changed(root, { addedNodes: [head] });
+  settle();
+  env.setPageColor("rgb(1, 2, 3)");
+  link.dispatchEvent(new env.sandbox.Event("load"));
+  assert.equal(settle(), "#010203");
+  env.setPageColor("rgb(16, 56, 32)");
+  changed(head, { addedNodes: [element("style", head)] });
+  assert.equal(settle(), "#103820");
+});
+
+test("a page is read again when its window or tab is shown, since an extension's own stylesheet leaves no trace in it", () => {
+  const { env, settle } = styledPage();
+  env.setPageColor("rgb(16, 56, 32)");
+  env.sandbox.dispatchEvent(new env.sandbox.Event("focus"));
+  assert.equal(settle(), "#103820");
+  env.setPageColor("rgb(1, 2, 3)");
+  env.document.dispatchEvent(new env.sandbox.Event("visibilitychange"));
+  assert.equal(settle(), "#010203");
+});
+
+test("a page that keeps writing stylesheets is read once per pause, and other changes in the head read nothing", () => {
+  const { env, element, changed, head } = styledPage();
+  const reads = env.layoutReads();
+  for (let i = 0; i < 50; i++) changed(head, { addedNodes: [element("style")] });
+  assert.deepEqual(env.pendingDelays(), [250]);
+  env.flushTimers();
+  assert.equal(env.idles.length, 1);
+  assert.equal(env.layoutReads(), reads, "nothing is read before the page is idle");
+  env.runIdle();
+  env.runFrames();
+  changed(head, { addedNodes: [element("meta"), element("script"), element("title")] });
+  assert.deepEqual(env.pendingDelays(), []);
 });
 
 function bandPage({ scrollY = 0, page = "rgb(255, 255, 255)" } = {}) {
@@ -3047,7 +3312,7 @@ for (const scriptPath of [defaultScriptPath, linuxScriptPath]) {
         env.sandbox.dispatchEvent(new env.sandbox.Event("focus"));
         env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: env.document.body }));
       }
-      assert.deepEqual(env.pendingDelays(), top ? [0] : []);
+      assert.deepEqual(env.pendingDelays().filter((ms) => ms === 0), top ? [0] : []);
       env.flushTimers();
       env.receive("fieldFocusQuery", JSON.stringify({ query: "check" }));
       assert.deepEqual(env.messages.filter((m) => m.kind === "fieldFocus").map((m) => m.data.query), top ? [undefined, "check"] : []);
@@ -3150,6 +3415,7 @@ test("a page clicked before still reaches Ardia's picker after its click's activ
   const { env, mediaDevices, asks } = displayMediaPage({ active: false, everActive: true });
   const share = mediaDevices.getDisplayMedia({ video: true });
   assert.equal(asks().length, 1, "the request goes to the engine, which checks the gesture in this or a related window");
+  assert.equal(asks()[0].clicked, false, "a lapsed click can't bring the tab forward");
   env.receive("displayMedia", JSON.stringify({ id: asks()[0].id, sourceId: null, audio: false }));
   await assert.rejects(share, (error) => error.name === "NotAllowedError");
 });
@@ -3164,6 +3430,7 @@ test("a click's live activation still asks for the screen", () => {
   const { mediaDevices, asks } = displayMediaPage({ active: true, everActive: true });
   mediaDevices.getDisplayMedia({ video: true });
   assert.equal(asks().length, 1);
+  assert.equal(asks()[0].clicked, true);
 });
 
 test("the Linux password eye keeps the document input listener off on plain text fields and tracks type flips", async () => {

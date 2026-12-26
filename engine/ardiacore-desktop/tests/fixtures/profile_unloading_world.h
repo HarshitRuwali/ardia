@@ -259,6 +259,7 @@ class WebContents {
   bool discarded = false;
   bool before_unload = false;
   bool web_rtc = false;
+  std::vector<int> host_keeps;
   bool can_keep_history = true;
   bool history_saved = false;
   bool keep_when_closed = false;
@@ -450,6 +451,10 @@ struct GlobalBrowserCollection {
 };
 
 namespace ardia::desktop {
+inline bool PageAnswersForm(content::WebContents* contents) {
+  return contents->GetController().GetLastCommittedEntry()->GetHasPostData();
+}
+
 class DesktopTabObserver {
  public:
   static DesktopTabObserver* FromWebContents(content::WebContents* contents) {

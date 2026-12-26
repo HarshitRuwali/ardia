@@ -22,6 +22,7 @@ struct World {
     hooks.hosts_without_showing =
         base::BindRepeating([](World* w, Browser* b) { return !w->shown.contains(b) && !w->foreign.contains(b); }, this);
     hooks.shows_extension_view = base::BindRepeating([](World* w, Profile*) { return w->extension_view; }, this);
+    hooks.kept_awake = base::BindRepeating([](content::WebContents* page) { return page->host_keeps; });
     hooks.close_browser = base::BindRepeating([](World* w, Browser* b) { w->closing.push_back(b); }, this);
     hooks.forget_profile = base::BindRepeating([](World* w, Profile*) { ++w->forgotten; }, this);
   }
@@ -188,6 +189,7 @@ void WhatKeepsAProfile() {
       {"page", [](World&, auto* page) { page->before_unload = true; }},
       {"page", [](World&, auto* page) { page->controller.entry.posted = true; }},
       {"page", [](World&, auto* page) { page->web_rtc = true; }},
+      {"page", [](World&, auto* page) { page->host_keeps = {106}; }},
       {"page", [](World&, auto* page) { page->kept_by = {22, 5}; }},
       {"page", [](World&, auto* page) { page->kept_by = {26}; }},
       {"page", [](World&, auto* page) { Observer::FromWebContents(page)->closing = true; }},

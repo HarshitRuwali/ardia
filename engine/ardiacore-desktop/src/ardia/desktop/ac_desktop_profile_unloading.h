@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
@@ -21,6 +22,7 @@ struct DesktopIdleProfileHooks {
   base::RepeatingCallback<content::WebContents*(const std::string&)> find_tab;
   base::RepeatingCallback<bool(Browser*)> hosts_without_showing;
   base::RepeatingCallback<bool(Profile*)> shows_extension_view;
+  base::RepeatingCallback<std::vector<int>(content::WebContents*)> kept_awake;
   base::RepeatingCallback<void(Browser*)> close_browser;
   base::RepeatingCallback<void(Profile*)> forget_profile;
 };

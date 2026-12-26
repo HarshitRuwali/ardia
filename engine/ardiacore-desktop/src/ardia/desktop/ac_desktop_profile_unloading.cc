@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/memory/raw_ptr.h"
@@ -44,8 +45,6 @@
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
 #include "content/public/browser/download_manager.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/service_worker_external_request_timeout_type.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
@@ -217,12 +216,6 @@ bool UsesNativeMessaging(Profile* profile) {
       });
 }
 
-bool ShowsPostedDocument(content::WebContents* contents) {
-  content::NavigationEntry* shown =
-      contents->GetController().GetLastCommittedEntry();
-  return shown && shown->GetHasPostData();
-}
-
 bool Discard(content::WebContents* contents) {
   auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
       contents);
@@ -319,7 +312,8 @@ std::optional<std::string> SleepIdleProfile(
     if (page->GetVisibility() != content::Visibility::HIDDEN) {
       page->WasHidden();
     }
-    if (!DesktopTabSleepsOrCanSleep(page, false)) {
+    if (!hooks.kept_awake.Run(page).empty() ||
+        !DesktopTabSleepsOrCanSleep(page, false)) {
       return "page";
     }
   }
@@ -376,7 +370,7 @@ bool DesktopTabSleepsOrCanSleep(content::WebContents* contents, bool sleep) {
   if (observer && observer->OnlyShowedOpeningBlank()) {
     return !sleep || Discard(contents);
   }
-  if (contents->NeedToFireBeforeUnload() || ShowsPostedDocument(contents) ||
+  if (contents->NeedToFireBeforeUnload() || PageAnswersForm(contents) ||
       !PerformanceManager::IsAvailable()) {
     return false;
   }
