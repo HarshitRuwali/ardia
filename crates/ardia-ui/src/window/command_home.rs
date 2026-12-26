@@ -182,6 +182,21 @@ pub fn home_on(platform: ardia_state::platform::Platform, command: Command) -> C
     }
 }
 
+pub fn opens_its_own_window(command: Command) -> bool {
+    use Command::*;
+    matches!(
+        command,
+        NewWindow
+            | NewIncognitoWindow
+            | NewLittleArdia
+            | SearchWithLittleArdia
+            | ReopenClosedWindow
+            | ImportBrowserData
+            | ShowOnboarding
+            | PluginInspector
+    )
+}
+
 pub fn home_of(id: &str) -> Option<CommandHome> {
     home_of_on(ardia_state::platform::Platform::current(), id)
 }

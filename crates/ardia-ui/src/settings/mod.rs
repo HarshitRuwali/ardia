@@ -61,6 +61,7 @@ use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
 use crate::window::caption_buttons;
+use crate::window::command_home::opens_its_own_window;
 
 pub const TITLEBAR: f32 = 52.0;
 pub const NAV_WIDTH: f32 = 208.;
@@ -2117,6 +2118,8 @@ impl SettingsWindowView {
                 crate::primitives::text_input::focus_input(&self.search, window, cx);
             }
             other => {
+                let own_window = ardia_state::commands::Command::parse_id(other)
+                    .is_some_and(|(command, _)| opens_its_own_window(command));
                 let main = self.state.main_window_for(None).cloned();
                 if let Some(handle) =
                     main.and_then(|main| crate::window::WindowRegistry::get(&main, cx))
@@ -2124,7 +2127,9 @@ impl SettingsWindowView {
                     let id = SharedString::from(other.to_owned());
                     let _ = handle.update(cx, |view, window, cx| {
                         view.run_command(&id, window, cx);
-                        window.activate_window();
+                        if !own_window {
+                            window.activate_window();
+                        }
                     });
                 } else if other == "newWindow" || other == "newTab" {
                     self.host.dispatch(Action::OpenWindow {
