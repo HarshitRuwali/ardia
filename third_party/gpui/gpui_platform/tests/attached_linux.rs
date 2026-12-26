@@ -377,6 +377,134 @@ mod linux_host {
         host.pump_for(Duration::from_millis(20));
     }
 
+    struct ClosesOnKey {
+        focus: FocusHandle,
+        closes: bool,
+        presses: Rc<Cell<usize>>,
+    }
+
+    impl Render for ClosesOnKey {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, _| {
+                    if event.keystroke.key == "s" {
+                        return;
+                    }
+                    view.presses.set(view.presses.get() + 1);
+                    if view.closes {
+                        window.remove_window();
+                    }
+                }))
+        }
+    }
+
+    fn a_held_key_closes_only_the_window_it_was_pressed_in() {
+        const A: u8 = 38;
+        const S: u8 = 39;
+        const SHIFT: u8 = 50;
+        const SLASH: u8 = 61;
+        let host = Rc::new(PollLoop::default());
+        let application =
+            gpui_platform::attached_linux_application(host.clone()).expect("an attached X11 app");
+        let handle = application.run_embedded(|_| {});
+        let (engine, _) = x11rb::connect(None).expect("a second X connection, for the keys");
+        let open = |closes: bool| {
+            let presses = Rc::new(Cell::new(0));
+            let seen = presses.clone();
+            let xid = handle.update(|cx| {
+                let window = cx
+                    .open_window(WindowOptions::default(), |window, cx| {
+                        let focus = cx.focus_handle();
+                        window.focus(&focus, cx);
+                        cx.new(|_| ClosesOnKey {
+                            focus,
+                            closes,
+                            presses,
+                        })
+                    })
+                    .expect("an attached app opens windows");
+                window
+                    .update(cx, |_, window, _| {
+                        let raw = raw_window_handle::HasWindowHandle::window_handle(window)
+                            .expect("an X11 window")
+                            .as_raw();
+                        match raw {
+                            RawWindowHandle::Xcb(handle) => handle.window.get(),
+                            RawWindowHandle::Xlib(handle) => handle.window as u32,
+                            _ => panic!("an X11 window has an X window ID"),
+                        }
+                    })
+                    .expect("the window is open")
+            });
+            host.pump_until(|| is_viewable(&engine, xid), "a window to map");
+            (xid, seen)
+        };
+        let hold = |down: bool| {
+            let kind = if down {
+                xproto::KEY_PRESS_EVENT
+            } else {
+                xproto::KEY_RELEASE_EVENT
+            };
+            fake_pointer(&engine, kind, A, None);
+        };
+        let [first, second, stays, third, fourth] = [true, true, false, true, true].map(open);
+
+        let page_key_is_dropped = |name: &str| {
+            handle.update(|cx| {
+                let window = cx.windows()[0].window_id();
+                let names = [name.to_owned()];
+                let held = gpui::key_held_since_a_window_closed(&names);
+                cx.page_key_outlived_its_window(window, &names, false, held)
+            })
+        };
+
+        focus_window(&host, &engine, first.0);
+        fake_pointer(&engine, xproto::KEY_PRESS_EVENT, S, None);
+        hold(true);
+        host.pump_until(|| first.1.get() == 1, "the press to close its window");
+        focus_window(&host, &engine, second.0);
+        host.pump_for(Duration::from_millis(1200));
+        assert_eq!(second.1.get(), 0, "the held key closed the window behind");
+        assert!(page_key_is_dropped("a"), "a page gets the held key, too");
+        hold(false);
+        host.pump_for(Duration::from_millis(100));
+        assert!(
+            !page_key_is_dropped("a"),
+            "a key let go runs again while another one stays down"
+        );
+        fake_pointer(&engine, xproto::KEY_RELEASE_EVENT, S, None);
+        hold(true);
+        host.pump_until(|| second.1.get() == 1, "a new press to close the window");
+        hold(false);
+
+        focus_window(&host, &engine, stays.0);
+        hold(true);
+        host.pump_until(|| stays.1.get() > 5, "a key to repeat in an open window");
+        hold(false);
+
+        focus_window(&host, &engine, third.0);
+        fake_pointer(&engine, xproto::KEY_PRESS_EVENT, SHIFT, None);
+        fake_pointer(&engine, xproto::KEY_PRESS_EVENT, SLASH, None);
+        host.pump_until(|| third.1.get() == 1, "the slash key to close its window");
+        focus_window(&host, &engine, fourth.0);
+        fake_pointer(&engine, xproto::KEY_RELEASE_EVENT, SHIFT, None);
+        host.pump_for(Duration::from_millis(1200));
+        assert_eq!(fourth.1.get(), 0, "without Shift it is still the same key");
+        fake_pointer(&engine, xproto::KEY_RELEASE_EVENT, SLASH, None);
+
+        handle.update(|cx| {
+            for window in cx.windows() {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .expect("the window is open");
+            }
+        });
+        drop(handle);
+        host.pump_for(Duration::from_millis(20));
+    }
+
     pub fn run() {
         let required = std::env::var_os("GPUI_ATTACHED_REQUIRE_DISPLAY").is_some();
         let display = std::env::var_os("DISPLAY").filter(|display| !display.is_empty());
@@ -393,6 +521,7 @@ mod linux_host {
         an_unreachable_x_server_is_refused();
         an_attached_application_runs_embedded();
         a_page_slot_follows_layout_and_takes_focus();
+        a_held_key_closes_only_the_window_it_was_pressed_in();
 
         let host = Rc::new(PollLoop::default());
         let platform: Rc<dyn Platform> =
@@ -430,6 +559,7 @@ mod linux_host {
         a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
+        a_key_grab_never_activates_the_window_under_the_pointer(&host, &platform, &engine);
         a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
@@ -2793,6 +2923,54 @@ mod linux_host {
         engine.destroy_window(other_app).unwrap();
         engine.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_key_grab_never_activates_the_window_under_the_pointer(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        if window_manager_gives_out_keys(engine) {
+            eprintln!("attached_linux: key grab skipped, a window manager gives out the keys");
+            return;
+        }
+        let key: u8 = 38;
+        let root = engine.setup().roots[0].root;
+        let (window, xid) = open_window(platform, 9210);
+        host.pump_until(|| is_viewable(engine, xid), "the window to map");
+        let app = create_page(engine);
+        let place = xproto::ConfigureWindowAux::new().x(1000).y(700);
+        engine.configure_window(app, &place).unwrap();
+        engine.map_window(app).unwrap();
+        focus_window(host, engine, app);
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((100, 100)));
+        host.pump_for(Duration::from_millis(50));
+        let turns = Rc::new(RefCell::new(Vec::new()));
+        let turned = turns.clone();
+        window.on_active_status_change(Box::new(move |active| turned.borrow_mut().push(active)));
+
+        let (any, grab) = (xproto::ModMask::ANY, xproto::GrabMode::ASYNC);
+        let shortcut = engine.grab_key(false, root, any, key, grab, grab).unwrap();
+        shortcut.check().unwrap();
+        let press_and_release = |during_the_grab: &dyn Fn()| {
+            fake_pointer(engine, xproto::KEY_PRESS_EVENT, key, None);
+            during_the_grab();
+            host.pump_for(Duration::from_millis(50));
+            fake_pointer(engine, xproto::KEY_RELEASE_EVENT, key, None);
+            host.pump_for(Duration::from_millis(50));
+        };
+        press_and_release(&|| {});
+        assert!(
+            turns.borrow().is_empty(),
+            "another app still has the keyboard"
+        );
+        press_and_release(&|| focus_window(host, engine, xid));
+        assert_eq!(turns.borrow().last(), Some(&true), "focus moved for real");
+        press_and_release(&|| focus_window(host, engine, app));
+        assert_eq!(turns.borrow().last(), Some(&false), "and moved back");
+        engine.ungrab_key(key, root, any).unwrap();
+        engine.destroy_window(app).unwrap();
+        engine.sync().unwrap();
     }
 
     fn a_popup_borrows_the_keyboard_from_another_app(
