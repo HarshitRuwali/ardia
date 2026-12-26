@@ -109,10 +109,11 @@ def run(main):
     try:
         return main()
     except KeyboardInterrupt:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         end = time.monotonic() + 2
         while stop_children() and time.monotonic() < end:
             time.sleep(CHECK_SECONDS / 4)
         sys.stdout.flush()
         sys.stderr.flush()
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
         signal.raise_signal(signal.SIGINT)
+        sys.exit(130)

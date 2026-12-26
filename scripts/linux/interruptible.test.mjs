@@ -125,6 +125,15 @@ script.daily_run_counts(1)`,
 interruptible.STOP_SECONDS = 2
 with interruptible.Pool(1, stop=interruptible.stop_children) as pool:
     interruptible.result_of(pool.submit(subprocess.run, ["sh", "-c", 'trap "" TERM; echo $$ > "$1/$$"; while :; do sleep 0.1; done', "sh", str(busy)]))`,
+  "a second Ctrl-C comes while it stops": `
+def again():
+    time.sleep(1)
+    os.kill(os.getpid(), signal.SIGINT)
+def stubborn():
+    threading.Thread(target=again, daemon=True).start()
+    subprocess.run(["sh", "-c", 'trap "" TERM INT; : > "$1/job"; while :; do sleep 0.1; done', "sh", str(busy)])
+with interruptible.Pool(1) as pool:
+    interruptible.result_of(pool.submit(stubborn))`,
   "a job is still being submitted": `
 class Interrupted(set):
     def add(self, future):
