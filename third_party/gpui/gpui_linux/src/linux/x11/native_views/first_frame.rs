@@ -749,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_read_after_any_number_of_changes_still_counts() {
+    fn a_frame_read_after_up_to_three_changes_still_counts() {
         for covers_a_page in [false, true] {
             for change in [
                 Event::Moved(covers_a_page, DrawsWhile::Idle),

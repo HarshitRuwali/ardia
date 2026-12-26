@@ -20,6 +20,7 @@ mod macos {
     };
     use ardia_engine::{ArmedPanel, Rgba};
     use ardia_state::TabId;
+    use ardia_state::settled::Settled;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, NSObjectProtocol};
     use objc2::{ClassType, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
@@ -80,6 +81,26 @@ mod macos {
         pending: Mutex<Option<TcpStream>>,
         pending_requests: std::sync::atomic::AtomicUsize,
     }
+
+    const VIDEOS: &str = r#"<!doctype html><title>videos</title><style>body{margin:0}a,button{position:absolute;top:0;height:200px;width:200px}button{left:200px}</style>
+<a id=link href="/videos?v=1">a video</a><button id=play>Play</button><script>
+const wav = new Uint8Array(44 + 80000).fill(128), view = new DataView(wav.buffer);
+[[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]].forEach(([at, text]) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0))));
+[[4, 80036], [16, 16], [24, 8000], [28, 8000], [40, 80000]].forEach(([at, n]) => view.setUint32(at, n, true));
+[[20, 1], [22, 1], [32, 1], [34, 8]].forEach(([at, n]) => view.setUint16(at, n, true));
+const sound = new Blob([wav], { type: "audio/wav" });
+const player = document.body.appendChild(new Audio());
+player.loop = true;
+const open = (id) => {
+  history.pushState(null, "", "/videos?v=" + id);
+  player.src = URL.createObjectURL(sound);
+  player.play().catch(() => {});
+  document.body.dataset.opened = id;
+};
+link.onclick = (e) => { e.preventDefault(); open(1); };
+play.onclick = () => { player.play(); document.body.dataset.pressed = 1; };
+new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.body, { attributeFilter: ["data-next"] });
+</script>"#;
 
     fn respond(mut stream: TcpStream, server: &Server) {
         let mut reader = BufReader::new(match stream.try_clone() {
@@ -182,6 +203,7 @@ mod macos {
             ),
             "/upload" | "/upload?again" => ("200 OK", "text/html", "", UPLOAD.as_bytes().to_vec()),
             "/theme" => ("200 OK", "text/html", "", THEME.as_bytes().to_vec()),
+            "/videos" => ("200 OK", "text/html", "", VIDEOS.as_bytes().to_vec()),
             "/picker" => ("200 OK", "text/html", "", picker_page().into_bytes()),
             "/popup" | "/allowed-popup" => ("200 OK", "text/html", "", b"<title>popup</title>".to_vec()),
             "/cookie-popper" => (
@@ -563,6 +585,129 @@ mod macos {
             });
         }
         let _ = std::fs::remove_file(folder);
+    }
+
+    fn a_quit_waits_for_the_rule_files(run: &mut Run, _base: &str) {
+        let filters = |digest: &str| {
+            let parsed = serde_json::json!({ "digest": digest, "network": [block("good-seven")] });
+            serde_json::from_value(parsed).unwrap_or_default()
+        };
+        let settled =
+            || content_rules::unfinished_saves()(Instant::now() + Duration::from_secs(10));
+        let _ = settled();
+        let file = tell_helpers("user-filters.json", "");
+        content_rules::use_user_filters(filters("nativesaved"));
+        let saved = settled() == Settled::DONE
+            && std::fs::read_to_string(&file).is_ok_and(|text| text.contains("nativesaved"));
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::create_dir_all(file.join("in the way"));
+        content_rules::use_user_filters(filters("nativerefused"));
+        let refused = settled() == Settled::FAILED;
+        content_rules::use_user_filters(filters("nativeagain"));
+        let saves = content_rules::unfinished_saves();
+        let _ = wait(1, || false);
+        let _ = std::fs::remove_dir_all(&file);
+        let saved_again = saves(Instant::now() + Duration::from_secs(10)) == Settled::DONE
+            && std::fs::read_to_string(&file).is_ok_and(|text| text.contains("nativeagain"));
+        run.check(
+            "a quit waits for the rule files, tries a refused one again and says when it can't",
+            saved && refused && saved_again,
+        );
+        content_rules::use_user_filters(Default::default());
+        let _ = wait(10, || content_rules::state()["loading"].is_null());
+    }
+
+    fn click_at(tab: &TabId, window: &AnyObject, x: f64) {
+        let Some(view) = page::view(tab) else {
+            return;
+        };
+        let web = view.0.cast::<AnyObject>();
+        for kind in [
+            objc2_app_kit::NSEventType::LeftMouseDown,
+            objc2_app_kit::NSEventType::LeftMouseUp,
+        ] {
+            unsafe {
+                let number: isize = msg_send![window, windowNumber];
+                let event: Retained<AnyObject> = msg_send![
+                    class!(NSEvent),
+                    mouseEventWithType: kind,
+                    location: NSPoint::new(x, OFFSCREEN_SIZE.height - 100.0),
+                    modifierFlags: objc2_app_kit::NSEventModifierFlags::empty(),
+                    timestamp: 0.0f64,
+                    windowNumber: number,
+                    context: std::ptr::null::<AnyObject>(),
+                    eventNumber: 0isize,
+                    clickCount: 1isize,
+                    pressure: 1.0f32
+                ];
+                if kind == objc2_app_kit::NSEventType::LeftMouseDown {
+                    let _: () = msg_send![web, mouseDown: &*event];
+                } else {
+                    let _: () = msg_send![web, mouseUp: &*event];
+                }
+            }
+        }
+    }
+
+    fn a_blocked_site_plays_only_what_somebody_asks_for(run: &mut Run, base: &str) {
+        let is = |tab: &TabId, code: &str| {
+            evaluated_on(tab, &format!("post('result', String({code}))"))
+                .is_some_and(|said| said.contains("true"))
+        };
+        let playing = "!document.querySelector('audio').paused";
+        let settled = |tab: &TabId, done: &str| {
+            let done = wait(12, || is(tab, done));
+            let _ = wait(1, || false);
+            done.then(|| is(tab, playing))
+        };
+        for blocked in [false, true] {
+            site_settings::remember_policy(
+                "native-test",
+                base,
+                &serde_json::json!({ "autoplay": { "value": if blocked { "block" } else { "allow" } } }),
+            );
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let tab = TabId::new(if blocked {
+                "videos-blocked"
+            } else {
+                "videos-allowed"
+            });
+            let opened = page::open(spec(&tab, format!("{base}/videos"), &seen)).is_some();
+            let window = host_in_window(&tab);
+            let loaded = opened
+                && wait(10, || {
+                    any(
+                        &seen,
+                        |e| matches!(e, WebKitEvent::Navigation(n) if !n.loading && n.title == "videos"),
+                    )
+                });
+            let mut told = [None; 3];
+            if let Some(window) = &window {
+                click_at(&tab, window, 100.0);
+                told[0] = settled(&tab, "document.body.dataset.opened === '1'");
+                click_at(&tab, window, 300.0);
+                told[1] = settled(&tab, "document.body.dataset.pressed === '1'");
+                let _ = evaluated_on(&tab, "document.body.dataset.next = 1; post('result', '1')");
+                told[2] = settled(&tab, "document.body.dataset.opened === '2'");
+                eprintln!("blocked {blocked}: link, Play, next video {told:?}");
+                unsafe {
+                    if let Some(view) = page::view(&tab) {
+                        let _: () = msg_send![view.0.cast::<AnyObject>(), removeFromSuperview];
+                    }
+                    let _: () = msg_send![&**window, close];
+                }
+            }
+            page::close(&tab);
+            run.check(
+                if blocked {
+                    "on a blocked site a video opened inside the page and the next one wait, and Play starts it"
+                } else {
+                    "on an allowed site a video opened inside the page, Play and the next one all play"
+                },
+                loaded && told == [Some(!blocked), Some(true), Some(!blocked)],
+            );
+        }
+        site_settings::remember_policy("native-test", base, &serde_json::json!({}));
     }
 
     fn a_dead_helper_costs_no_filter(run: &mut Run, _base: &str) {
@@ -2149,6 +2294,10 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::close(&tab);
     }
 
+    fn scratch_folder() -> PathBuf {
+        std::env::temp_dir().join(format!("ardia-webkit-native-{}", std::process::id()))
+    }
+
     fn save_tab_history(scratch: &Path, tab: &TabId, url: &str) {
         let hex = |text: &str| text.bytes().map(|b| format!("{b:02X}")).collect::<String>();
         let folder = scratch
@@ -2894,10 +3043,59 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         (@call $name:ident($run:ident, $base:ident, $server:ident) base server) => { $name($run, $base, $server) };
     }
 
+    fn page_behind(tab: &TabId) -> Option<String> {
+        let web = page::web_of(tab)?;
+        let entry = history_entry(&web, -1)?;
+        let url: Option<Retained<AnyObject>> = unsafe { msg_send![&*entry, URL] };
+        let url = url?;
+        let text: Option<Retained<NSString>> = unsafe { msg_send![&*url, absoluteString] };
+        text.map(|text| text.to_string())
+    }
+
+    fn a_tab_opened_again_before_its_history_is_written_keeps_its_back_list(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let tab = TabId::new("native-woken-early");
+        let hex = ardia_app::webkit::page_text::hex_upper;
+        let third = format!("{base}/third");
+        let landed = |seen: &Seen, back: bool| {
+            any(seen, |e| {
+                matches!(e, WebKitEvent::Navigation(n)
+                    if n.url == third && !n.loading && n.can_go_back == back)
+            })
+        };
+        let in_the_way = scratch_folder()
+            .join("Chromium")
+            .join("WebKit Tab History")
+            .join(format!("p{}", hex("native-test")))
+            .join(format!("{}.partial", hex(tab.as_str())));
+        let blocked = std::fs::create_dir_all(&in_the_way).is_ok();
+        let slept: Seen = Arc::new(Mutex::new(Vec::new()));
+        let first = page::open(spec(&tab, format!("{base}/strict"), &slept)).is_some()
+            && wait(10, titled(&slept, "strict"));
+        page::load(&tab, &third);
+        let visited = first && wait(10, || landed(&slept, true));
+        page::close(&tab);
+        page::flush_history();
+        let woken: Seen = Arc::new(Mutex::new(Vec::new()));
+        run.check(
+            "a tab opened again before its history could be written keeps its Back list",
+            blocked
+                && visited
+                && page::open(spec(&tab, third.clone(), &woken)).is_some()
+                && wait(15, || landed(&woken, true))
+                && page_behind(&tab).is_some_and(|url| url == format!("{base}/strict")),
+        );
+        let _ = std::fs::remove_dir(&in_the_way);
+        page::close(&tab);
+    }
+
     const RESTORED_GROUPS: &[Group] = groups![
         a_stop_before_a_restored_load_starts_ends_it(base, server),
         a_restored_loads_stop_waits_only_for_its_own_start(base, server),
         reload_loads_a_tab_left_without_a_page(base, server),
+        a_tab_opened_again_before_its_history_is_written_keeps_its_back_list(base),
     ];
 
     const LAST_GROUPS: &[Group] = groups![
@@ -2909,6 +3107,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         quitting_while_the_helper_works_counts_as_no_crash(base),
         a_page_left_on_screen_leaves_its_reopened_tab_alone(base),
         a_helper_ends_with_ardia_in_the_middle_of_a_list(base),
+        a_quit_waits_for_the_rule_files(base),
+        a_blocked_site_plays_only_what_somebody_asks_for(base),
         theme_removals_resample_the_page(base),
         an_early_stop_ends_only_the_load_it_was_pressed_for(base, server),
         a_history_step_over_a_running_load_keeps_its_place(base, server),
@@ -2952,8 +3152,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             eprintln!("no local server");
             return 1;
         };
-        let scratch =
-            std::env::temp_dir().join(format!("ardia-webkit-native-{}", std::process::id()));
+        let scratch = scratch_folder();
         let _ = std::fs::remove_dir_all(&scratch);
         let _ = std::fs::create_dir_all(&scratch);
         let resources = rules(&scratch);

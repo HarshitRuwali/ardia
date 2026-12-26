@@ -3074,6 +3074,7 @@ mod linux_host {
                 );
                 assert_eq!(on_screen(), OLD_PAGE);
             };
+            third_draws();
             for turn in ["first", "second"] {
                 shows(&[third_id, new_id]);
                 assert_eq!(

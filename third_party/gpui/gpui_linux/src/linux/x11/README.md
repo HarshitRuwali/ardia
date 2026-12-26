@@ -17,3 +17,7 @@ If no configure arrives within the 250 ms save delay, an entering window keeps i
 # X11 page windows
 
 A page shown with a hole in it has no window background. When a shape change uncovers more than 25 rectangles, the X server wipes the box around all of them, and a rounded hole that moves while the page gets wider turned most of the page black until Chromium drew again. The background comes back when the page or its window hides or the hole closes, so a page that hasn't drawn yet never shows old pixels. X11 can't say which background a window had, so the page gets pixel 0 back, the one Chromium makes its page windows with (#17282). Where the first frame is watched (`native_views/first_frame.rs`), it gets its host's colour instead, and a page that goes up over another in a tab switch has none until it draws, so the old page stays in view (#16668).
+
+# A page's first frame
+
+XDamage also reports what the X server does itself: moving a page, or a menu closing over it. So a report counts as the first frame only if it covers most of what showed when the watch was armed, and came before GPUI's next change to the page. Every change arms a new watch and asks the page to draw. The replaced watches keep counting for what they saw before the change, because a busy main thread reads a frame's report after it has already handled the page's next shape change; without that, a page that had drawn was cleared when the switch reached its limit (#16668). A page is cleared only after the waiting events are read, for the same reason.
