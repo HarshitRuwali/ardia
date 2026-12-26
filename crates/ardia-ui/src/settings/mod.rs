@@ -2217,6 +2217,7 @@ impl SettingsWindowView {
             return;
         };
         if self.recording.is_some() {
+            cx.stop_propagation();
             return;
         }
         let on_a_stop = window
