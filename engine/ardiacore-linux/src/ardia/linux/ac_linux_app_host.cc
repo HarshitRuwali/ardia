@@ -29,6 +29,7 @@
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_link_to_copy.h"
+#include "ardia/desktop/ac_desktop_swipe_back.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
@@ -700,12 +701,21 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
     TheLifecycle().BeginStart(std::this_thread::get_id());
     ardia::desktop::InstallDesktopNavigationHold();
-    ardia::desktop::InstallDesktopLinkToCopy(
+    const ardia::desktop::DesktopQuestion ask =
         base::BindRepeating([](const base::DictValue& question) {
           return TheHost().AskQuestion(question);
-        }));
+        });
+    ardia::desktop::InstallDesktopLinkToCopy(ask);
+    ardia::desktop::InstallDesktopSwipeBack(ask);
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
     ardia::desktop::InstallDesktopExtensionInstallPrompt(base::BindRepeating(
+        [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
+          if (host) {
+            host->Emit("bridge", std::move(event));
+          }
+        },
+        weak_factory_.GetWeakPtr()));
+    ardia::desktop::InstallDesktopExtensionSidePanel(base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
           if (host) {
             host->Emit("bridge", std::move(event));
@@ -727,6 +737,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       TheLifecycle().FinishStart(false);
       fd_watches_.StopAll();
       ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+      ardia::desktop::UninstallDesktopExtensionSidePanel();
       ac_engine_set_event_sink(nullptr, nullptr);
       event_sink_ = nullptr;
       event_sink_context_ = nullptr;
@@ -776,6 +787,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     app_attached_pages_.clear();
     wanted_keyboard_pages_.Clear();
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+    ardia::desktop::UninstallDesktopExtensionSidePanel();
     ac_engine_set_event_sink(nullptr, nullptr);
     event_sink_ = nullptr;
     event_sink_context_ = nullptr;
@@ -1840,6 +1852,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     quit_committed_ = true;
     TheLifecycle().FinishStop();
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+    ardia::desktop::UninstallDesktopExtensionSidePanel();
     DetachAllWindows();
     StopWatchingBrowsers();
     weak_factory_.InvalidateWeakPtrs();
