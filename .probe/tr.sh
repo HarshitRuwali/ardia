@@ -1,0 +1,1 @@
+cp -r toggle/src/. crates/ardia-state/src/; python3 tr.py; cargo test --locked -p ardia-state --test integration a_page_whose_tab -- --nocapture 2>&1 | grep -a "^Q\|^error\|panicked\|neither\|test result\|-->"

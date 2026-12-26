@@ -1,0 +1,18 @@
+id: reach-blocking-site
+language: rust
+severity: hint
+message: "blocking call"
+ignores:
+  - third_party/**
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/**/benches/**
+  - crates/**/examples/**
+  - crates/**/proofs/**
+  - crates/**/mock.rs
+  - crates/**/mock/**
+rule:
+  any:
+    - matches: blocking-call
+    - matches: blocking-call-on-value

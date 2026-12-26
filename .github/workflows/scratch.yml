@@ -1,0 +1,42 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    outputs:
+      jobs: ${{ steps.l.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .probe
+      - id: l
+        run: echo "jobs=$(ls .probe/*.sh | xargs -n1 basename | sed 's/\.sh$//' | jq -Rsc 'split("\n")[:-1]')" >> "$GITHUB_OUTPUT"
+  run:
+    needs: list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.list.outputs.jobs) }}
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: scratch-${{ hashFiles('Cargo.lock') }}-${{ matrix.job }}-${{ github.sha }}
+          restore-keys: scratch-${{ hashFiles('Cargo.lock') }}-
+      - run: |
+          printf '[profile.test.package.%s]\nopt-level = %s\n' ardia-state 2 >> ~/.cargo/config.toml
+          bash .probe/${{ matrix.job }}.sh
