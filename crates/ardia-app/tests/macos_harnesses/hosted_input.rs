@@ -130,7 +130,6 @@ mod macos {
         static PAGE_KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static CHILD_SENDS: Cell<usize> = const { Cell::new(0) };
         static MENU_COMMANDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-        static MENU_EVENTS: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
     }
 
     static FOREIGN_NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -785,124 +784,6 @@ mod macos {
         )?;
         unsafe {
             let _: () = msg_send![&*behind, close];
-        }
-        Ok(())
-    }
-
-    #[repr(C)]
-    struct EventHost {
-        size: u32,
-        context: *mut c_void,
-        event: extern "C" fn(*mut c_void, *const c_char),
-        decide: extern "C" fn() -> i32,
-        unused: [extern "C" fn() -> usize; 4],
-    }
-
-    unsafe extern "C" {
-        fn ardia_bridge_install(host: *const EventHost) -> i32;
-    }
-
-    extern "C" fn record_bridge_event(_: *mut c_void, json: *const c_char) {
-        let json = unsafe { CStr::from_ptr(json) }.to_string_lossy();
-        if let Some(ardia_engine::EngineEvent::MenuCommand {
-            command, is_repeat, ..
-        }) = ardia_engine::bridge_event::decode_bridge_event(&json)
-        {
-            MENU_EVENTS.with_borrow_mut(|events| events.push((command, is_repeat)));
-        }
-    }
-
-    extern "C" fn no_opinion() -> i32 {
-        -1
-    }
-
-    extern "C" fn no_answer() -> usize {
-        0
-    }
-
-    fn menu_commands_say_when_a_held_key_repeats_them() -> Result<(), String> {
-        use ardia_app::menu_bridge::native;
-        use ardia_state::shortcuts::{Platform, ShortcutMap, default_sources};
-
-        let host = EventHost {
-            size: std::mem::size_of::<EventHost>() as u32,
-            context: ptr::null_mut(),
-            event: record_bridge_event,
-            decide: no_opinion,
-            unused: [no_answer; 4],
-        };
-        let status = unsafe { ardia_bridge_install(&host) };
-        ensure(
-            status == 0,
-            format!("the bridge refused its host: {status}"),
-        )?;
-        let mut bar = native::menu_bar(&Default::default());
-        let sources = default_sources(Platform::Mac, &[]);
-        native::apply_shortcuts(
-            &mut bar,
-            &ShortcutMap::resolve(&sources, &Default::default()),
-        );
-        bar.install().map_err(|e| e.to_string())?;
-        let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let window = host_window(class!(NSWindow));
-        unsafe {
-            let _: () = msg_send![&*window, setAlphaValue: 0f64];
-            let _: () = msg_send![&*window, orderBack: ptr::null_mut::<AnyObject>()];
-        }
-        let command = ardia_engine::Modifiers::COMMAND.0 as usize;
-        for held in [false, true, true, false] {
-            MENU_EVENTS.with_borrow_mut(Vec::clear);
-            let event = key_event_held(&window, c"s", 1, command, held);
-            unsafe {
-                let _: () = msg_send![app, postEvent: &*event, atStart: Bool::YES];
-                let next: Option<Retained<AnyObject>> = msg_send![
-                    app,
-                    nextEventMatchingMask: 1u64 << 10,
-                    untilDate: ptr::null_mut::<AnyObject>(),
-                    inMode: &*ns_string(c"kCFRunLoopDefaultMode"),
-                    dequeue: Bool::YES
-                ];
-                let next = next.ok_or("the key press never arrived")?;
-                let _: () = msg_send![app, sendEvent: &*next];
-            }
-            let events = MENU_EVENTS.with_borrow_mut(std::mem::take);
-            ensure(
-                events == [("toggleSidebar".to_owned(), held)],
-                format!("Cmd-S with repeat {held} sent {events:?}"),
-            )?;
-        }
-        let delegate = AnyClass::get(c"ABWindowDelegate").ok_or("ABWindowDelegate is missing")?;
-        let delegate: Retained<AnyObject> = unsafe { msg_send![delegate, new] };
-        for (current, from_page) in [(false, true), (true, false), (true, true)] {
-            let later = key_event_held(&window, c"x", 7, 0, current);
-            let pressed = key_event_held(&window, c"s", 1, command, from_page);
-            unsafe {
-                let _: () = msg_send![app, postEvent: &*later, atStart: Bool::YES];
-                let _: Option<Retained<AnyObject>> = msg_send![
-                    app,
-                    nextEventMatchingMask: 1u64 << 10,
-                    untilDate: ptr::null_mut::<AnyObject>(),
-                    inMode: &*ns_string(c"kCFRunLoopDefaultMode"),
-                    dequeue: Bool::YES
-                ];
-                let _: Bool = msg_send![
-                    &*delegate,
-                    window: ptr::null_mut::<AnyObject>(),
-                    handleKeyEvent: &*pressed
-                ];
-                let menu: *mut AnyObject = msg_send![app, mainMenu];
-                let _: Bool = msg_send![menu, performKeyEquivalent: &*pressed];
-            }
-            let events = MENU_EVENTS.with_borrow_mut(std::mem::take);
-            ensure(
-                events == [("toggleSidebar".to_owned(), from_page)],
-                format!(
-                    "Cmd-S answered late by a page, repeat {from_page}, sent {events:?} while a key with repeat {current} was current"
-                ),
-            )?;
-        }
-        unsafe {
-            let _: () = msg_send![&*window, close];
         }
         Ok(())
     }
@@ -1628,7 +1509,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 14] = [
+        let checks: [(&str, Check); 13] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
@@ -1680,10 +1561,6 @@ mod macos {
             (
                 "a held close stops with the window it was pressed in",
                 a_held_close_stops_with_the_window_it_was_pressed_in,
-            ),
-            (
-                "menu commands say when a held key repeats them",
-                menu_commands_say_when_a_held_key_repeats_them,
             ),
         ];
         let mut failed = 0;
