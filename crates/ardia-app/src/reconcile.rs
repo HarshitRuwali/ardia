@@ -6001,6 +6001,8 @@ mod tests {
         key_ups.key_is_up();
         assert!(!repeats(0x4B, "k", true), "the key was let go in the bar");
         assert_eq!(held.map(|said| repeats(0x4A, "j", said)), held);
+        key_ups.key_is_up();
+        assert!(repeats(0x4A, "j", true), "another key, still held");
     }
 
     #[test]
