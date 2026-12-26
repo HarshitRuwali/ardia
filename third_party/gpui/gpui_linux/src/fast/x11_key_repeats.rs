@@ -57,7 +57,7 @@ impl WaitingRelease {
         sync_with_server: impl FnOnce(),
     ) -> Result<Option<Event>, E> {
         let next = poll()?;
-        if next.is_some() || self.release.is_none() {
+        if next.is_some() || self.release.is_none() || self.asked_server {
             return Ok(next);
         }
         self.asked_server = true;
@@ -191,6 +191,7 @@ impl KeyRepeats {
 mod tests {
     use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED, WaitingRelease};
     use std::cell::{Cell, RefCell};
+    use x11rb::protocol::xproto::ExposeEvent;
 
     fn key(detail: u8, time: u32) -> KeyPressEvent {
         KeyPressEvent {
@@ -236,6 +237,31 @@ mod tests {
         waiting.wait(key(65, 0));
         let broken = waiting.next_event(|| Err("gone"), || panic!("no server"));
         assert_eq!(broken.err(), Some("gone"));
+    }
+
+    #[test]
+    fn a_redraw_after_asking_does_not_make_it_ask_again() {
+        let unread = RefCell::new(Vec::new());
+        let syncs = Cell::new(0);
+        let mut waiting = WaitingRelease::default();
+        for release in 1..4 {
+            waiting.wait(key(65, release));
+            let mut next = || {
+                let read = waiting.next_event(
+                    || Ok::<_, ()>(unread.borrow_mut().pop()),
+                    || {
+                        syncs.set(syncs.get() + 1);
+                        let redraw = Event::Expose(ExposeEvent::default());
+                        unread.borrow_mut().push(redraw);
+                    },
+                );
+                read.unwrap()
+            };
+            assert!(matches!(next(), Some(Event::Expose(_))));
+            assert!(next().is_none());
+            assert!(next().is_none());
+            assert_eq!(syncs.get(), release);
+        }
     }
 
     #[test]
