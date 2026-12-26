@@ -108,6 +108,7 @@ class Profile : public base::SupportsUserData {
   base::WeakPtr<Profile> GetWeakPtr() { return weak_.GetWeakPtr(); }
   bool regular = true;
   bool private_open = false;
+  bool clearing = false;
   content::DownloadManager downloads;
 
  private:
@@ -339,6 +340,16 @@ struct TabLifecycleUnitExternal {
 
 namespace ardia {
 inline std::set<base::FilePath> g_deleting;
+struct StorageClears {
+  bool Clearing(const std::string&) const { return running; }
+  bool running = false;
+};
+template <typename T>
+T* ExistingStateFor(Profile* profile) {
+  static T state;
+  state.running = profile->clearing;
+  return &state;
+}
 inline bool IsProfileDeletionPending(const base::FilePath& path) { return g_deleting.contains(path); }
 inline void LoadProfileUnlessDeleted(const base::FilePath& path, base::OnceCallback<void(Profile*)> done) {
   g_browser_process->profile_manager()->WhenDestroyed(
