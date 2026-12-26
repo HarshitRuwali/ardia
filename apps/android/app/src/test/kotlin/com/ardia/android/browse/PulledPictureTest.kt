@@ -22,8 +22,8 @@ class PulledPictureTest {
     @Test
     fun theNewestSwipesPictureStaysWhicheverIsReadyFirst() {
         for ((olderFirst, newest) in listOf(true to 20, false to 40)) {
-            val older = pictures.willShow("t1")
-            val newer = pictures.willShow("t1")
+            val older = pictures.willShow("t1", isPrivate = false)
+            val newer = pictures.willShow("t1", isPrivate = false)
             val ready = listOf(newest - 1 to older, newest to newer)
             for ((width, showing) in if (olderFirst) ready else ready.reversed()) pictures.show("t1", picture(width), showing)
             assertEquals("the older one first: $olderFirst", newest, shownWidth())
@@ -32,19 +32,19 @@ class PulledPictureTest {
 
     @Test
     fun aPictureThatWasSavedMeanwhileStays() = runBlocking {
-        val swipe = pictures.willShow("t1")
-        pictures.save("t1", picture(3), pictures.imageGeneration)
+        val swipe = pictures.willShow("t1", isPrivate = false)
+        pictures.save("t1", picture(3), pictures.imageGeneration, pictures.clears(), isPrivate = false)
         pictures.show("t1", picture(1), swipe)
         assertEquals(3, shownWidth())
     }
 
     @Test
     fun aClosedTabGetsNoPicture() = runBlocking {
-        val swipes = listOf(pictures.willShow("t1"), pictures.willShow("t1"))
+        val swipes = listOf(pictures.willShow("t1", isPrivate = false), pictures.willShow("t1", isPrivate = false))
         pictures.forget("t1")
         for (swipe in swipes) pictures.show("t1", picture(1), swipe)
         assertEquals(null, shownWidth())
-        val swipe = pictures.willShow("t1")
+        val swipe = pictures.willShow("t1", isPrivate = false)
         pictures.clear()
         pictures.show("t1", picture(1), swipe)
         assertEquals(null, shownWidth())
