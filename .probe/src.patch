@@ -1,0 +1,251 @@
+diff --git a/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs b/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs
+index fd2c2201c7..b51e033246 100644
+--- a/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs
++++ b/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs
+@@ -5,7 +5,7 @@ use x11rb::{
+     protocol::{
+         Event,
+         xinput::{RawKeyReleaseEvent, XIEventMask},
+-        xproto::{ConnectionExt as _, KeyPressEvent, Keycode, Timestamp},
++        xproto::{ConnectionExt as _, KeyPressEvent, KeyReleaseEvent, Keycode, Timestamp},
+     },
+     xcb_ffi::XCBConnection,
+ };
+@@ -44,6 +44,48 @@ fn is_before(sequence: u16, other: u16) -> bool {
+     sequence.wrapping_sub(other) > u16::MAX / 2
+ }
+ 
++#[derive(Default)]
++pub(crate) struct WaitingRelease {
++    release: Option<KeyReleaseEvent>,
++    asked_server: bool,
++}
++
++impl WaitingRelease {
++    pub(crate) fn next_event<E>(
++        &mut self,
++        poll: impl Fn() -> Result<Option<Event>, E>,
++        sync_with_server: impl FnOnce(),
++    ) -> Result<Option<Event>, E> {
++        let next = poll()?;
++        if next.is_some() || self.release.is_none() || self.asked_server {
++            return Ok(next);
++        }
++        self.asked_server = true;
++        sync_with_server();
++        poll()
++    }
++
++    pub(crate) fn wait(&mut self, release: KeyReleaseEvent) {
++        self.release = Some(release);
++        self.asked_server = false;
++    }
++
++    pub(crate) fn take(&mut self) -> Option<Event> {
++        self.release.take().map(Event::KeyRelease)
++    }
++
++    pub(crate) fn take_before(&mut self, press: &KeyPressEvent) -> Option<Event> {
++        let release = self.release.take()?;
++        let is_close = if self.asked_server {
++            (press.time, press.event) == (release.time, release.event)
++        } else {
++            press.time.saturating_sub(release.time) <= 20
++        };
++        let is_fake = release.detail == press.detail && is_close;
++        (!is_fake).then_some(Event::KeyRelease(release))
++    }
++}
++
+ impl KeyRepeats {
+     pub(crate) fn watching() -> Self {
+         gpui::watch_key_holds();
+@@ -147,7 +189,117 @@ impl KeyRepeats {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED};
++    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED, WaitingRelease};
++    use std::cell::{Cell, RefCell};
++    use x11rb::protocol::xproto::ExposeEvent;
++
++    fn key(detail: u8, time: u32) -> KeyPressEvent {
++        KeyPressEvent {
++            detail,
++            time,
++            ..Default::default()
++        }
++    }
++
++    #[test]
++    fn a_waiting_release_asks_once_for_what_the_server_sent_after_it() {
++        let time = |event: Option<Event>| match event {
++            Some(Event::KeyPress(press)) => Some(press.time),
++            _ => None,
++        };
++        for (arrived, on_the_way) in (0..4).flat_map(|a| (0..4).map(move |b| (a, b))) {
++            for waits in [false, true] {
++                let read = RefCell::new((0..arrived).collect::<Vec<u32>>());
++                let syncs = Cell::new(0);
++                let mut waiting = WaitingRelease::default();
++                if waits {
++                    waiting.wait(key(65, 0));
++                }
++                let next = waiting.next_event(
++                    || {
++                        let mut read = read.borrow_mut();
++                        let any = !read.is_empty();
++                        Ok::<_, ()>(any.then(|| Event::KeyPress(key(65, read.remove(0)))))
++                    },
++                    || {
++                        syncs.set(syncs.get() + 1);
++                        read.borrow_mut().extend(0..on_the_way);
++                    },
++                );
++                let asks = waits && arrived == 0;
++                let any = arrived > 0 || asks && on_the_way > 0;
++                assert_eq!(time(next.unwrap()), any.then_some(0));
++                assert_eq!(syncs.get(), u32::from(asks), "{arrived} {on_the_way}");
++                assert_eq!(waiting.take().is_some(), waits);
++            }
++        }
++        let mut waiting = WaitingRelease::default();
++        waiting.wait(key(65, 0));
++        let broken = waiting.next_event(|| Err("gone"), || panic!("no server"));
++        assert_eq!(broken.err(), Some("gone"));
++    }
++
++    #[test]
++    fn a_redraw_after_asking_does_not_make_it_ask_again() {
++        let unread = RefCell::new(Vec::new());
++        let syncs = Cell::new(0);
++        let mut waiting = WaitingRelease::default();
++        for release in 1..4 {
++            waiting.wait(key(65, release));
++            let mut next = || {
++                let read = waiting.next_event(
++                    || Ok::<_, ()>(unread.borrow_mut().pop()),
++                    || {
++                        syncs.set(syncs.get() + 1);
++                        let redraw = Event::Expose(ExposeEvent::default());
++                        unread.borrow_mut().push(redraw);
++                    },
++                );
++                read.unwrap()
++            };
++            assert!(matches!(next(), Some(Event::Expose(_))));
++            assert!(next().is_none());
++            assert!(next().is_none());
++            assert_eq!(syncs.get(), release);
++        }
++    }
++
++    #[test]
++    fn a_release_is_fake_by_its_time_and_by_how_its_press_was_read() {
++        let is_fake = |waiting: &mut WaitingRelease, press: KeyPressEvent, late: bool| {
++            let server_sent = Cell::new(!late);
++            let read = waiting.next_event(
++                || Ok::<_, ()>(server_sent.get().then_some(Event::KeyPress(press))),
++                || server_sent.set(true),
++            );
++            assert!(read.unwrap().is_some());
++            waiting.take_before(&press).is_none()
++        };
++        for after in 0..40 {
++            for (late, latest) in [(false, 20), (true, 0)] {
++                let mut waiting = WaitingRelease::default();
++                waiting.wait(key(65, 100));
++                let same_key = is_fake(&mut waiting, key(65, 100 + after), late);
++                assert_eq!(same_key, after <= latest, "{after} {late}");
++                waiting.wait(key(65, 100));
++                assert!(!is_fake(&mut waiting, key(36, 100 + after), late));
++                waiting.wait(key(65, 101 + after));
++                let older_press = is_fake(&mut waiting, key(65, 100), late);
++                assert_eq!(older_press, !late);
++                let in_another_window = KeyPressEvent {
++                    event: 7,
++                    ..key(65, 100)
++                };
++                waiting.wait(key(65, 100));
++                assert_eq!(is_fake(&mut waiting, in_another_window, late), !late);
++                waiting.wait(key(65, 100));
++                assert!(is_fake(&mut waiting, key(65, 100), true));
++                waiting.wait(key(65, 200));
++                let next_pair = is_fake(&mut waiting, key(65, 200 + after), false);
++                assert_eq!(next_pair, after <= 20, "asking counts for one release");
++            }
++        }
++    }
+ 
+     #[test]
+     fn a_press_at_the_time_of_its_own_release_is_a_repeat() {
+diff --git a/third_party/gpui/gpui_linux/src/linux/x11/client.rs b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
+index 71e3e8fbdc..02f5ef07bb 100644
+--- a/third_party/gpui/gpui_linux/src/linux/x11/client.rs
++++ b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
+@@ -785,14 +785,20 @@ impl X11Client {
+             let mut windows_to_refresh = HashSet::new();
+ 
+             self.0.borrow_mut().fast_key_repeats.forget_dispatched();
+-            let mut last_key_release = None;
++            let mut last_key_release = crate::fast::x11_key_repeats::WaitingRelease::default();
+ 
+             // event handlers for new keyboard / remapping refresh the state without using event
+             // details, this deduplicates them.
+             let mut last_keymap_change_event: Option<Event> = None;
+ 
+             loop {
+-                match xcb_connection.poll_for_event() {
++                let next = last_key_release.next_event(
++                    || xcb_connection.poll_for_event(),
++                    || {
++                        xcb_connection.sync().log_err();
++                    },
++                );
++                match next {
+                     Ok(Some(event)) => {
+                         self.0.borrow_mut().fast_key_repeats.observe(&event);
+                         match event {
+@@ -814,17 +820,17 @@ impl X11Client {
+                             Event::Expose(expose_event) => {
+                                 windows_to_refresh.insert(expose_event.window);
+                             }
+-                            Event::KeyRelease(_) => {
++                            Event::KeyRelease(key_release) => {
++                                if let Some(release_event) = last_key_release.take() {
++                                    events.push(release_event);
++                                }
+                                 if let Some(last_keymap_change_event) =
+                                     last_keymap_change_event.take()
+                                 {
+-                                    if let Some(last_key_release) = last_key_release.take() {
+-                                        events.push(last_key_release);
+-                                    }
+                                     events.push(last_keymap_change_event);
+                                 }
+ 
+-                                last_key_release = Some(event);
++                                last_key_release.wait(key_release);
+                             }
+                             Event::KeyPress(key_press) => {
+                                 if let Some(last_keymap_change_event) =
+@@ -836,16 +842,10 @@ impl X11Client {
+                                     events.push(last_keymap_change_event);
+                                 }
+ 
+-                                if let Some(Event::KeyRelease(key_release)) =
+-                                    last_key_release.take()
++                                if let Some(release_event) =
++                                    last_key_release.take_before(&key_press)
+                                 {
+-                                    // We ignore that last KeyRelease if it's too close to this KeyPress,
+-                                    // suggesting that it's auto-generated by X11 as a key-repeat event.
+-                                    if key_release.detail != key_press.detail
+-                                        || key_press.time.saturating_sub(key_release.time) > 20
+-                                    {
+-                                        events.push(Event::KeyRelease(key_release));
+-                                    }
++                                    events.push(release_event);
+                                 }
+                                 events.push(Event::KeyPress(key_press));
+                             }
