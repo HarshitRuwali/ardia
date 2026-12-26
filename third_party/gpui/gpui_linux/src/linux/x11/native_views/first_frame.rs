@@ -283,13 +283,10 @@ impl X11NativeViews {
     }
 
     fn ask_for_a_frame(&self, attached: &AttachedView) {
-        let Some(NativeViewPlacement {
-            view: [_, _, width, height],
-            ..
-        }) = attached.placement
-        else {
+        let Some(placement) = attached.placement else {
             return;
         };
+        let [_, _, width, height] = placement.view_window();
         let expose = xproto::ExposeEvent {
             response_type: xproto::EXPOSE_EVENT,
             sequence: 0,
