@@ -4,7 +4,6 @@ pub use platform::*;
 
 pub mod chord;
 pub mod driver;
-pub mod page_presses;
 pub mod registry;
 pub mod search;
 

@@ -1,13 +1,10 @@
 use ardia_state::commands::Command;
-use gpui::{Action, AnyWindowHandle, App, InputPreference, Subscription};
+use gpui::{Action, App, InputPreference};
 
 use crate::keybindings::{RunCommand, RunReservedCommand};
 
 pub fn runs_once_per_press(id: &str) -> bool {
-    matches!(
-        Command::from_key(id),
-        Some(Command::SearchWithLittleArdia | Command::ToggleSidebar)
-    )
+    Command::from_key(id) == Some(Command::ToggleSidebar)
 }
 
 fn command_id(action: &dyn Action) -> Option<&str> {
@@ -23,7 +20,7 @@ fn command_id(action: &dyn Action) -> Option<&str> {
 
 pub fn ignore_repeats_of_toggles(cx: &mut App) {
     cx.intercept_keystrokes(|event, _, cx| {
-        if !event.is_held || event.input_preference == InputPreference::CharacterInput {
+        if !gpui::this_key_repeats() || event.input_preference == InputPreference::CharacterInput {
             return;
         }
         let pressed = std::slice::from_ref(&event.keystroke);
@@ -40,17 +37,4 @@ pub fn ignore_repeats_of_toggles(cx: &mut App) {
         }
     })
     .detach();
-}
-
-pub(crate) fn ignore_key_held_since_before(bar: AnyWindowHandle, cx: &mut App) -> Subscription {
-    let mut held_since_before = true;
-    cx.intercept_keystrokes(move |event, window, cx| {
-        if window.window_handle() != bar || event.keystroke.is_modifier_key() {
-            return;
-        }
-        held_since_before &= event.is_held;
-        if held_since_before {
-            cx.stop_propagation();
-        }
-    })
 }

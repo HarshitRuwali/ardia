@@ -336,18 +336,17 @@ impl AppCoordinator {
         if kind == WindowKind::LittleArdia && !ardia_ui::little_ardia::handles_command(&command) {
             return false;
         }
-        if crate::global_hotkey::page_presses::ignores(&command, event.is_repeat) {
-            return true;
-        }
         if command.starts_with("tabSwitcher:") {
             ardia_telemetry::counts::count("mac_page_tab_switcher_taken");
         }
-        self.effect(crate::coordinator::ShellEffect::RunCommand {
-            window,
-            window_number: None,
-            command,
-            mouse_flags: None,
-        });
+        if !(event.is_repeat && ardia_ui::held_keys::runs_once_per_press(&command)) {
+            self.effect(crate::coordinator::ShellEffect::RunCommand {
+                window,
+                window_number: None,
+                command,
+                mouse_flags: None,
+            });
+        }
         true
     }
 
@@ -434,7 +433,7 @@ impl AppCoordinator {
         ) else {
             return false;
         };
-        if crate::global_hotkey::page_presses::ignores(&command, event.is_repeat) {
+        if event.is_repeat && ardia_ui::held_keys::runs_once_per_press(&command) {
             return true;
         }
         if platform == Platform::Windows {
@@ -456,6 +455,7 @@ impl AppCoordinator {
             return false;
         }
         let hold = self.linux_page_holds.lock().take(event.modifiers);
+        let pressed = crate::linux_page_keys::key_names(event);
         ardia_telemetry::counts::count(match reach {
             PageKeyReach::Reserved => "linux_page_shortcuts_taken",
             PageKeyReach::Unhandled => "linux_page_unhandled_shortcuts_taken",
@@ -464,6 +464,9 @@ impl AppCoordinator {
             window,
             command,
             hold,
+            held_since_a_window_closed: gpui::key_held_since_a_window_closed(&pressed),
+            pressed,
+            is_repeat: event.is_repeat,
         });
         true
     }

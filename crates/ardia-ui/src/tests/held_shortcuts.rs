@@ -1,89 +1,73 @@
 use ardia_state::platform::Platform;
-use gpui::{
-    AnyWindowHandle, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, PlatformInput,
-    TestAppContext,
-};
+use gpui::{AnyWindowHandle, KeyDownEvent, Keystroke, PlatformInput, TestAppContext};
 
 use super::shortcut_rebinds::rebound;
 use super::support::Browser;
-use crate::mock::HostCall;
 
-fn key(
-    window: AnyWindowHandle,
-    cx: &mut TestAppContext,
-    keys: &'static str,
-    is_held: bool,
-) -> bool {
-    let event = KeyDownEvent {
-        keystroke: Keystroke::parse(keys).expect("keys"),
-        is_held,
-        prefer_character_input: false,
-    };
-    press(window, cx, event)
+#[derive(Clone, Copy, Debug)]
+enum Press {
+    New,
+    Repeat,
+    X11Repeat,
 }
 
-fn press(window: AnyWindowHandle, cx: &mut TestAppContext, event: KeyDownEvent) -> bool {
+fn send(browser: &Browser, cx: &mut TestAppContext, event: KeyDownEvent, press: Press) -> bool {
+    let window: AnyWindowHandle = browser.handle.into();
+    let event = PlatformInput::KeyDown(KeyDownEvent {
+        is_held: matches!(press, Press::Repeat),
+        ..event
+    });
     let left = window
         .update(cx, |_, window, cx| {
-            window
-                .dispatch_event(PlatformInput::KeyDown(event), cx)
-                .propagate
+            gpui::dispatch_native_key(matches!(press, Press::X11Repeat), Vec::new(), || {
+                window.dispatch_event(event, cx).propagate
+            })
         })
         .expect("the window is open");
     cx.run_until_parked();
     left
 }
 
-fn toggles(browser: &Browser) -> usize {
-    let calls = browser.host.take_calls();
-    let toggle = |call: &&HostCall| matches!(call, HostCall::AppCommand { command, .. } if command == "searchWithLittleArdia");
-    calls.iter().filter(toggle).count()
+fn key(browser: &Browser, cx: &mut TestAppContext, keys: &'static str, press: Press) -> bool {
+    let event = KeyDownEvent {
+        keystroke: Keystroke::parse(keys).expect("keys"),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    send(browser, cx, event, press)
+}
+
+fn hides_the_sidebar(browser: &Browser) -> bool {
+    browser.state().auto_hides_tabs(browser.window.as_str())
 }
 
 #[gpui::test]
 fn a_held_sidebar_shortcut_toggles_the_sidebar_once_per_press(cx: &mut TestAppContext) {
-    for platform in [Platform::Linux, Platform::Windows] {
-        for (glyphs, keys) in [
-            (None, "ctrl-s"),
-            (None, "ctrl-shift-l"),
-            (Some("⌥⌘B"), "ctrl-alt-b"),
-            (Some("F8"), "f8"),
-        ] {
-            let browser = Browser::open_on(cx, platform);
-            if glyphs.is_some() {
-                rebound(&browser, cx, &[("toggleSidebar", glyphs)]);
-            }
-            let hidden = || {
-                let state = browser.state();
-                state.auto_hides_tabs(browser.window.as_str())
-            };
-            let mut expected = hidden();
-            for _ in 0..3 {
-                expected = !expected;
-                for is_held in [false, true, true, true] {
-                    let left = key(browser.handle.into(), cx, keys, is_held);
-                    assert!(!left, "{platform:?} {keys}: nothing else hears it");
-                    assert_eq!(hidden(), expected, "{platform:?} {keys}, held {is_held}");
-                }
-            }
-        }
-    }
-}
-
-#[gpui::test]
-fn a_held_search_shortcut_runs_once_and_the_next_press_runs_again(cx: &mut TestAppContext) {
-    for platform in [Platform::Linux, Platform::Windows] {
+    for (platform, glyphs, keys) in [
+        (Platform::Linux, None, "ctrl-s"),
+        (Platform::Linux, None, "ctrl-shift-l"),
+        (Platform::Linux, Some("⌥⌘B"), "ctrl-alt-b"),
+        (Platform::Linux, Some("F8"), "f8"),
+        (Platform::Windows, None, "ctrl-s"),
+        (Platform::Windows, Some("⌥⌘B"), "ctrl-alt-b"),
+        (Platform::Mac, None, "cmd-s"),
+    ] {
         let browser = Browser::open_on(cx, platform);
-        rebound(&browser, cx, &[("searchWithLittleArdia", Some("⌥⌘K"))]);
-        toggles(&browser);
-        for _ in 0..3 {
-            key(browser.handle.into(), cx, "ctrl-alt-k", false);
-            assert_eq!(toggles(&browser), 1, "{platform:?}");
-            for _ in 0..4 {
-                let left = key(browser.handle.into(), cx, "ctrl-alt-k", true);
-                assert!(!left, "{platform:?}: a repeat types nothing");
+        if glyphs.is_some() {
+            rebound(&browser, cx, &[("toggleSidebar", glyphs)]);
+        }
+        let mut expected = hides_the_sidebar(&browser);
+        for repeat in [Press::Repeat, Press::X11Repeat, Press::Repeat] {
+            expected = !expected;
+            for press in [Press::New, repeat, repeat, repeat] {
+                let left = key(&browser, cx, keys, press);
+                assert!(!left, "{platform:?} {keys}: nothing else hears it");
+                assert_eq!(
+                    hides_the_sidebar(&browser),
+                    expected,
+                    "{platform:?} {keys}, {press:?}"
+                );
             }
-            assert_eq!(toggles(&browser), 0, "{platform:?}");
         }
     }
 }
@@ -93,47 +77,26 @@ fn other_held_shortcuts_still_repeat(cx: &mut TestAppContext) {
     let browser = Browser::open_on(cx, Platform::Linux);
     let tabs = browser.state().tabs.len();
     rebound(&browser, cx, &[("duplicateTab", Some("⌥⌘J"))]);
-    for is_held in [false, true, true] {
-        key(browser.handle.into(), cx, "ctrl-alt-j", is_held);
+    for press in [Press::New, Press::Repeat, Press::X11Repeat] {
+        key(&browser, cx, "ctrl-alt-j", press);
     }
     assert_eq!(browser.state().tabs.len(), tabs + 3);
 }
 
 #[gpui::test]
-fn the_search_bar_ignores_a_key_held_since_before_it_opened(cx: &mut TestAppContext) {
-    let browser = Browser::open_on(cx, Platform::Linux);
-    let bar = cx
-        .update(|cx| crate::little_search::open(browser.host.clone(), true, cx))
-        .expect("the search bar opens");
-    cx.run_until_parked();
-    assert!(!key(bar, cx, "ctrl-alt-k", true));
-    for modifiers in [Modifiers::control(), Modifiers::none()] {
-        let let_go = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
-            modifiers,
-            ..Default::default()
-        });
-        bar.update(cx, |_, window, cx| window.dispatch_event(let_go, cx))
-            .expect("the bar is open");
-    }
-    assert!(!key(bar, cx, "k", true));
-    assert!(key(bar, cx, "k", false), "a new press types");
-    assert!(key(bar, cx, "k", true), "and so do its repeats");
-}
-
-#[gpui::test]
 fn a_held_character_that_shares_the_shortcuts_keys_keeps_typing(cx: &mut TestAppContext) {
     let browser = Browser::open_on(cx, Platform::Windows);
-    rebound(&browser, cx, &[("searchWithLittleArdia", Some("⌥⌘Q"))]);
+    rebound(&browser, cx, &[("toggleSidebar", Some("⌥⌘Q"))]);
     browser.run(cx, "focusCommandBar");
     browser.redraw(cx);
-    toggles(&browser);
-    for is_held in [false, true, true] {
+    let before = hides_the_sidebar(&browser);
+    for press in [Press::New, Press::Repeat, Press::X11Repeat] {
         let typed = KeyDownEvent {
             keystroke: Keystroke::parse("ctrl-alt-q->@").expect("keys"),
-            is_held,
+            is_held: false,
             prefer_character_input: true,
         };
-        assert!(press(browser.handle.into(), cx, typed), "held {is_held}");
+        assert!(send(&browser, cx, typed, press), "{press:?}");
     }
-    assert_eq!(toggles(&browser), 0);
+    assert_eq!(hides_the_sidebar(&browser), before);
 }

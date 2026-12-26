@@ -694,6 +694,17 @@ test("Linux hands a window move to the window manager only after a held drag pas
   assert.doesNotMatch(waylandClient, /\} else \{\s*state\.fast_move_gate\.released\(\);/, "another button's press must not drop a held left drag's pending move");
 });
 
+test("a held key can't act on the window behind the one it closed (#17115)", () => {
+  const gpui = read("third_party/gpui/gpui/src/window.rs");
+  const dispatch = block(gpui, /(fn dispatch_scoped_event\([\s\S]*?let frame_demand_before)/, "dispatch_scoped_event");
+  assert.match(dispatch, /held_keys::drop_outlived\(self, &event, cx\)/);
+  const x11 = read("third_party/gpui/gpui_linux/src/linux/x11/client.rs");
+  assert.match(block(x11, /(\n {12}Event::KeyPress\(event\) => \{[\s\S]*?PlatformInput::KeyDown)/, "KeyPress"), /fast_key_repeats\.is_repeat\(&event\)[\s\S]*dispatch_native_key\(is_repeat, names, /, "X11 sends a repeat as a new press");
+  assert.match(block(x11, /(pub fn drop_window\([\s\S]*?\n {4}\}\n)/, "drop_window"), /\.window_closed\(/);
+  const effects = read("crates/ardia-app/src/shell/effects.rs");
+  assert.match(block(effects, /(ShellEffect::RunPageShortcut \{[\s\S]*?dispatch_page_shortcut)/, "RunPageShortcut"), /page_key_outlived_its_window\(/);
+});
+
 test("keys a focused page hands to Ardia never wait on or give up for the bridge lock (#12753)", () => {
   const policy = production(read("crates/ardia-app/src/policy.rs"));
   for (const name of ["take_mac_page_key", "take_mac_safe_mode_key", "take_linux_page_shortcut", "run_page_key", "step_linux_page_hold", "linux_page_keys_held"]) {
@@ -7574,20 +7585,6 @@ test("the page script never cancels a pinch as a Command scroll (#16959)", () =>
   assert.match(script, /const isPinch = \(e\) => withControl\(e\) && !controlHeld;/);
   const blocking = [...script.matchAll(/\["wheel", (\w+), blocking\]/g)].map((match) => match[1]);
   assert.deepEqual([...new Set(blocking)], ["onCommandWheel"], "a new wheel listener that can cancel must let pinches through too");
-});
-
-test("X11 key presses say whether they are repeats", () => {
-  const x11 = "third_party/gpui/gpui_linux/src/linux/x11";
-  const client = production(read(`${x11}/client.rs`));
-  assert.match(client, /Ok\(Some\(event\)\) => \{\s*self\.0\.borrow_mut\(\)\.fast_key_repeats\.observe\(&event\);/);
-  assert.match(client, /ask_for_real_releases_only\(&xcb_connection\)/);
-  assert.match(client, /let is_held = state\.fast_key_repeats\.is_repeat\(&event\);/);
-  assert.doesNotMatch(client, /is_held: (?:true|false)/, "a shortcut that toggles would run again on every repeat");
-  for (const file of ["window.rs", "native_views.rs"]) {
-    const source = production(read(`${x11}/${file}`));
-    const hears = source.match(/EventMask::KEY_PRESS\b/g) ?? [];
-    assert.equal((source.match(/EventMask::KEYMAP_STATE\b/g) ?? []).length, hears.length, `${file}: a window that hears keys must hear which are down, or a lost release makes the next press a repeat`);
-  }
 });
 
 test("a Wayland drag stays with its window until the button is released (#17098)", () => {

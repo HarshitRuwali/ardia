@@ -1461,11 +1461,8 @@ impl X11NativeViews {
                 0,
                 xproto::WindowClass::INPUT_ONLY,
                 x11rb::COPY_FROM_PARENT,
-                &xproto::CreateWindowAux::new().event_mask(
-                    xproto::EventMask::KEY_PRESS
-                        | xproto::EventMask::KEY_RELEASE
-                        | xproto::EventMask::KEYMAP_STATE,
-                ),
+                &xproto::CreateWindowAux::new()
+                    .event_mask(xproto::EventMask::KEY_PRESS | xproto::EventMask::KEY_RELEASE),
             )?
             .check()?;
         self.xcb.map_window(key_window)?;

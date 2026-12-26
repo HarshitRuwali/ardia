@@ -373,10 +373,23 @@ impl Shell {
                 window,
                 command,
                 hold,
+                pressed,
+                is_repeat,
+                held_since_a_window_closed,
             } => {
                 let coordinator = self.coordinator.clone();
                 let step = move |step, _: &mut App| coordinator.step_linux_page_hold(hold, step);
                 match self.coordinator.gpui_window(&window) {
+                    Some(handle)
+                        if cx.page_key_outlived_its_window(
+                            handle.window_id(),
+                            &pressed,
+                            is_repeat,
+                            held_since_a_window_closed,
+                        ) =>
+                    {
+                        step(crate::linux_page_keys::HoldStep::Finish, cx)
+                    }
                     Some(handle) => crate::linux_page_keys::dispatch_page_shortcut(
                         handle,
                         ardia_ui::keybindings::action_for(&command),
