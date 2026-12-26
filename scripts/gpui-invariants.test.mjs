@@ -6594,6 +6594,13 @@ test("a summoned Little Ardia takes the keyboard when macOS gives it to a window
   assert.match(functionBody(links, "give_opened_the_key"), /order\.opened[^]*?let visible: bool = [^;]*isVisible\][^;]*;\s*let key: bool = [^;]*isKeyWindow\][^;]*;\s*if visible && !key \{[^}]*makeKeyWindow\]/);
 });
 
+test("a link from another app carries where it was clicked to the Little Ardia it opens", () => {
+  const bridge = read("crates/ardia-engine/src/macos/bridge.mm");
+  assert.match(bridge, /opened\[@"pointer"\] = ardia_links::Pointer\(NSEvent\.mouseLocation\);/);
+  assert.match(bridge, /@"event" : @"continueActivity"[^;]*@"pointer" : ardia_links::Pointer\(NSEvent\.mouseLocation\)/);
+  assert.match(production(read(`${app}/reconcile.rs`)), /Placement \{[^}]*pointer: crate::little_handoff::link_pointer\(&window\.id\),/);
+});
+
 test("the hosted keyboard check rejects each way a window can drop typing or lose the key window", () => {
   const sources = hostedKeyboardSources();
   const broken = (key, from, to, nested) => {
@@ -7701,9 +7708,15 @@ test("the page script never cancels a pinch as a Command scroll (#16959)", () =>
 });
 
 test("X11 key presses say whether they are repeats", () => {
-  const client = production(read("third_party/gpui/gpui_linux/src/linux/x11/client.rs"));
-  assert.match(client, /Event::KeyRelease\(key_release\) => \{\s*self\.0\.borrow_mut\(\)\.fast_key_repeats\.released\(&key_release\);/);
-  assert.match(client, /Event::KeyPress\(key_press\) => \{\s*self\.0\.borrow_mut\(\)\.fast_key_repeats\.pressed\(&key_press\);/);
+  const x11 = "third_party/gpui/gpui_linux/src/linux/x11";
+  const client = production(read(`${x11}/client.rs`));
+  assert.match(client, /Ok\(Some\(event\)\) => \{\s*self\.0\.borrow_mut\(\)\.fast_key_repeats\.observe\(&event\);/);
+  assert.match(client, /ask_for_real_releases_only\(&xcb_connection\)/);
   assert.match(client, /let is_held = state\.fast_key_repeats\.is_repeat\(&event\);/);
   assert.doesNotMatch(client, /is_held: (?:true|false)/, "a shortcut that toggles would run again on every repeat");
+  for (const file of ["window.rs", "native_views.rs"]) {
+    const source = production(read(`${x11}/${file}`));
+    const hears = source.match(/EventMask::KEY_PRESS\b/g) ?? [];
+    assert.equal((source.match(/EventMask::KEYMAP_STATE\b/g) ?? []).length, hears.length, `${file}: a window that hears keys must hear which are down, or a lost release makes the next press a repeat`);
+  }
 });
