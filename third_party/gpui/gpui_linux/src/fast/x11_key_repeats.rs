@@ -44,30 +44,46 @@ fn is_before(sequence: u16, other: u16) -> bool {
     sequence.wrapping_sub(other) > u16::MAX / 2
 }
 
-pub(crate) fn next_event<T, E>(
-    poll: impl Fn() -> Result<Option<T>, E>,
-    a_release_waits: bool,
-    sync_with_server: impl FnOnce(),
-) -> Result<Option<T>, E> {
-    let next = poll()?;
-    if next.is_some() || !a_release_waits {
-        return Ok(next);
-    }
-    sync_with_server();
-    poll()
+#[derive(Default)]
+pub(crate) struct WaitingRelease {
+    release: Option<KeyReleaseEvent>,
+    asked_server: bool,
 }
 
-pub(crate) fn is_fake_release(
-    release: &KeyReleaseEvent,
-    press: &KeyPressEvent,
-    asked_server: bool,
-) -> bool {
-    let is_close = if asked_server {
-        press.time == release.time
-    } else {
-        press.time.saturating_sub(release.time) <= 20
-    };
-    release.detail == press.detail && is_close
+impl WaitingRelease {
+    pub(crate) fn next_event<E>(
+        &mut self,
+        poll: impl Fn() -> Result<Option<Event>, E>,
+        sync_with_server: impl FnOnce(),
+    ) -> Result<Option<Event>, E> {
+        let next = poll()?;
+        if next.is_some() || self.release.is_none() {
+            return Ok(next);
+        }
+        self.asked_server = true;
+        sync_with_server();
+        poll()
+    }
+
+    pub(crate) fn wait(&mut self, release: KeyReleaseEvent) {
+        self.release = Some(release);
+        self.asked_server = false;
+    }
+
+    pub(crate) fn take(&mut self) -> Option<Event> {
+        self.release.take().map(Event::KeyRelease)
+    }
+
+    pub(crate) fn take_before(&mut self, press: &KeyPressEvent) -> Option<Event> {
+        let release = self.release.take()?;
+        let is_close = if self.asked_server {
+            (press.time, press.event) == (release.time, release.event)
+        } else {
+            press.time.saturating_sub(release.time) <= 20
+        };
+        let is_fake = release.detail == press.detail && is_close;
+        (!is_fake).then_some(Event::KeyRelease(release))
+    }
 }
 
 impl KeyRepeats {
@@ -173,61 +189,88 @@ impl KeyRepeats {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED, is_fake_release, next_event};
+    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED, WaitingRelease};
     use std::cell::{Cell, RefCell};
 
-    #[test]
-    fn a_waiting_release_asks_once_for_what_the_server_sent_after_it() {
-        for (arrived, on_the_way) in (0..4).flat_map(|a| (0..4).map(move |b| (a, b))) {
-            for a_release_waits in [false, true] {
-                let read = RefCell::new((0..arrived).collect::<Vec<_>>());
-                let syncs = Cell::new(0);
-                let next = || {
-                    next_event(
-                        || {
-                            let mut read = read.borrow_mut();
-                            let any = !read.is_empty();
-                            Ok::<_, ()>(any.then(|| read.remove(0)))
-                        },
-                        a_release_waits,
-                        || {
-                            syncs.set(syncs.get() + 1);
-                            read.borrow_mut().extend(arrived..arrived + on_the_way);
-                        },
-                    )
-                };
-                let first = next();
-                let asks = a_release_waits && arrived == 0;
-                assert_eq!(
-                    first,
-                    Ok((arrived > 0 || asks && on_the_way > 0).then_some(0))
-                );
-                assert_eq!(syncs.get(), u32::from(asks), "{arrived} {on_the_way}");
-            }
-        }
-        let broken = next_event(
-            || Err::<Option<()>, _>("gone"),
-            true,
-            || panic!("no server"),
-        );
-        assert_eq!(broken, Err("gone"));
-    }
-
-    #[test]
-    fn a_press_the_server_had_to_be_asked_for_is_a_repeat_only_at_the_same_time() {
-        let key = |detail, time| KeyPressEvent {
+    fn key(detail: u8, time: u32) -> KeyPressEvent {
+        KeyPressEvent {
             detail,
             time,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_waiting_release_asks_once_for_what_the_server_sent_after_it() {
+        let time = |event: Option<Event>| match event {
+            Some(Event::KeyPress(press)) => Some(press.time),
+            _ => None,
+        };
+        for (arrived, on_the_way) in (0..4).flat_map(|a| (0..4).map(move |b| (a, b))) {
+            for waits in [false, true] {
+                let read = RefCell::new((0..arrived).collect::<Vec<u32>>());
+                let syncs = Cell::new(0);
+                let mut waiting = WaitingRelease::default();
+                if waits {
+                    waiting.wait(key(65, 0));
+                }
+                let next = waiting.next_event(
+                    || {
+                        let mut read = read.borrow_mut();
+                        let any = !read.is_empty();
+                        Ok::<_, ()>(any.then(|| Event::KeyPress(key(65, read.remove(0)))))
+                    },
+                    || {
+                        syncs.set(syncs.get() + 1);
+                        read.borrow_mut().extend(0..on_the_way);
+                    },
+                );
+                let asks = waits && arrived == 0;
+                let any = arrived > 0 || asks && on_the_way > 0;
+                assert_eq!(time(next.unwrap()), any.then_some(0));
+                assert_eq!(syncs.get(), u32::from(asks), "{arrived} {on_the_way}");
+                assert_eq!(waiting.take().is_some(), waits);
+            }
+        }
+        let mut waiting = WaitingRelease::default();
+        waiting.wait(key(65, 0));
+        let broken = waiting.next_event(|| Err("gone"), || panic!("no server"));
+        assert_eq!(broken.err(), Some("gone"));
+    }
+
+    #[test]
+    fn a_release_is_fake_by_its_time_and_by_how_its_press_was_read() {
+        let is_fake = |waiting: &mut WaitingRelease, press: KeyPressEvent, late: bool| {
+            let server_sent = Cell::new(!late);
+            let read = waiting.next_event(
+                || Ok::<_, ()>(server_sent.get().then_some(Event::KeyPress(press))),
+                || server_sent.set(true),
+            );
+            assert!(read.unwrap().is_some());
+            waiting.take_before(&press).is_none()
         };
         for after in 0..40 {
-            let (release, press) = (key(65, 100), key(65, 100 + after));
-            assert_eq!(is_fake_release(&release, &press, true), after == 0);
-            assert_eq!(is_fake_release(&release, &press, false), after <= 20);
-            assert_eq!(is_fake_release(&press, &release, true), after == 0);
-            for asked_server in [false, true] {
-                let another = key(36, 100 + after);
-                assert!(!is_fake_release(&release, &another, asked_server));
+            for (late, latest) in [(false, 20), (true, 0)] {
+                let mut waiting = WaitingRelease::default();
+                waiting.wait(key(65, 100));
+                let same_key = is_fake(&mut waiting, key(65, 100 + after), late);
+                assert_eq!(same_key, after <= latest, "{after} {late}");
+                waiting.wait(key(65, 100));
+                assert!(!is_fake(&mut waiting, key(36, 100 + after), late));
+                waiting.wait(key(65, 101 + after));
+                let older_press = is_fake(&mut waiting, key(65, 100), late);
+                assert_eq!(older_press, !late);
+                let in_another_window = KeyPressEvent {
+                    event: 7,
+                    ..key(65, 100)
+                };
+                waiting.wait(key(65, 100));
+                assert_eq!(is_fake(&mut waiting, in_another_window, late), !late);
+                waiting.wait(key(65, 100));
+                assert!(is_fake(&mut waiting, key(65, 100), true));
+                waiting.wait(key(65, 200));
+                let next_pair = is_fake(&mut waiting, key(65, 200 + after), false);
+                assert_eq!(next_pair, after <= 20, "asking counts for one release");
             }
         }
     }
