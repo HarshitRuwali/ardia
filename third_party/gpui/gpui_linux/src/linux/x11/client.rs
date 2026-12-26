@@ -831,6 +831,7 @@ impl X11Client {
                                 }
 
                                 last_key_release = Some(event);
+                                asked_server = false;
                             }
                             Event::KeyPress(key_press) => {
                                 if let Some(last_keymap_change_event) =
