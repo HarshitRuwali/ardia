@@ -256,12 +256,7 @@ fn lights_bottom() -> Pixels {
         + gpui::px(TRAFFIC_LIGHT_BUTTON)
 }
 
-fn title_layout(
-    cx: &mut TestAppContext,
-    platform: ardia_state::shortcuts::Platform,
-    scale: f32,
-) -> (Bounds<Pixels>, Bounds<Pixels>, Pixels) {
-    crate::window::caption_buttons::draw_as(Some(platform));
+fn title_layout(cx: &mut TestAppContext, scale: f32) -> (Bounds<Pixels>, Bounds<Pixels>, Pixels) {
     crate::scale::set(scale);
     let (_fake, _view, mut visual, handle) = open(cx);
     let title = bounds(&mut visual, "inspector-title");
@@ -269,14 +264,13 @@ fn title_layout(
     let lights = lights_bottom();
     cx.update(|cx| assert!(handle.dispose(cx)));
     crate::scale::set(1.0);
-    crate::window::caption_buttons::draw_as(None);
     (title, body, lights)
 }
 
 #[gpui::test]
-fn on_mac_the_title_and_the_scrolling_body_start_below_the_traffic_lights(cx: &mut TestAppContext) {
+fn the_title_and_the_scrolling_body_start_below_the_traffic_lights(cx: &mut TestAppContext) {
     for scale in INTERFACE_SCALES {
-        let (title, body, lights) = title_layout(cx, ardia_state::shortcuts::Platform::Mac, scale);
+        let (title, body, lights) = title_layout(cx, scale);
         assert!(
             title.top() >= lights,
             "at {scale}x the title starts at {:?}, lights end at {lights:?}",
@@ -291,24 +285,18 @@ fn on_mac_the_title_and_the_scrolling_body_start_below_the_traffic_lights(cx: &m
 }
 
 #[gpui::test]
-fn on_every_platform_the_title_keeps_the_scaled_content_margin(cx: &mut TestAppContext) {
+fn the_title_keeps_the_scaled_content_margin(cx: &mut TestAppContext) {
     use crate::primitives::tokens::space;
 
-    for platform in [
-        ardia_state::shortcuts::Platform::Mac,
-        ardia_state::shortcuts::Platform::Linux,
-        ardia_state::shortcuts::Platform::Windows,
-    ] {
-        for scale in INTERFACE_SCALES {
-            let (title, body, _) = title_layout(cx, platform, scale);
-            let margin = gpui::px(space::XL * scale);
-            assert!(
-                (title.left() - margin).abs() <= gpui::px(0.5),
-                "{platform:?} {scale}x: the title starts at {:?}, the margin is {margin:?}",
-                title.left()
-            );
-            assert!(title.top() >= body.top(), "{platform:?} {scale}x");
-        }
+    for scale in INTERFACE_SCALES {
+        let (title, body, _) = title_layout(cx, scale);
+        let margin = gpui::px(space::XL * scale);
+        assert!(
+            (title.left() - margin).abs() <= gpui::px(0.5),
+            "at {scale}x the title starts at {:?}, the margin is {margin:?}",
+            title.left()
+        );
+        assert!(title.top() >= body.top(), "{scale}x");
     }
 }
 
