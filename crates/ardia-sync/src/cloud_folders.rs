@@ -9,8 +9,9 @@ const MAX_CANDIDATE_PATH_BYTES: usize = 4096;
 
 pub(crate) fn pick_default_sync_folder<F>(roots: &[PathBuf], has_sync_data: F) -> Option<PathBuf>
 where
-    F: Fn(&Path) -> bool,
+    F: Fn(&Path) -> std::io::Result<bool>,
 {
+    let mut unread: Option<PathBuf> = None;
     let mut existing_folder: Option<PathBuf> = None;
     let mut fallback: Option<PathBuf> = None;
     let mut seen: HashSet<String> = HashSet::new();
@@ -23,12 +24,17 @@ where
         if !seen.insert(dedup) {
             continue;
         }
-        if vault::is_dir(&target) && has_sync_data(&target) {
-            return Some(target);
-        }
-        let legacy = root.join(vault::LEGACY_FOLDER_NAME);
-        if !target.exists() && vault::is_dir(&legacy) && has_sync_data(&legacy) {
-            return Some(legacy);
+        let used = if matches!(target.try_exists(), Ok(false)) {
+            root.join(vault::LEGACY_FOLDER_NAME)
+        } else {
+            target.clone()
+        };
+        match has_sync_data(&used) {
+            Ok(true) => return Some(used),
+            Ok(false) => {}
+            Err(_) => {
+                unread.get_or_insert(used);
+            }
         }
         if existing_folder.is_none() && vault::is_dir(&target) {
             existing_folder = Some(target.clone());
@@ -37,7 +43,7 @@ where
             fallback = Some(target);
         }
     }
-    existing_folder.or(fallback)
+    unread.or(existing_folder).or(fallback)
 }
 
 pub(crate) fn parse_dropbox_info_roots(bytes: &[u8]) -> Vec<PathBuf> {
@@ -142,6 +148,13 @@ fn normalized_dedup_key(path: &Path) -> String {
     }
 }
 
+pub(crate) fn is_inside(folder: &Path, root: &Path) -> bool {
+    let (folder, root) = (normalized_dedup_key(folder), normalized_dedup_key(root));
+    folder
+        .strip_prefix(&root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+}
+
 #[cfg(windows)]
 pub(crate) fn discover_windows_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
@@ -173,11 +186,8 @@ pub(crate) fn discover_windows_candidates() -> Vec<PathBuf> {
         push(skydrive);
     }
 
-    if let Ok(key) =
-        windows_registry::CURRENT_USER.open(r"Software\Apple Inc.\Internet Services\iCloudDrive")
-        && let Ok(folder) = key.get_string("Path")
-    {
-        push(PathBuf::from(folder));
+    if let Some(folder) = crate::host::icloud_drive_from_registry() {
+        push(folder);
     }
     let mut drivefs_found = false;
     let mut drivefs_configured = false;
@@ -249,7 +259,7 @@ pub(crate) fn discover_windows_candidates() -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -284,6 +294,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sync_folder_that_cant_be_read_is_the_default_unless_another_one_holds_data() {
+        for name in [vault::LEGACY_FOLDER_NAME, vault::FOLDER_NAME] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (one, other) = (tmp.path().join("OneDrive"), tmp.path().join("Dropbox"));
+            let (unread, readable) = (one.join(name), other.join(vault::FOLDER_NAME));
+            std::fs::create_dir_all(&unread).unwrap();
+            std::fs::create_dir_all(&readable).unwrap();
+            for roots in [[one.clone(), other.clone()], [other, one]] {
+                let pick = |holds_data: bool| {
+                    pick_default_sync_folder(&roots, |folder| {
+                        if folder == unread {
+                            Err(std::io::Error::other("read failed"))
+                        } else {
+                            Ok(holds_data)
+                        }
+                    })
+                };
+                assert_eq!(pick(false).as_ref(), Some(&unread), "{roots:?}");
+                assert_eq!(pick(true).as_ref(), Some(&readable), "{roots:?}");
+            }
+        }
+    }
+
+    #[test]
     fn dropbox_info_parser_bounds_size_and_rejects_traversal_and_control_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         let (onedrive, icloud, missing) = (
@@ -295,11 +329,11 @@ mod tests {
         std::fs::create_dir_all(icloud.join(vault::FOLDER_NAME)).unwrap();
         let expected = icloud.join(vault::FOLDER_NAME);
         assert_eq!(
-            pick_default_sync_folder(&[missing, onedrive.clone(), icloud], |p| p == expected),
+            pick_default_sync_folder(&[missing, onedrive.clone(), icloud], |p| Ok(p == expected)),
             Some(expected)
         );
         assert_eq!(
-            pick_default_sync_folder(std::slice::from_ref(&onedrive), |_| false),
+            pick_default_sync_folder(std::slice::from_ref(&onedrive), |_| Ok(false)),
             Some(onedrive.join(vault::FOLDER_NAME))
         );
 
@@ -341,5 +375,43 @@ mod tests {
         );
         assert!(google_drive_mount_candidates("../escape").is_empty());
         assert!(google_drive_mount_candidates("G\x07").is_empty());
+    }
+
+    #[test]
+    fn a_folder_is_inside_its_cloud_drive_only_when_the_whole_name_matches() {
+        let root = Path::new("/Users/ann/iCloudDrive/");
+        for (folder, inside) in [
+            ("/Users/ann/iCloudDrive", true),
+            ("/Users/ann/iCloudDrive/Ardia Sync", true),
+            ("/Users/ann/iCloudDrive/Work/Ardia Sync/", true),
+            ("/Users/ann/iCloudDrive 2/Ardia Sync", false),
+            ("/Users/ann/Dropbox/Ardia Sync", false),
+            ("/Users/ann", false),
+        ] {
+            assert_eq!(is_inside(Path::new(folder), root), inside, "{folder}");
+        }
+        let (folder, root) = (
+            Path::new(r"c:\users\ann\icloudDRIVE\Ardia Sync"),
+            Path::new(r"C:\Users\Ann\iCloudDrive"),
+        );
+        assert_eq!(is_inside(folder, root), cfg!(windows));
+    }
+
+    #[test]
+    fn only_a_folder_that_fills_the_trash_leaves_removing_to_other_devices_for_a_day() {
+        use crate::sync_folder::{FolderPatience, SyncFolder};
+        use crate::vault::{PlainFolders, Vault};
+        use ardia_state::sync_engine::Transport;
+        use std::sync::Arc;
+        const HOUR: i64 = 3_600_000;
+
+        let keys = Arc::new(ardia_state::sync_engine::sync_core::SyncKeys::new(&[5; 32]));
+        let patience = FolderPatience::new(Arc::default());
+        let home = tempfile::tempdir().unwrap();
+        let vault = || Vault::new(home.path(), keys.clone(), Arc::new(PlainFolders));
+        let wait = |vault, usual| SyncFolder::new(vault, &patience).removal_wait(usual);
+        assert_eq!(wait(vault(), HOUR), HOUR);
+        assert_eq!(wait(vault().filling_the_trash(), HOUR), 24 * HOUR);
+        assert_eq!(wait(vault().filling_the_trash(), 30 * HOUR), 30 * HOUR);
     }
 }

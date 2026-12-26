@@ -74,6 +74,7 @@ mod catch_panic_tests;
 mod control_click;
 #[cfg(test)]
 mod drag_frame_tests;
+mod frame_shown;
 #[cfg(test)]
 mod input_frame_tests;
 mod liquid_glass;
@@ -2756,6 +2757,7 @@ pub struct Window {
     press_mark: Option<PressMark>,
     pointer_exits: u64,
     last_drag_move: Option<(Point<Pixels>, MouseButton, Modifiers)>,
+    hovered_page: Option<crate::HoveredPage>,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -2777,6 +2779,7 @@ pub struct Window {
     presentation_retry: Option<(Instant, Duration)>,
     pub(crate) hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    present_hold: frame_shown::PresentHold,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
@@ -3878,6 +3881,7 @@ impl Window {
         platform_window.on_active_status_change(Box::new({
             let mut cx = cx.to_async();
             move |active| {
+                crate::fast::held_keys::note_key_repeats(false);
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
@@ -4170,6 +4174,7 @@ impl Window {
             press_mark: None,
             pointer_exits: 0,
             last_drag_move: None,
+            hovered_page: None,
             modifiers,
             capslock,
             scale_factor,
@@ -4190,6 +4195,7 @@ impl Window {
             presentation_retry: None,
             hovered,
             needs_present,
+            present_hold: Default::default(),
             scene_animation_interval,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
@@ -6718,6 +6724,9 @@ impl Window {
 
     #[profiling::function]
     fn present(&mut self) -> bool {
+        if self.holds_present() {
+            return false;
+        }
         #[cfg(feature = "profiler")]
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
@@ -6727,6 +6736,7 @@ impl Window {
                 .set_native_view_input(&self.native_view_input_steps());
         }
         let submitted = crate::fast::composition::present(self);
+        self.note_present(submitted);
         if submitted {
             self.note_submitted();
         }
@@ -10697,6 +10707,9 @@ impl Window {
         {
             return result;
         }
+        if let Some(result) = crate::fast::held_keys::drop_outlived(self, &event, cx) {
+            return result;
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let frame_demand_before = self.invalidator.frame_demand();
@@ -10757,6 +10770,10 @@ impl Window {
                 self.modifiers = mouse_exited.modifiers;
                 self.pointer_exits = self.pointer_exits.wrapping_add(1);
                 PlatformInput::MouseExited(mouse_exited)
+            }
+            PlatformInput::NativeViewPointer(pointer) => {
+                self.hovered_page = pointer.page;
+                PlatformInput::NativeViewPointer(pointer)
             }
             PlatformInput::ModifiersChanged(modifiers_changed) => {
                 self.modifiers = modifiers_changed.modifiers;
@@ -11260,7 +11277,9 @@ impl Window {
 
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving
         // the cursor any earlier would briefly select whatever is under the pointer instead.
-        self.reset_cursor_style(cx);
+        if !event.is::<crate::NativeViewPointerEvent>() {
+            self.reset_cursor_style(cx);
+        }
     }
 
     // If modifiers are not excessive (e.g. AltGr), and the input handler is accepting text input,
@@ -12057,6 +12076,11 @@ impl Window {
     /// [`App::set_prompt_builder`]), not for platform-native prompt dialogs.
     pub fn has_active_prompt(&self) -> bool {
         self.prompt.is_some()
+    }
+
+    #[allow(missing_docs)]
+    pub fn has_open_dialog(&self) -> bool {
+        self.has_active_prompt() || self.platform_window.has_native_dialog()
     }
 
     #[allow(missing_docs)]

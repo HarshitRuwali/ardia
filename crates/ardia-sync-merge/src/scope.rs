@@ -14,10 +14,14 @@ use std::sync::OnceLock;
 mod apply_records;
 mod drops;
 mod extraction;
+mod interrupted;
 mod parts;
+mod superseded;
+mod turns;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
+pub use turns::put_back;
 
 pub type Origin = (String, u64);
 
@@ -138,6 +142,10 @@ pub struct ScopeRuntime {
     rebases_finished: u64,
     stamps_refused: u64,
     retry_at: HashMap<String, Millis>,
+    replaced: Option<interrupted::Replaced>,
+    lost: HashMap<String, interrupted::Lost>,
+    interruptions: u32,
+    snapshot_wait: Option<turns::Wait>,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -267,7 +275,8 @@ impl ScopeState {
         {
             self.skipped_oversized.shift_remove(key);
         }
-        self.records.insert(key.to_owned(), record);
+        let old = self.records.insert(key.to_owned(), record);
+        self.runtime.keep_replaced(key, old);
         if let Some((records, _)) = &mut self.runtime.touched {
             records.insert(key.to_owned());
         }
@@ -275,10 +284,12 @@ impl ScopeState {
 
     pub fn drop_record(&mut self, key: &str) {
         self.skipped_oversized.shift_remove(key);
-        if self.records.shift_remove(key).is_some()
-            && let Some((records, _)) = &mut self.runtime.touched
-        {
-            records.insert(key.to_owned());
+        let old = self.records.shift_remove(key);
+        if old.is_some() {
+            self.runtime.keep_replaced(key, old);
+            if let Some((records, _)) = &mut self.runtime.touched {
+                records.insert(key.to_owned());
+            }
         }
     }
 
@@ -633,6 +644,10 @@ pub trait Transport {
         PART_BYTES
     }
 
+    fn removal_wait(&self, usual: Millis) -> Millis {
+        usual
+    }
+
     fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
         self.read(scope, known).map(Overview::whole)
     }
@@ -837,6 +852,7 @@ pub struct ScopeOptions<'a> {
     pub compact_after_logs: usize,
     pub compact_log_share: f64,
     pub compact_interval: Millis,
+    pub snapshot_turn: Millis,
     pub prune_grace: Millis,
     pub damaged_give_up: Millis,
     pub persist: Option<Box<Persist<'a>>>,
@@ -846,6 +862,7 @@ pub struct ScopeOptions<'a> {
     pub before_durable: Option<Box<BeforeDurable<'a>>>,
     pub launch: String,
     pub monotonic: fn() -> f64,
+    pub through_sleep: fn() -> Millis,
     pub native_save_ms: f64,
 }
 
@@ -863,15 +880,6 @@ pub fn this_launch() -> &'static str {
     })
 }
 
-pub fn steady_ms() -> f64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs_f64()
-        * 1000.0
-}
-
 impl Default for ScopeOptions<'_> {
     fn default() -> Self {
         ScopeOptions {
@@ -884,6 +892,7 @@ impl Default for ScopeOptions<'_> {
             compact_after_logs: 400,
             compact_log_share: 0.25,
             compact_interval: 10 * 60_000,
+            snapshot_turn: turns::TURN,
             prune_grace: 60 * 60_000,
             damaged_give_up: 86_400_000,
             persist: None,
@@ -892,7 +901,8 @@ impl Default for ScopeOptions<'_> {
             before_apply: None,
             before_durable: None,
             launch: this_launch().to_owned(),
-            monotonic: steady_ms,
+            monotonic: crate::clocks::steady_ms,
+            through_sleep: crate::clocks::through_sleep_ms,
             native_save_ms: super::apply_batches::NATIVE_SAVE_MS,
         }
     }
@@ -1527,7 +1537,6 @@ fn ingest(
             },
         ),
     };
-    state.damaged.shift_remove(id);
     if let Some(at) = retry {
         state.files.shift_remove(id);
         state.runtime.retry_at.insert(id.to_owned(), at);
@@ -1549,26 +1558,15 @@ pub fn pull(
         f.k != FileKind::Bad || bounded && (0..300_000).contains(&now.saturating_sub(f.at))
     };
     state.runtime.retry_at.retain(|_, at| now < *at);
-    let overview = if state.runtime.retry_at.is_empty() && state.files.values().all(known) {
-        transport.overview_known(scope, &state.files)?
-    } else {
-        let ids: Vec<String> = state
-            .files
-            .iter()
-            .filter(|(_, f)| known(f))
-            .map(|(id, _)| id)
-            .chain(state.runtime.retry_at.keys())
-            .cloned()
-            .collect();
-        transport.overview(scope, &ids)?
-    };
+    let overview = interrupted::look(state, transport, scope, &known)?;
     let parts::Merged {
         changed,
         read,
         unreadable,
         pending,
         present,
-    } = parts::merge_all(state, clock, transport, scope, overview)?;
+    } = interrupted::merge_or_undo(state, clock, transport, scope, overview, options)?;
+    state.forget_found_files(&read, options);
     state.files.retain(|id, _| present.contains(id));
     state.runtime.retry_at.retain(|id, _| present.contains(id));
     note_file_health(
@@ -1624,7 +1622,6 @@ pub fn retired_by(
     vv: &BTreeMap<String, u64>,
     now: Millis,
     prune_grace: Millis,
-    with_snapshots: bool,
 ) -> Vec<String> {
     files
         .iter()
@@ -1634,9 +1631,7 @@ pub fn retired_by(
             }
             match f.k {
                 FileKind::Log => covered(vv, (&f.d, f.s.unwrap_or(u64::MAX))),
-                FileKind::Snapshot => {
-                    with_snapshots && dominates(vv, f.vv.as_ref().unwrap_or(&BTreeMap::new()))
-                }
+                FileKind::Snapshot => dominates(vv, f.vv.as_ref().unwrap_or(&BTreeMap::new())),
                 FileKind::Bad => false,
             }
         })
@@ -1700,18 +1695,10 @@ pub fn compact(
     options: &mut ScopeOptions,
     force: bool,
 ) -> Result<bool, TransportError> {
-    if !force && !compaction_due(state, now, options) {
-        if let Some((id, own)) = newest_snapshot(&state.files, Some(device)) {
-            let ids = retired_by(
-                &state.files,
-                id,
-                own.vv.as_ref().unwrap_or(&BTreeMap::new()),
-                now,
-                options.prune_grace,
-                false,
-            );
-            let _ = prune(state, transport, scope, ids);
-        }
+    if !force && !state.may_write_snapshot(device, now, options) {
+        let wait = transport.removal_wait(options.prune_grace);
+        let ids = superseded::files(&state.files, now, wait);
+        let _ = prune(state, transport, scope, ids);
         return Ok(false);
     }
     flush(state, transport, scope, device, &|| now, options)?;
@@ -1777,7 +1764,8 @@ pub fn compact(
         },
     );
     state.snapshot_at = now;
-    let ids = retired_by(&state.files, &id, &vv, now, options.prune_grace, true);
+    let wait = transport.removal_wait(options.prune_grace);
+    let ids = retired_by(&state.files, &id, &vv, now, wait);
     prune(state, transport, scope, ids)?;
     Ok(true)
 }
@@ -2007,7 +1995,7 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         }
     }
     let mut unapplied: Vec<String> = Vec::new();
-    let mut held_apply = false;
+    let mut held_apply = state.waits_for_lost_files();
     let mut journal_failed = false;
     let mut waited_this_cycle = false;
     let hold = |options: &ScopeOptions| options.held();

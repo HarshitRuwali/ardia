@@ -94,6 +94,18 @@ pub(crate) fn read_dia_sidebar(
     }
 }
 
+fn export_unread(problems: &[String]) -> Option<String> {
+    let (first, rest) = problems.split_first()?;
+    let more = match rest.len() {
+        0 => String::new(),
+        1 => " (and 1 more problem)".to_owned(),
+        more => format!(" (and {more} more problems)"),
+    };
+    Some(format!(
+        "Some of the Safari export wasn't imported. {first}{more}."
+    ))
+}
+
 fn is_there(file: &Path, _: &str) -> bool {
     !crate::import_readers::confirmed_absent(file)
 }
@@ -109,12 +121,21 @@ pub(crate) fn read_safari(
         let Some(data) = patience.part(&EXPORT_FILE, move |_| safari::load_export(&file)) else {
             return Ok(ReadProfile::default());
         };
-        let data = data?;
+        let mut data = data?;
         let history = data.history();
+        let mut unread = data.bookmarks_problems;
+        let bookmarks = if !wants(plan, "bookmarks") {
+            unread.clear();
+            None
+        } else if data.bookmarks.is_none() && !unread.is_empty() {
+            Some(Err(unread.remove(0)))
+        } else {
+            data.bookmarks.map(Ok)
+        };
+        unread.append(&mut data.warnings);
         return Ok(ReadProfile {
-            bookmarks: wants(plan, "bookmarks")
-                .then(|| data.bookmarks.map(Ok).or(data.bookmarks_problem.map(Err)))
-                .flatten(),
+            notes: export_unread(&unread).into_iter().collect(),
+            bookmarks,
             history: wants(plan, "history").then_some(Ok(history)),
             passwords: wants(plan, "passwords").then_some(Ok(data.credentials)),
             cards: wants(plan, "cards").then_some(Ok(data.cards)),

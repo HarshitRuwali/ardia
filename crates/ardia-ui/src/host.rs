@@ -47,6 +47,7 @@ pub struct OpenWindowTarget {
     pub host_window: Option<ExternalWindowHandle>,
     pub background: bool,
     pub first_opening: bool,
+    pub from_link: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +269,9 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
     fn page_views_never_attach(&self) -> bool {
         false
     }
+    fn page_holes_closed(&self, _window: &WindowId) -> bool {
+        true
+    }
     fn set_mounted_viewports(&self, _window: WindowId, _tabs: Vec<TabId>) {}
     fn set_chrome_recoverable(&self, _window: WindowId, _recoverable: bool) {}
     fn page_slots(
@@ -295,6 +299,9 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         false
     }
     fn extension_command(&self, _command: ExtensionCommand) {}
+    fn run_extension_shortcut(&self, _tab: &TabId, _key: gpui::NativeKey) -> bool {
+        false
+    }
     fn open_little_ardia_in_main(&self, window_id: WindowId);
     fn open_utility_window(&self, kind: UtilityWindowKind);
     fn open_onboarding_picker(&self);
@@ -998,6 +1005,8 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
 
     fn finish_tab_switch(&self, _window_id: &WindowId, _tab_id: &TabId, _ticket: u64) {}
 
+    fn pages_on_screen(&self, _window_id: &WindowId, _pages: Vec<ardia_engine::ViewToken>) {}
+
     fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
         None
     }
@@ -1358,9 +1367,12 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         Vec::new()
     }
 
-    fn relink_programs(&self, plugin: &str) -> Result<(), String> {
+    fn relink_programs(
+        &self,
+        plugin: &str,
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
         let _ = plugin;
-        Err("This plugin has no programs.".to_owned())
+        None
     }
 
     fn download_settings(&self, profile: &ProfileId) -> Option<DownloadSettings> {
