@@ -647,7 +647,7 @@ fn command_bindings_on(
         }
     }
     out.extend(late);
-    out.extend(close_settings::bindings_on(platform, map, &owners, cx));
+    out.extend(close_settings::bind(platform, sources, map, &owners, cx));
     out
 }
 

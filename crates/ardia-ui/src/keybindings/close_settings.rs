@@ -1,14 +1,17 @@
 use super::*;
 use ardia_state::platform::PlatformCapabilities;
 
-pub(super) fn bindings_on(
+pub(super) fn bind(
     platform: Platform,
+    sources: &[ShortcutSource],
     map: &ShortcutMap,
     owners: &[(String, String)],
     cx: &App,
 ) -> Vec<KeyBinding> {
     let id = Command::CloseTab.id();
-    if !PlatformCapabilities::for_os(platform).shortcut_closes_settings() {
+    if !PlatformCapabilities::for_os(platform).shortcut_closes_settings()
+        || sources.iter().all(|source| source.id != id)
+    {
         return Vec::new();
     }
     let Some(settings) = KeyBindingContextPredicate::parse(SETTINGS_CONTEXT).ok() else {
