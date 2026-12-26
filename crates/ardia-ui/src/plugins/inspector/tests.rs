@@ -342,12 +342,24 @@ const CLIENT: gpui::Decorations = gpui::Decorations::Client {
     },
 };
 
+fn desktop_titles(cx: &mut TestAppContext, titled: bool) {
+    use ardia_state::settings::WindowButtons;
+    let style = if titled {
+        WindowButtons::Hidden
+    } else {
+        WindowButtons::Native
+    };
+    cx.update(|cx| crate::window::client_frame::sync_style(style, cx));
+}
+
 fn strip_on(
     cx: &mut TestAppContext,
     platform: ardia_state::shortcuts::Platform,
     decorations: gpui::Decorations,
+    titled: bool,
 ) -> (Option<Bounds<Pixels>>, Bounds<Pixels>) {
     crate::window::caption_buttons::draw_as(Some(platform));
+    desktop_titles(cx, titled);
     let (_fake, _view, mut visual, handle) = open(cx);
     cx.simulate_window_decorations_change(
         visual.update(|window, _| window.window_handle()),
@@ -358,6 +370,7 @@ fn strip_on(
     let strip = visual.debug_bounds("window-drag-strip");
     let title = bounds(&mut visual, "inspector-title");
     cx.update(|cx| assert!(handle.dispose(cx)));
+    desktop_titles(cx, false);
     crate::window::caption_buttons::draw_as(None);
     (strip, title)
 }
@@ -372,6 +385,7 @@ fn under_a_linux_title_bar_from_the_desktop_no_drag_strip_sits_above_the_title(
         cx,
         ardia_state::shortcuts::Platform::Linux,
         gpui::Decorations::Server,
+        true,
     );
     assert_eq!(strip, None);
     assert!(
@@ -386,23 +400,23 @@ fn under_a_linux_title_bar_from_the_desktop_no_drag_strip_sits_above_the_title(
 fn a_window_without_a_title_bar_of_its_own_keeps_the_drag_strip(cx: &mut TestAppContext) {
     use ardia_state::shortcuts::Platform;
 
-    for (platform, decorations) in [
-        (Platform::Linux, CLIENT),
-        (Platform::Windows, gpui::Decorations::Server),
-        (Platform::Mac, gpui::Decorations::Server),
+    for (platform, decorations, titled) in [
+        (Platform::Linux, CLIENT, false),
+        (Platform::Linux, gpui::Decorations::Server, false),
+        (Platform::Windows, gpui::Decorations::Server, true),
+        (Platform::Mac, gpui::Decorations::Server, true),
     ] {
-        let (strip, title) = strip_on(cx, platform, decorations);
-        let strip = strip.unwrap_or_else(|| panic!("{platform:?} {decorations:?}: no strip"));
-        assert!(
-            title.top() >= strip.bottom(),
-            "{platform:?} {decorations:?}"
-        );
+        let (strip, title) = strip_on(cx, platform, decorations, titled);
+        let case = format!("{platform:?} {decorations:?} titled by the desktop: {titled}");
+        let strip = strip.unwrap_or_else(|| panic!("{case}: no strip"));
+        assert!(title.top() >= strip.bottom(), "{case}");
     }
 }
 
 #[gpui::test]
 fn the_drag_strip_follows_a_decorations_change_in_the_open_window(cx: &mut TestAppContext) {
     crate::window::caption_buttons::draw_as(Some(ardia_state::shortcuts::Platform::Linux));
+    desktop_titles(cx, true);
     let (_fake, _view, mut visual, handle) = open(cx);
     let window = visual.update(|window, _| window.window_handle());
     let mut strip_after = |cx: &mut TestAppContext, decorations| {
@@ -417,6 +431,7 @@ fn the_drag_strip_follows_a_decorations_change_in_the_open_window(cx: &mut TestA
         strip_after(cx, CLIENT),
     ];
     cx.update(|cx| assert!(handle.dispose(cx)));
+    desktop_titles(cx, false);
     crate::window::caption_buttons::draw_as(None);
     assert_eq!(shown, [true, false, true]);
 }

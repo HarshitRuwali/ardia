@@ -44,7 +44,7 @@ pub fn window_scroll_body(
         .min_h_0()
         .flex()
         .flex_col()
-        .children(app_draws_the_title_bar(window).then(|| {
+        .children(needs_own_drag_strip(window).then(|| {
             crate::sidebar::header::frame_window_drag(
                 div()
                     .debug_selector(|| "window-drag-strip".into())
@@ -62,12 +62,9 @@ pub fn window_scroll_body(
         ))
 }
 
-pub fn app_draws_the_title_bar(window: &Window) -> bool {
+pub fn needs_own_drag_strip(window: &Window) -> bool {
     crate::window::caption_buttons::platform() != ardia_state::shortcuts::Platform::Linux
-        || matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        )
+        || !crate::window::caption_buttons::titled_by_desktop(window)
 }
 
 pub const DIALOG_REST_SCALE: f32 = 0.96;
