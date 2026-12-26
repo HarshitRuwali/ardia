@@ -2498,7 +2498,10 @@ mod linux_host {
             host.pump_for(Duration::from_millis(50));
         };
         press_and_release(&|| {});
-        assert_eq!(*turns.borrow(), [], "another app still has the keyboard");
+        assert!(
+            turns.borrow().is_empty(),
+            "another app still has the keyboard"
+        );
         press_and_release(&|| focus_window(host, engine, xid));
         assert_eq!(turns.borrow().last(), Some(&true), "focus moved for real");
         press_and_release(&|| focus_window(host, engine, app));
