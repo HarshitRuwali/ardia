@@ -1,0 +1,3383 @@
+diff --git a/crates/ardia-app/Cargo.toml b/crates/ardia-app/Cargo.toml
+index 66dd716adb..c96bf866ed 100644
+--- a/crates/ardia-app/Cargo.toml
++++ b/crates/ardia-app/Cargo.toml
+@@ -113,7 +113,7 @@ oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876
+ async-io = "2"
+ futures-lite = "2"
+ inotify = { version = "0.11", default-features = false }
+-x11rb = { version = "0.13.1", features = ["randr"] }
++x11rb = { version = "0.13.1", features = ["randr", "xinput"] }
+ xkeysym = "0.2"
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+diff --git a/crates/ardia-app/src/coordinator/effects.rs b/crates/ardia-app/src/coordinator/effects.rs
+index e0b0b341e9..f26e6d3bc4 100644
+--- a/crates/ardia-app/src/coordinator/effects.rs
++++ b/crates/ardia-app/src/coordinator/effects.rs
+@@ -86,6 +86,9 @@ pub enum ShellEffect {
+         window: WindowId,
+         command: String,
+         hold: u64,
++        pressed: Vec<String>,
++        is_repeat: bool,
++        held_since_a_window_closed: bool,
+     },
+     AskControlPeer {
+         question: crate::control_doorbell::Question,
+diff --git a/crates/ardia-app/src/global_hotkey/linux/x11.rs b/crates/ardia-app/src/global_hotkey/linux/x11.rs
+index e7e325f7de..da668927f2 100644
+--- a/crates/ardia-app/src/global_hotkey/linux/x11.rs
++++ b/crates/ardia-app/src/global_hotkey/linux/x11.rs
+@@ -2,11 +2,13 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
+ 
+ use x11rb::connection::Connection;
+ use x11rb::protocol::Event;
++use x11rb::protocol::xinput::{self, ConnectionExt as _};
+ use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, Keycode, Mapping, ModMask, Window};
+ use x11rb::rust_connection::RustConnection;
+ 
+-use super::{hop, keyboard_remapped, pressed};
++use super::{hop, keyboard_remapped, pressed, revoked};
+ use crate::coordinator::AppCoordinator;
++use crate::global_hotkey::page_presses::PAGE_PRESSES;
+ use crate::global_hotkey::registry::{GlobalShortcut, TimedPresses};
+ use crate::global_hotkey::search::HotKeyRole;
+ use crate::global_hotkey::{self, Chord};
+@@ -20,6 +22,7 @@ const SUPER: u16 = 64;
+ const LOCK_STATES: [u16; 4] = [0, LOCK, NUM_LOCK, LOCK | NUM_LOCK];
+ const CHORD_MASK: u16 = SHIFT | CONTROL | ALT | SUPER;
+ const CORE_GROUP_COLUMNS: usize = 4;
++const ALL_MASTER_DEVICES: xinput::DeviceId = 1;
+ const KEYPAD_KEYSYMS: std::ops::RangeInclusive<u32> = 0xFF80..=0xFFBD;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -28,6 +31,31 @@ struct Grab {
+     role: HotKeyRole,
+     keycode: Keycode,
+     mods: u16,
++    waits_for_release: bool,
++}
++
++#[derive(Default)]
++struct HeldKeys {
++    presses: TimedPresses,
++    tickets: [u64; 2],
++}
++
++impl HeldKeys {
++    fn follow(&mut self, grab: Grab) {
++        if std::mem::replace(&mut self.tickets[grab.role.index()], grab.ticket) != grab.ticket {
++            self.presses.forget(grab.role);
++        }
++    }
++
++    fn pressed(&mut self, grab: Grab, at: u32) -> bool {
++        self.follow(grab);
++        self.presses.pressed(grab.role, u64::from(at))
++    }
++
++    fn released(&mut self, grab: Grab, at: u32) {
++        self.follow(grab);
++        self.presses.released(grab.role, u64::from(at));
++    }
+ }
+ 
+ pub struct X11 {
+@@ -109,10 +137,136 @@ fn grabbed(grabs: &Mutex<Vec<Grab>>, keycode: Keycode, state: u16) -> Option<Gra
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .iter()
+-        .find(|grab| grab.keycode == keycode && grab.mods == mods)
++        .find(|grab| !grab.waits_for_release && grab.keycode == keycode && grab.mods == mods)
+         .copied()
+ }
+ 
++fn grabs_on(grabs: &Mutex<Vec<Grab>>, keycode: Keycode) -> Vec<Grab> {
++    let grabs = grabs.lock().unwrap_or_else(PoisonError::into_inner);
++    let on_key = grabs.iter().filter(|grab| grab.keycode == keycode);
++    on_key.copied().collect()
++}
++
++fn ungrab(
++    connection: &RustConnection,
++    root: Window,
++    (keycode, mods): (Keycode, u16),
++    locks: &[u16],
++) {
++    for lock in locks {
++        if let Err(problem) = connection.ungrab_key(keycode, root, ModMask::from(mods | lock)) {
++            log::debug!("the X server didn't release a global shortcut: {problem}");
++        }
++    }
++    if let Err(problem) = connection.flush() {
++        log::debug!("the X connection didn't flush: {problem}");
++    }
++}
++
++fn take(connection: &RustConnection, root: Window, (keycode, mods): (Keycode, u16)) -> bool {
++    for (done, lock) in LOCK_STATES.iter().enumerate() {
++        let grabbed = connection
++            .grab_key(
++                false,
++                root,
++                ModMask::from(mods | lock),
++                keycode,
++                GrabMode::ASYNC,
++                GrabMode::ASYNC,
++            )
++            .ok()
++            .and_then(|cookie| cookie.check().ok())
++            .is_some();
++        if !grabbed {
++            ungrab(connection, root, (keycode, mods), &LOCK_STATES[..done]);
++            return false;
++        }
++    }
++    true
++}
++
++fn note_key_up(role: HotKeyRole) {
++    if role == HotKeyRole::Search {
++        PAGE_PRESSES.key_is_up();
++    }
++}
++
++fn is_down(connection: &RustConnection, keycode: Keycode) -> bool {
++    let keymap = connection.query_keymap().ok();
++    let keymap = keymap.and_then(|cookie| cookie.reply().ok());
++    keymap.is_some_and(|map| map.keys[usize::from(keycode / 8)] & (1 << (keycode % 8)) != 0)
++}
++
++fn hear_releases(connection: &RustConnection, root: Window, hear: bool) -> bool {
++    let mask = if hear {
++        xinput::XIEventMask::RAW_KEY_RELEASE
++    } else {
++        xinput::XIEventMask::default()
++    };
++    let masks = [xinput::EventMask {
++        deviceid: ALL_MASTER_DEVICES,
++        mask: vec![mask],
++    }];
++    let version = connection.xinput_xi_query_version(2, 1).ok();
++    version.is_some_and(|cookie| cookie.reply().is_ok())
++        && connection
++            .xinput_xi_select_events(root, &masks)
++            .ok()
++            .is_some_and(|cookie| cookie.check().is_ok())
++}
++
++enum Handover {
++    Taken,
++    Refused,
++    HeldAgain,
++}
++
++fn take_waiting(
++    grabs: &mut Vec<Grab>,
++    released: u32,
++    mut take: impl FnMut(Grab) -> Handover,
++) -> Vec<Grab> {
++    let mut refused = Vec::new();
++    grabs.retain_mut(|grab| {
++        if !grab.waits_for_release || u32::from(grab.keycode) != released {
++            return true;
++        }
++        match take(*grab) {
++            Handover::Taken => grab.waits_for_release = false,
++            Handover::HeldAgain => {}
++            Handover::Refused => {
++                refused.push(*grab);
++                return false;
++            }
++        }
++        true
++    });
++    refused
++}
++
++fn grab_released_keys(
++    connection: &RustConnection,
++    root: Window,
++    grabs: &Mutex<Vec<Grab>>,
++    keycode: u32,
++) -> Vec<Grab> {
++    let mut grabs = grabs.lock().unwrap_or_else(PoisonError::into_inner);
++    let refused = take_waiting(&mut grabs, keycode, |grab| {
++        note_key_up(grab.role);
++        if is_down(connection, grab.keycode) {
++            Handover::HeldAgain
++        } else if take(connection, root, (grab.keycode, grab.mods)) {
++            Handover::Taken
++        } else {
++            Handover::Refused
++        }
++    });
++    if !grabs.iter().any(|grab| grab.waits_for_release) {
++        hear_releases(connection, root, false);
++    }
++    refused
++}
++
+ impl X11 {
+     pub fn start(coordinator: Weak<AppCoordinator>) -> Option<Self> {
+         let (connection, screen) = match x11rb::connect(None) {
+@@ -129,12 +283,13 @@ impl X11 {
+         let started = crate::counted::thread_under(
+             "ardia-global-shortcuts",
+             crate::counted::token(),
+-            move || listen(&listening.0, &listening.1, &coordinator),
++            move || listen(&listening.0, root, &listening.1, &coordinator),
+         );
+         if let Err(problem) = started {
+             log::warn!("the global shortcut thread didn't start: {problem}");
+             return None;
+         }
++        PAGE_PRESSES.key_is_up();
+         Some(X11 {
+             connection,
+             root,
+@@ -160,20 +315,6 @@ impl X11 {
+             keysym,
+         )
+     }
+-
+-    fn ungrab(&self, keycode: Keycode, mods: u16, locks: &[u16]) {
+-        for lock in locks {
+-            if let Err(problem) =
+-                self.connection
+-                    .ungrab_key(keycode, self.root, ModMask::from(mods | lock))
+-            {
+-                log::debug!("the X server didn't release a global shortcut: {problem}");
+-            }
+-        }
+-        if let Err(problem) = self.connection.flush() {
+-            log::debug!("the X connection didn't flush: {problem}");
+-        }
+-    }
+ }
+ 
+ impl GlobalShortcut for X11 {
+@@ -182,45 +323,29 @@ impl GlobalShortcut for X11 {
+     fn register(&mut self, role: HotKeyRole, chord: Chord) -> Option<u64> {
+         let (keycode, shifted) = self.keycode(chord.key_code)?;
+         let mods = x_modifiers(chord.modifiers) | if shifted { SHIFT } else { 0 };
+-        let taken = physically_taken(
+-            &self.grabs.lock().unwrap_or_else(PoisonError::into_inner),
+-            keycode,
+-            mods,
+-        );
+-        if taken {
++        let mut grabs = self.grabs.lock().unwrap_or_else(PoisonError::into_inner);
++        if physically_taken(&grabs, keycode, mods) {
+             log::info!("another global shortcut already holds this key");
+             return None;
+         }
+-        for (done, lock) in LOCK_STATES.iter().enumerate() {
+-            let grabbed = self
+-                .connection
+-                .grab_key(
+-                    false,
+-                    self.root,
+-                    ModMask::from(mods | lock),
+-                    keycode,
+-                    GrabMode::ASYNC,
+-                    GrabMode::ASYNC,
+-                )
+-                .ok()
+-                .and_then(|cookie| cookie.check().ok())
+-                .is_some();
+-            if !grabbed {
+-                self.ungrab(keycode, mods, &LOCK_STATES[..done]);
++        let waits_for_release = is_down(&self.connection, keycode)
++            && hear_releases(&self.connection, self.root, true)
++            && is_down(&self.connection, keycode);
++        if !waits_for_release {
++            note_key_up(role);
++            if !take(&self.connection, self.root, (keycode, mods)) {
+                 return None;
+             }
+         }
+         self.next += 1;
+         let ticket = self.next;
+-        self.grabs
+-            .lock()
+-            .unwrap_or_else(PoisonError::into_inner)
+-            .push(Grab {
+-                ticket,
+-                role,
+-                keycode,
+-                mods,
+-            });
++        grabs.push(Grab {
++            ticket,
++            role,
++            keycode,
++            mods,
++            waits_for_release,
++        });
+         Some(ticket)
+     }
+ 
+@@ -231,18 +356,19 @@ impl GlobalShortcut for X11 {
+             at.map(|at| grabs.remove(at))
+         };
+         if let Some(grab) = released {
+-            self.ungrab(grab.keycode, grab.mods, &LOCK_STATES);
++            let key = (grab.keycode, grab.mods);
++            ungrab(&self.connection, self.root, key, &LOCK_STATES);
+         }
+     }
+ }
+ 
+ fn listen(
+     connection: &RustConnection,
++    root: Window,
+     grabs: &Mutex<Vec<Grab>>,
+     coordinator: &Weak<AppCoordinator>,
+ ) {
+-    let mut presses = TimedPresses::default();
+-    let mut tickets = [0u64; 2];
++    let mut held = HeldKeys::default();
+     while coordinator.strong_count() > 0 {
+         let event = match connection.wait_for_event() {
+             Ok(event) => event,
+@@ -256,10 +382,7 @@ fn listen(
+                 let Some(grab) = grabbed(grabs, key.detail, u16::from(key.state)) else {
+                     continue;
+                 };
+-                if std::mem::replace(&mut tickets[grab.role.index()], grab.ticket) != grab.ticket {
+-                    presses.forget(grab.role);
+-                }
+-                if presses.pressed(grab.role, u64::from(key.time)) {
++                if held.pressed(grab, key.time) {
+                     let (role, ticket) = (grab.role, grab.ticket);
+                     hop(coordinator, move |app| {
+                         let closed_the_bar = role == HotKeyRole::Search
+@@ -271,8 +394,13 @@ fn listen(
+                 }
+             }
+             Event::KeyRelease(key) => {
+-                if let Some(grab) = grabbed(grabs, key.detail, u16::from(key.state)) {
+-                    presses.released(grab.role, u64::from(key.time));
++                for grab in grabs_on(grabs, key.detail) {
++                    held.released(grab, key.time);
++                }
++            }
++            Event::XinputRawKeyRelease(key) => {
++                for grab in grab_released_keys(connection, root, grabs, key.detail) {
++                    hop(coordinator, move |app| revoked(app, grab.role, grab.ticket));
+                 }
+             }
+             event if keyboard_mapping_changed(&event) => {
+@@ -286,8 +414,8 @@ fn listen(
+ #[cfg(test)]
+ mod tests {
+     use super::{
+-        ALT, CONTROL, Grab, LOCK, NUM_LOCK, SHIFT, SUPER, find_keycode, grabbed,
+-        keyboard_mapping_changed, physically_taken, x_modifiers,
++        ALT, CONTROL, Grab, Handover, HeldKeys, LOCK, NUM_LOCK, SHIFT, SUPER, find_keycode,
++        grabbed, grabs_on, keyboard_mapping_changed, physically_taken, take_waiting, x_modifiers,
+     };
+     use crate::global_hotkey::search::HotKeyRole;
+     use crate::global_hotkey::{MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT};
+@@ -394,6 +522,7 @@ mod tests {
+             role: HotKeyRole::Little,
+             keycode: 61,
+             mods: CONTROL | SHIFT,
++            waits_for_release: false,
+         };
+         assert!(
+             physically_taken(&[little], 61, CONTROL | SHIFT),
+@@ -428,6 +557,7 @@ mod tests {
+             role: HotKeyRole::Little,
+             keycode: 57,
+             mods: CONTROL | ALT,
++            waits_for_release: false,
+         };
+         let grabs = Mutex::new(vec![grab]);
+         assert_eq!(grabbed(&grabs, 57, CONTROL | ALT), Some(grab));
+@@ -438,4 +568,177 @@ mod tests {
+         assert_eq!(grabbed(&grabs, 57, CONTROL), None);
+         assert_eq!(grabbed(&grabs, 58, CONTROL | ALT), None);
+     }
++
++    const K: u8 = 45;
++
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    enum Step {
++        Modifiers { down: bool },
++        KeyDown,
++        KeyUp,
++        Repeat,
++        ArdiaInFront,
++        OtherAppInFront { waits: bool },
++    }
++
++    const STEPS: [Step; 8] = [
++        Step::Modifiers { down: true },
++        Step::Modifiers { down: false },
++        Step::KeyDown,
++        Step::KeyUp,
++        Step::Repeat,
++        Step::ArdiaInFront,
++        Step::OtherAppInFront { waits: true },
++        Step::OtherAppInFront { waits: false },
++    ];
++
++    #[derive(Default)]
++    struct Desk {
++        now: u32,
++        modifiers: bool,
++        key: bool,
++        next: u64,
++        grabs: Mutex<Vec<Grab>>,
++        grab_runs: bool,
++        held: HeldKeys,
++        fired: usize,
++    }
++
++    impl Desk {
++        fn grab_starts(&self) -> bool {
++            self.modifiers
++                && grabs_on(&self.grabs, K)
++                    .iter()
++                    .any(|g| !g.waits_for_release)
++        }
++
++        fn hears_press(&mut self) {
++            let state = if self.modifiers { CONTROL | ALT } else { 0 };
++            if let Some(grab) = grabbed(&self.grabs, K, state) {
++                self.fired += usize::from(self.held.pressed(grab, self.now));
++            }
++        }
++
++        fn hears_release(&mut self) {
++            for grab in grabs_on(&self.grabs, K) {
++                self.held.released(grab, self.now);
++            }
++        }
++
++        fn step(&mut self, step: Step) -> bool {
++            self.now += 1;
++            let fired = self.fired;
++            let mut runs = 0;
++            match step {
++                Step::Modifiers { down } if down != self.modifiers => self.modifiers = down,
++                Step::KeyDown if !self.key => {
++                    self.key = true;
++                    self.grab_runs = self.grab_starts();
++                    if self.grab_runs {
++                        self.hears_press();
++                    }
++                    let other_app_in_front = !self.grabs.lock().unwrap().is_empty();
++                    runs = usize::from(self.modifiers && other_app_in_front);
++                }
++                Step::KeyUp if self.key => {
++                    self.key = false;
++                    if std::mem::take(&mut self.grab_runs) {
++                        self.hears_release();
++                    }
++                    let refused =
++                        take_waiting(&mut self.grabs.lock().unwrap(), u32::from(K), |_| {
++                            Handover::Taken
++                        });
++                    assert!(refused.is_empty());
++                }
++                Step::Repeat if self.key => {
++                    self.grab_runs |= self.grab_starts();
++                    if self.grab_runs {
++                        self.hears_release();
++                        self.hears_press();
++                    }
++                }
++                Step::ArdiaInFront => self.grabs.lock().unwrap().clear(),
++                Step::OtherAppInFront { waits } if self.grabs.lock().unwrap().is_empty() => {
++                    self.next += 1;
++                    self.grabs.lock().unwrap().push(Grab {
++                        ticket: self.next,
++                        role: HotKeyRole::Search,
++                        keycode: K,
++                        mods: CONTROL | ALT,
++                        waits_for_release: waits && self.key,
++                    });
++                }
++                _ => return false,
++            }
++            assert_eq!(self.fired - fired, runs, "{step:?}");
++            true
++        }
++    }
++
++    #[test]
++    fn a_shortcut_runs_on_every_press_and_on_no_repeat_in_any_order_of_events() {
++        const DEPTH: u32 = 7;
++        let mut presses = 0;
++        for order in 0..STEPS.len().pow(DEPTH) {
++            let mut desk = Desk::default();
++            let steps = (0..DEPTH).map(|at| STEPS[order / STEPS.len().pow(at) % STEPS.len()]);
++            for step in steps {
++                if !desk.step(step) {
++                    break;
++                }
++            }
++            presses += desk.fired;
++        }
++        assert!(presses > 0);
++    }
++
++    #[test]
++    fn only_the_released_key_is_grabbed_and_only_while_it_stays_up() {
++        let grab = |ticket, keycode, waits_for_release| Grab {
++            ticket,
++            role: HotKeyRole::Search,
++            keycode,
++            mods: CONTROL,
++            waits_for_release,
++        };
++        let others = [grab(2, 44, true), grab(3, K, false)];
++        for (handover, left, refused) in [
++            (Handover::Taken, Some(grab(1, K, false)), 0),
++            (Handover::HeldAgain, Some(grab(1, K, true)), 0),
++            (Handover::Refused, None, 1),
++        ] {
++            let mut grabs = vec![grab(1, K, true), others[0], others[1]];
++            let mut handover = Some(handover);
++            let dropped = take_waiting(&mut grabs, u32::from(K), |asked| {
++                assert_eq!(asked.ticket, 1);
++                handover.take().expect("asked once")
++            });
++            assert_eq!(dropped.len(), refused);
++            let expected: Vec<Grab> = left.into_iter().chain(others).collect();
++            assert_eq!(grabs, expected);
++        }
++    }
++
++    #[test]
++    fn a_keyboard_remap_between_a_repeats_release_and_press_runs_nothing() {
++        let mut desk = Desk::default();
++        for step in [
++            Step::OtherAppInFront { waits: true },
++            Step::Modifiers { down: true },
++            Step::KeyDown,
++        ] {
++            assert!(desk.step(step));
++        }
++        assert_eq!(desk.fired, 1);
++        desk.hears_release();
++        assert!(desk.step(Step::ArdiaInFront));
++        assert!(desk.step(Step::OtherAppInFront { waits: true }));
++        desk.hears_press();
++        assert_eq!(desk.fired, 1);
++        for step in [Step::Repeat, Step::KeyUp, Step::KeyDown] {
++            assert!(desk.step(step));
++        }
++        assert_eq!(desk.fired, 2);
++    }
+ }
+diff --git a/crates/ardia-app/src/global_hotkey/mod.rs b/crates/ardia-app/src/global_hotkey/mod.rs
+index 1e9e997bd8..51eb13649b 100644
+--- a/crates/ardia-app/src/global_hotkey/mod.rs
++++ b/crates/ardia-app/src/global_hotkey/mod.rs
+@@ -4,6 +4,7 @@ pub use platform::*;
+ 
+ pub mod chord;
+ pub mod driver;
++pub mod page_presses;
+ pub mod registry;
+ pub mod search;
+ 
+diff --git a/crates/ardia-app/src/global_hotkey/page_presses.rs b/crates/ardia-app/src/global_hotkey/page_presses.rs
+new file mode 100644
+index 0000000000..5e96f6a7bf
+--- /dev/null
++++ b/crates/ardia-app/src/global_hotkey/page_presses.rs
+@@ -0,0 +1,54 @@
++use std::sync::atomic::{AtomicU64, Ordering};
++
++pub static PAGE_PRESSES: PagePresses = PagePresses::new();
++
++pub struct PagePresses {
++    key_ups: AtomicU64,
++    at_last_press: AtomicU64,
++}
++
++impl PagePresses {
++    pub const fn new() -> Self {
++        PagePresses {
++            key_ups: AtomicU64::new(0),
++            at_last_press: AtomicU64::new(0),
++        }
++    }
++
++    pub fn key_is_up(&self) {
++        self.key_ups.fetch_add(1, Ordering::AcqRel);
++    }
++
++    pub fn still_held(&self, engine_says_repeat: bool) -> bool {
++        let now = self.key_ups.load(Ordering::Acquire);
++        let before = self.at_last_press.swap(now, Ordering::AcqRel);
++        engine_says_repeat && now != 0 && now == before
++    }
++}
++
++impl Default for PagePresses {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::PagePresses;
++
++    #[test]
++    fn a_page_press_is_a_repeat_only_while_its_key_was_never_seen_up() {
++        let presses = PagePresses::new();
++        assert!(!presses.still_held(true), "nobody watches the key");
++        presses.key_is_up();
++        assert!(!presses.still_held(false));
++        assert!(presses.still_held(true) && presses.still_held(true));
++        presses.key_is_up();
++        assert!(
++            !presses.still_held(true),
++            "Chromium missed the release that the search bar got"
++        );
++        assert!(presses.still_held(true));
++        assert!(!presses.still_held(false), "a new press");
++    }
++}
+diff --git a/crates/ardia-app/src/linux_page_keys.rs b/crates/ardia-app/src/linux_page_keys.rs
+index eb8533ae17..6c677e6cee 100644
+--- a/crates/ardia-app/src/linux_page_keys.rs
++++ b/crates/ardia-app/src/linux_page_keys.rs
+@@ -122,6 +122,13 @@ fn typed_key(event: &KeyEvent) -> Option<String> {
+     }
+ }
+ 
++pub fn key_names(event: &KeyEvent) -> Vec<String> {
++    typed_key(event)
++        .into_iter()
++        .chain(named_key(event.key_code))
++        .collect()
++}
++
+ fn prefix(modifiers: Modifiers, shift: bool) -> String {
+     let mut out = String::with_capacity(20);
+     for (on, name) in [
+diff --git a/crates/ardia-app/src/policy.rs b/crates/ardia-app/src/policy.rs
+index 108efaa354..5a775f795e 100644
+--- a/crates/ardia-app/src/policy.rs
++++ b/crates/ardia-app/src/policy.rs
+@@ -431,6 +431,11 @@ impl AppCoordinator {
+         ) else {
+             return false;
+         };
++        if ardia_ui::held_keys::runs_once_per_press(&command)
++            && crate::global_hotkey::page_presses::PAGE_PRESSES.still_held(event.is_repeat)
++        {
++            return true;
++        }
+         if platform == Platform::Windows {
+             if ardia_ui::keybindings::is_reserved_on(platform, &command) {
+                 return false;
+@@ -450,6 +455,7 @@ impl AppCoordinator {
+             return false;
+         }
+         let hold = self.linux_page_holds.lock().take(event.modifiers);
++        let pressed = crate::linux_page_keys::key_names(event);
+         ardia_telemetry::counts::count(match reach {
+             PageKeyReach::Reserved => "linux_page_shortcuts_taken",
+             PageKeyReach::Unhandled => "linux_page_unhandled_shortcuts_taken",
+@@ -458,6 +464,9 @@ impl AppCoordinator {
+             window,
+             command,
+             hold,
++            held_since_a_window_closed: gpui::key_held_since_a_window_closed(&pressed),
++            pressed,
++            is_repeat: event.is_repeat,
+         });
+         true
+     }
+diff --git a/crates/ardia-app/src/reconcile.rs b/crates/ardia-app/src/reconcile.rs
+index c08d594cc6..8801ca8b4b 100644
+--- a/crates/ardia-app/src/reconcile.rs
++++ b/crates/ardia-app/src/reconcile.rs
+@@ -5958,6 +5958,75 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++<<<<<<< HEAD
++    fn a_search_shortcut_held_in_a_page_runs_once_and_other_held_shortcuts_repeat() {
++        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
++        use ardia_state::shortcuts::Shortcut;
++        let h = SlotApp::build(EngineBackend::Linux, false);
++        let engine_window = h.app.engine_window(&h.window).expect("attached");
++        for (id, glyphs) in [("searchWithLittleArdia", "⌥⌘K"), ("duplicateTab", "⌥⌘J")] {
++            h.app
++                .dispatch_action(Action::SetShortcut {
++                    id: id.to_owned(),
++                    shortcut: Shortcut::parse_glyphs(glyphs),
++                })
++                .unwrap();
++        }
++        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
++        let runs = |key_code: u16, key: &str, is_repeat: bool| {
++            h.app.take_effects();
++            let event = KeyEvent {
++                kind: KeyEventKind::Down,
++                key_code,
++                characters_ignoring_modifiers: key.to_owned(),
++                modifiers: Modifiers::CONTROL | Modifiers::OPTION,
++                is_repeat,
++                ..Default::default()
++            };
++            let taken = ardia_engine::HostPolicy::handle_key(&policy, engine_window, &event);
++            assert!(taken, "{key}");
++            h.app.take_effects().len()
++        };
++        let press_and_hold =
++            |key_code, key| [false, true, true, false].map(|r| runs(key_code, key, r));
++        let key_ups = &crate::global_hotkey::page_presses::PAGE_PRESSES;
++        key_ups.key_is_up();
++        assert_eq!(press_and_hold(0x4B, "k"), [1, 0, 0, 1]);
++        key_ups.key_is_up();
++        assert_eq!(runs(0x4B, "k", true), 1, "the key was let go in the bar");
++        assert_eq!(press_and_hold(0x4A, "j"), [1, 1, 1, 1]);
++=======
++    fn a_queued_page_shortcut_remembers_that_its_key_was_still_held_when_pressed() {
++        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
++        let h = SlotApp::build(EngineBackend::Linux, false);
++        let engine_window = h.app.engine_window(&h.window).expect("attached");
++        let press = KeyEvent {
++            kind: KeyEventKind::Down,
++            key_code: 0x57,
++            characters_ignoring_modifiers: "W".to_owned(),
++            modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
++            ..Default::default()
++        };
++        for held in [vec!["w".to_owned()], vec!["x".to_owned()], Vec::new()] {
++            let expected = held.contains(&"w".to_owned());
++            h.app.take_effects();
++            gpui::note_keys_held_since_a_window_closed(held);
++            assert!(h.app.take_linux_page_shortcut(engine_window, &press));
++            gpui::note_keys_held_since_a_window_closed(Vec::new());
++            let effects = h.app.take_effects();
++            assert!(
++                matches!(
++                    effects.as_slice(),
++                    [ShellEffect::RunPageShortcut { command, held_since_a_window_closed, .. }]
++                        if command == "std:closeWindow:" && *held_since_a_window_closed == expected
++                ),
++                "{effects:?}"
++            );
++        }
++>>>>>>> origin/main
++    }
++
+     #[test]
+     fn a_reserved_shortcut_pressed_in_a_linux_page_runs_ardias_command_in_that_window() {
+         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+diff --git a/crates/ardia-app/src/shell/effects.rs b/crates/ardia-app/src/shell/effects.rs
+index 7cef21ae55..d663999789 100644
+--- a/crates/ardia-app/src/shell/effects.rs
++++ b/crates/ardia-app/src/shell/effects.rs
+@@ -373,10 +373,23 @@ impl Shell {
+                 window,
+                 command,
+                 hold,
++                pressed,
++                is_repeat,
++                held_since_a_window_closed,
+             } => {
+                 let coordinator = self.coordinator.clone();
+                 let step = move |step, _: &mut App| coordinator.step_linux_page_hold(hold, step);
+                 match self.coordinator.gpui_window(&window) {
++                    Some(handle)
++                        if cx.page_key_outlived_its_window(
++                            handle.window_id(),
++                            &pressed,
++                            is_repeat,
++                            held_since_a_window_closed,
++                        ) =>
++                    {
++                        step(crate::linux_page_keys::HoldStep::Finish, cx)
++                    }
+                     Some(handle) => crate::linux_page_keys::dispatch_page_shortcut(
+                         handle,
+                         ardia_ui::keybindings::action_for(&command),
+diff --git a/crates/ardia-app/src/shell/tests.rs b/crates/ardia-app/src/shell/tests.rs
+index bcfdd2b3d6..f2f15757dd 100644
+--- a/crates/ardia-app/src/shell/tests.rs
++++ b/crates/ardia-app/src/shell/tests.rs
+@@ -1069,3 +1069,99 @@ fn copied_diagnostics_end_with_the_graphics_line(cx: &mut gpui::TestAppContext)
+     let text = cx.read_from_clipboard().and_then(|item| item.text());
+     assert_eq!(text, Some(expected));
+ }
++
++#[gpui::test]
++fn a_shortcut_held_in_a_page_stops_with_the_window_it_closed(cx: &mut gpui::TestAppContext) {
++    use std::cell::RefCell;
++    use std::rc::Rc;
++    use std::sync::Arc;
++
++    use ardia_engine::{BrowserEngine, MockBrowserEngine};
++    use ardia_ui::keybindings::{RunCommand, RunReservedCommand};
++    use gpui::{InteractiveElement as _, ParentElement as _};
++
++    use crate::ShellEffect;
++
++    type Ran = Rc<RefCell<Vec<usize>>>;
++    struct Browser(usize, Ran, gpui::FocusHandle);
++    impl gpui::Render for Browser {
++        fn render(
++            &mut self,
++            _: &mut gpui::Window,
++            _: &mut gpui::Context<Self>,
++        ) -> impl gpui::IntoElement {
++            let note = |at: usize, ran: &Ran| {
++                let ran = ran.clone();
++                move || ran.borrow_mut().push(at)
++            };
++            let (reserved, plain) = (note(self.0, &self.1), note(self.0, &self.1));
++            gpui::div()
++                .track_focus(&self.2)
++                .on_action(move |_: &RunReservedCommand, _, _| reserved())
++                .on_action(move |_: &RunCommand, _, _| plain())
++                .child("page")
++        }
++    }
++
++    let store = Arc::new(crate::test_fixtures::fresh_store(
++        ardia_state::ids::IdGen::with_launch("held-page-close"),
++    ));
++    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
++    let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
++    let ran = Ran::default();
++    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
++    let windows: Vec<(ardia_state::WindowId, gpui::AnyWindowHandle)> = (0..3)
++        .map(|at| {
++            let handle = cx.add_window(|_, cx| Browser(at, ran.clone(), cx.focus_handle()));
++            handle
++                .update(cx, |view, window, cx| window.focus(&view.2, cx))
++                .unwrap();
++            let id = ardia_state::WindowId::from(format!("held-{at}"));
++            app.bridge.lock().gpui.insert(id.clone(), handle.into());
++            (id, handle.into())
++        })
++        .collect();
++    cx.run_until_parked();
++    let mut press = |cx: &mut gpui::TestAppContext, at: usize, is_repeat: bool, held: bool| {
++        let effect = ShellEffect::RunPageShortcut {
++            window: windows[at].0.clone(),
++            command: "closeWindow".to_owned(),
++            hold: 0,
++            pressed: vec!["w".to_owned()],
++            is_repeat,
++            held_since_a_window_closed: held,
++        };
++        cx.update(|cx| shell.apply(effect, cx));
++        cx.run_until_parked();
++        std::mem::take(&mut *ran.borrow_mut())
++    };
++    let close = |cx: &mut gpui::TestAppContext, at: usize| {
++        cx.update(|cx| {
++            windows[at]
++                .1
++                .update(cx, |_, window, _| window.remove_window())
++        })
++        .unwrap();
++    };
++
++    assert_eq!(press(cx, 0, false, false), [0]);
++    assert_eq!(
++        press(cx, 0, true, false),
++        [0],
++        "it repeats in its own window"
++    );
++    close(cx, 0);
++    assert_eq!(press(cx, 1, true, true), [0usize; 0]);
++    assert_eq!(
++        press(cx, 1, false, true),
++        [0usize; 0],
++        "Chromium can miss it"
++    );
++    assert_eq!(
++        press(cx, 1, true, false),
++        [1],
++        "let go while another app was in front"
++    );
++    close(cx, 1);
++    assert_eq!(press(cx, 2, false, false), [2]);
++}
+diff --git a/crates/ardia-state/src/platform.rs b/crates/ardia-state/src/platform.rs
+index 070c54b1b1..937656d0ab 100644
+--- a/crates/ardia-state/src/platform.rs
++++ b/crates/ardia-state/src/platform.rs
+@@ -72,6 +72,10 @@ impl PlatformCapabilities {
+         !self.0.is_mac()
+     }
+ 
++    pub const fn shortcut_closes_settings(self) -> bool {
++        !self.0.is_mac()
++    }
++
+     pub const fn native_onboarding_desktop(self) -> bool {
+         self.0.is_mac()
+     }
+diff --git a/crates/ardia-ui/src/held_keys.rs b/crates/ardia-ui/src/held_keys.rs
+new file mode 100644
+index 0000000000..e5d0785b71
+--- /dev/null
++++ b/crates/ardia-ui/src/held_keys.rs
+@@ -0,0 +1,47 @@
++use ardia_state::commands::Command;
++use gpui::{AnyWindowHandle, App, InputPreference, Subscription};
++
++use crate::keybindings::{CloseWhenReleased, RunCommand};
++
++pub fn runs_once_per_press(id: &str) -> bool {
++    id == Command::SearchWithLittleArdia.key()
++}
++
++pub fn ignore_repeats_of_toggles(cx: &mut App) {
++    cx.intercept_keystrokes(|event, _, cx| {
++        if !event.is_held || event.input_preference == InputPreference::CharacterInput {
++            return;
++        }
++        let pressed = std::slice::from_ref(&event.keystroke);
++        let (bindings, _) = cx
++            .key_bindings()
++            .borrow()
++            .bindings_for_input(pressed, &event.context_stack);
++        let toggles = bindings
++            .first()
++            .map(|binding| binding.action().as_any())
++            .is_some_and(|action| {
++                action.is::<CloseWhenReleased>()
++                    || action
++                        .downcast_ref::<RunCommand>()
++                        .is_some_and(|run| runs_once_per_press(&run.id))
++            });
++        if toggles {
++            cx.stop_propagation();
++        }
++    })
++    .detach();
++}
++
++pub(crate) fn ignore_key_held_since_before(bar: AnyWindowHandle, cx: &mut App) -> Subscription {
++    let mut held_since_before = true;
++    cx.intercept_keystrokes(move |event, window, cx| {
++        if window.window_handle() != bar || event.keystroke.is_modifier_key() {
++            return;
++        }
++        held_since_before &= event.is_held;
++        if held_since_before {
++            cx.stop_propagation();
++        }
++    })
++}
+diff --git a/crates/ardia-ui/src/host.rs b/crates/ardia-ui/src/host.rs
+index a7beb69939..5fc396d434 100644
+--- a/crates/ardia-ui/src/host.rs
++++ b/crates/ardia-ui/src/host.rs
+@@ -1768,6 +1768,7 @@ impl UtilityWindowKind {
+ pub fn bind_global_keybindings(cx: &mut App) {
+     crate::keybindings::follow_platform_shift_layer(cx);
+     crate::keybindings::bind_defaults(cx);
++    crate::held_keys::ignore_repeats_of_toggles(cx);
+ }
+ 
+ pub const REPLACE_NOTE_MS: i64 = 2200;
+diff --git a/crates/ardia-ui/src/keybindings.rs b/crates/ardia-ui/src/keybindings.rs
+index 592fca325b..79c7e9004c 100644
+--- a/crates/ardia-ui/src/keybindings.rs
++++ b/crates/ardia-ui/src/keybindings.rs
+@@ -1,3 +1,4 @@
++mod close_settings;
+ pub mod page_keyboard;
+ pub mod plugins;
+ 
+@@ -27,7 +28,7 @@ pub struct RunReservedCommand {
+     pub id: SharedString,
+ }
+ 
+-actions!(ardia_ui, [Dismiss]);
++actions!(ardia_ui, [Dismiss, CloseWhenReleased]);
+ 
+ pub const APP_CONTEXT: &str = "ArdiaWindow";
+ pub const BROWSER_CONTEXT: &str = "BrowserWindow";
+@@ -646,6 +647,7 @@ fn command_bindings_on(
+         }
+     }
+     out.extend(late);
++    out.extend(close_settings::bind(platform, sources, map, &owners, cx));
+     out
+ }
+ 
+@@ -1084,6 +1086,45 @@ mod tests {
+         );
+     }
+ 
++    #[gpui::test]
++    fn only_close_tab_joins_settings_and_the_mac_menu_keeps_it(cx: &mut gpui::TestAppContext) {
++        let settings = gpui::KeyContext::parse(&format!("{APP_CONTEXT} {SETTINGS_CONTEXT}"))
++            .expect("the Settings context");
++        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
++            cx.update(|cx| bind_for(platform, cx));
++            let sources = default_sources(platform, &[]);
++            let map =
++                resolve_bindings_on(&sources, std::iter::empty(), &default_shift_layer(platform));
++            for source in &sources {
++                for shortcut in map.bindings(&source.id) {
++                    let Some(keys) = keystroke_on(platform, shortcut) else {
++                        continue;
++                    };
++                    let keystroke =
++                        gpui::Keystroke::parse_with_os(&keys, cx.read(|cx| cx.platform_info().os))
++                            .expect("a keystroke");
++                    let closes = cx.update(|cx| {
++                        let bound = cx.key_bindings();
++                        let bound = bound.borrow();
++                        let (found, _) = bound.bindings_for_input(
++                            std::slice::from_ref(&keystroke),
++                            std::slice::from_ref(&settings),
++                        );
++                        found.first().is_some_and(|binding| {
++                            binding.action().as_any().is::<CloseWhenReleased>()
++                        })
++                    });
++                    assert_eq!(
++                        closes,
++                        !platform.is_mac() && source.id == "closeTab",
++                        "{platform:?} {keys} for {}",
++                        source.id
++                    );
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn a_focused_linux_page_hands_ardia_its_reserved_shortcuts_only() {
+         let us = ShiftLayer::from_keys([('=', '+'), (',', '<'), ('[', '{'), (']', '}')]);
+diff --git a/crates/ardia-ui/src/keybindings/close_settings.rs b/crates/ardia-ui/src/keybindings/close_settings.rs
+new file mode 100644
+index 0000000000..f6f7b5fee5
+--- /dev/null
++++ b/crates/ardia-ui/src/keybindings/close_settings.rs
+@@ -0,0 +1,34 @@
++use super::*;
++use ardia_state::platform::PlatformCapabilities;
++
++pub(super) fn bind(
++    platform: Platform,
++    sources: &[ShortcutSource],
++    map: &ShortcutMap,
++    owners: &[(String, String)],
++    cx: &App,
++) -> Vec<KeyBinding> {
++    let id = Command::CloseTab.id();
++    if !PlatformCapabilities::for_os(platform).shortcut_closes_settings()
++        || sources.iter().all(|source| source.id != id)
++    {
++        return Vec::new();
++    }
++    let Some(settings) = KeyBindingContextPredicate::parse(SETTINGS_CONTEXT).ok() else {
++        return Vec::new();
++    };
++    let settings = Rc::new(settings);
++    map.bindings(id)
++        .iter()
++        .flat_map(|shortcut| keystrokes_on(platform, shortcut, map.layer()))
++        .filter(|keys| {
++            !owners
++                .iter()
++                .any(|(owned, owner)| owned == keys && owner != id)
++        })
++        .filter_map(|keys| {
++            let action = Box::new(CloseWhenReleased);
++            KeyBinding::load(&keys, action, Some(Rc::clone(&settings)), false, None, cx).ok()
++        })
++        .collect()
++}
+diff --git a/crates/ardia-ui/src/lib.rs b/crates/ardia-ui/src/lib.rs
+index 7bde9b7c9c..3fbe9239f3 100644
+--- a/crates/ardia-ui/src/lib.rs
++++ b/crates/ardia-ui/src/lib.rs
+@@ -7,6 +7,7 @@ mod chrome_surfaces;
+ pub mod click_chain;
+ pub mod content;
+ pub mod file_prompt;
++pub mod held_keys;
+ pub mod host;
+ pub mod host_data;
+ pub mod i18n;
+diff --git a/crates/ardia-ui/src/little_search.rs b/crates/ardia-ui/src/little_search.rs
+index a84da1d587..b04ee447a8 100644
+--- a/crates/ardia-ui/src/little_search.rs
++++ b/crates/ardia-ui/src/little_search.rs
+@@ -194,6 +194,7 @@ impl LittleSearchView {
+             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
+             cx.observe_window_activation(window, Self::on_activation),
+             cx.observe_window_appearance(window, |this, window, cx| this.restyle(window, cx)),
++            crate::held_keys::ignore_key_held_since_before(window.window_handle(), cx),
+         ];
+         let mut view = LittleSearchView {
+             host,
+diff --git a/crates/ardia-ui/src/settings/close_key.rs b/crates/ardia-ui/src/settings/close_key.rs
+new file mode 100644
+index 0000000000..5a3479f04a
+--- /dev/null
++++ b/crates/ardia-ui/src/settings/close_key.rs
+@@ -0,0 +1,76 @@
++use std::collections::HashSet;
++use std::time::Duration;
++
++use gpui::{Context, InteractiveElement, KeyDownEvent, KeyUpEvent, Subscription, Task, Window};
++
++use super::SettingsWindowView;
++use crate::keybindings::CloseWhenReleased;
++
++pub(crate) const LOST_RELEASE_TIMEOUT: Duration = Duration::from_millis(2500);
++
++#[derive(Default)]
++pub(super) struct HeldKeys {
++    closing: Option<Closing>,
++    others: HashSet<String>,
++}
++
++struct Closing {
++    _swallow_keys: Subscription,
++    _release_never_came: Task<()>,
++}
++
++pub(super) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<SettingsWindowView>) -> E {
++    root.capture_key_down(cx.listener(SettingsWindowView::note_key_down))
++        .capture_key_up(cx.listener(SettingsWindowView::key_released))
++        .on_action(cx.listener(SettingsWindowView::close_when_released))
++}
++
++impl SettingsWindowView {
++    fn close_when_released(
++        &mut self,
++        _: &CloseWhenReleased,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        let own = window.window_handle().window_id();
++        let view = cx.weak_entity();
++        self.held_keys.closing = Some(Closing {
++            _swallow_keys: cx.intercept_keystrokes(move |_, window, cx| {
++                if window.window_handle().window_id() == own {
++                    cx.stop_propagation();
++                    let _ = view.update(cx, |view, cx| {
++                        let release_never_came = Self::forget_unreleased_keys(cx);
++                        if let Some(closing) = &mut view.held_keys.closing {
++                            closing._release_never_came = release_never_came;
++                        }
++                    });
++                }
++            }),
++            _release_never_came: Self::forget_unreleased_keys(cx),
++        });
++    }
++
++    fn note_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
++        let keystroke = &event.keystroke;
++        if !(keystroke.modifiers.platform || keystroke.modifiers.control) {
++            self.away = false;
++        }
++        if self.held_keys.closing.is_none() && !event.is_held {
++            self.held_keys.others.insert(keystroke.key.clone());
++        }
++    }
++
++    fn key_released(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
++        let other_key = self.held_keys.others.remove(&event.keystroke.key);
++        if !other_key && self.held_keys.closing.take().is_some() {
++            self.run_command("closeTab", window, cx);
++        }
++    }
++
++    fn forget_unreleased_keys(cx: &mut Context<Self>) -> Task<()> {
++        cx.spawn(async move |view, cx| {
++            cx.background_executor().timer(LOST_RELEASE_TIMEOUT).await;
++            let _ = view.update(cx, |view, _| view.held_keys = HeldKeys::default());
++        })
++    }
++}
+diff --git a/crates/ardia-ui/src/settings/mod.rs b/crates/ardia-ui/src/settings/mod.rs
+index 94479a61dd..c60e91b536 100644
+--- a/crates/ardia-ui/src/settings/mod.rs
++++ b/crates/ardia-ui/src/settings/mod.rs
+@@ -1,5 +1,6 @@
+ pub mod add_extension;
+ pub mod automations;
++pub(crate) mod close_key;
+ mod confirmations;
+ pub mod containers;
+ pub mod data;
+@@ -194,6 +195,7 @@ pub struct SettingsWindowView {
+     pub(crate) sections: section_telemetry::SectionsSeen,
+     reported_pane: Option<&'static str>,
+     pub(crate) recording: Option<SharedString>,
++    held_keys: close_key::HeldKeys,
+     pub(crate) sync_status: SyncStatus,
+     pub(crate) sync: sync_sheets::SyncUi,
+     pub(crate) scale_menu: bool,
+@@ -363,6 +365,7 @@ impl SettingsWindowView {
+                 }
+                 this.sync_theme_key_look(cx);
+                 if !window.is_window_active() {
++                    this.held_keys = Default::default();
+                     this.stop_recording(cx);
+                     this.close_menus_left_open(window, cx);
+                 } else {
+@@ -424,6 +427,7 @@ impl SettingsWindowView {
+             sections: section_telemetry::SectionsSeen::new(section_telemetry::claim_open_asked()),
+             reported_pane: None,
+             recording: None,
++            held_keys: Default::default(),
+             sync_status,
+             sync: sync_sheets::SyncUi::default(),
+             scale_menu: false,
+@@ -2688,12 +2692,7 @@ impl SettingsWindowView {
+             .capture_any_mouse_down(cx.listener(|view, _: &gpui::MouseDownEvent, _, _| {
+                 view.away = false;
+             }))
+-            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, _| {
+-                let held = event.keystroke.modifiers;
+-                if !(held.platform || held.control) {
+-                    view.away = false;
+-                }
+-            }))
++            .map(|root| close_key::listen(root, cx))
+             .size_full()
+             .relative()
+             .flex()
+diff --git a/crates/ardia-ui/src/tests/held_shortcuts.rs b/crates/ardia-ui/src/tests/held_shortcuts.rs
+new file mode 100644
+index 0000000000..8247a3db23
+--- /dev/null
++++ b/crates/ardia-ui/src/tests/held_shortcuts.rs
+@@ -0,0 +1,109 @@
++use ardia_state::platform::Platform;
++use gpui::{
++    AnyWindowHandle, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, PlatformInput,
++    TestAppContext,
++};
++
++use super::shortcut_rebinds::rebound;
++use super::support::Browser;
++use crate::mock::HostCall;
++
++fn key(
++    window: AnyWindowHandle,
++    cx: &mut TestAppContext,
++    keys: &'static str,
++    is_held: bool,
++) -> bool {
++    let event = KeyDownEvent {
++        keystroke: Keystroke::parse(keys).expect("keys"),
++        is_held,
++        prefer_character_input: false,
++    };
++    press(window, cx, event)
++}
++
++fn press(window: AnyWindowHandle, cx: &mut TestAppContext, event: KeyDownEvent) -> bool {
++    let left = window
++        .update(cx, |_, window, cx| {
++            window
++                .dispatch_event(PlatformInput::KeyDown(event), cx)
++                .propagate
++        })
++        .expect("the window is open");
++    cx.run_until_parked();
++    left
++}
++
++fn toggles(browser: &Browser) -> usize {
++    let calls = browser.host.take_calls();
++    let toggle = |call: &&HostCall| matches!(call, HostCall::AppCommand { command, .. } if command == "searchWithLittleArdia");
++    calls.iter().filter(toggle).count()
++}
++
++#[gpui::test]
++fn a_held_search_shortcut_runs_once_and_the_next_press_runs_again(cx: &mut TestAppContext) {
++    for platform in [Platform::Linux, Platform::Windows] {
++        let browser = Browser::open_on(cx, platform);
++        rebound(&browser, cx, &[("searchWithLittleArdia", Some("⌥⌘K"))]);
++        toggles(&browser);
++        for _ in 0..3 {
++            key(browser.handle.into(), cx, "ctrl-alt-k", false);
++            assert_eq!(toggles(&browser), 1, "{platform:?}");
++            for _ in 0..4 {
++                let left = key(browser.handle.into(), cx, "ctrl-alt-k", true);
++                assert!(!left, "{platform:?}: a repeat types nothing");
++            }
++            assert_eq!(toggles(&browser), 0, "{platform:?}");
++        }
++    }
++}
++
++#[gpui::test]
++fn other_held_shortcuts_still_repeat(cx: &mut TestAppContext) {
++    let browser = Browser::open_on(cx, Platform::Linux);
++    let tabs = browser.state().tabs.len();
++    rebound(&browser, cx, &[("duplicateTab", Some("⌥⌘J"))]);
++    for is_held in [false, true, true] {
++        key(browser.handle.into(), cx, "ctrl-alt-j", is_held);
++    }
++    assert_eq!(browser.state().tabs.len(), tabs + 3);
++}
++
++#[gpui::test]
++fn the_search_bar_ignores_a_key_held_since_before_it_opened(cx: &mut TestAppContext) {
++    let browser = Browser::open_on(cx, Platform::Linux);
++    let bar = cx
++        .update(|cx| crate::little_search::open(browser.host.clone(), true, cx))
++        .expect("the search bar opens");
++    cx.run_until_parked();
++    assert!(!key(bar, cx, "ctrl-alt-k", true));
++    for modifiers in [Modifiers::control(), Modifiers::none()] {
++        let let_go = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
++            modifiers,
++            ..Default::default()
++        });
++        bar.update(cx, |_, window, cx| window.dispatch_event(let_go, cx))
++            .expect("the bar is open");
++    }
++    assert!(!key(bar, cx, "k", true));
++    assert!(key(bar, cx, "k", false), "a new press types");
++    assert!(key(bar, cx, "k", true), "and so do its repeats");
++}
++
++#[gpui::test]
++fn a_held_character_that_shares_the_shortcuts_keys_keeps_typing(cx: &mut TestAppContext) {
++    let browser = Browser::open_on(cx, Platform::Windows);
++    rebound(&browser, cx, &[("searchWithLittleArdia", Some("⌥⌘Q"))]);
++    browser.run(cx, "focusCommandBar");
++    browser.redraw(cx);
++    toggles(&browser);
++    for is_held in [false, true, true] {
++        let typed = KeyDownEvent {
++            keystroke: Keystroke::parse("ctrl-alt-q->@").expect("keys"),
++            is_held,
++            prefer_character_input: true,
++        };
++        assert!(press(browser.handle.into(), cx, typed), "held {is_held}");
++    }
++    assert_eq!(toggles(&browser), 0);
++}
+diff --git a/crates/ardia-ui/src/tests/mod.rs b/crates/ardia-ui/src/tests/mod.rs
+index 6b465b5189..1941b71843 100644
+--- a/crates/ardia-ui/src/tests/mod.rs
++++ b/crates/ardia-ui/src/tests/mod.rs
+@@ -57,6 +57,7 @@ mod group_panel_typing;
+ mod group_rename;
+ mod group_title_chevron;
+ mod handoff_card;
++mod held_shortcuts;
+ mod hide_tabs_keys;
+ mod history_page;
+ mod host_data;
+@@ -148,6 +149,8 @@ mod selected_glow;
+ mod settings_app_icon_preview;
+ mod settings_card_press;
+ mod settings_chinese;
++#[cfg(not(target_os = "macos"))]
++mod settings_close_key;
+ mod settings_containers;
+ mod settings_destinations;
+ mod settings_engines;
+diff --git a/crates/ardia-ui/src/tests/settings_close_key.rs b/crates/ardia-ui/src/tests/settings_close_key.rs
+new file mode 100644
+index 0000000000..49db4a49ea
+--- /dev/null
++++ b/crates/ardia-ui/src/tests/settings_close_key.rs
+@@ -0,0 +1,367 @@
++use std::sync::Arc;
++
++use ardia_state::settings::SettingsPatch;
++use gpui::{
++    KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, SharedString, TestAppContext,
++    VisualTestContext, WindowHandle,
++};
++
++use super::support::{OpenWindow, open_settings, send_settings_command as send};
++use crate::mock::MockUiHost;
++use crate::msg::Msg;
++use crate::settings::SettingsWindowView;
++use crate::settings::close_key::LOST_RELEASE_TIMEOUT;
++use crate::{UiHost, keybindings};
++
++struct Desk<'a> {
++    cx: &'a mut TestAppContext,
++    host: Arc<MockUiHost>,
++    settings: WindowHandle<SettingsWindowView>,
++}
++
++impl<'a> Desk<'a> {
++    fn new(cx: &'a mut TestAppContext) -> Self {
++        let (host, settings) = open_settings(cx);
++        let mut desk = Desk { cx, host, settings };
++        desk.enter();
++        desk
++    }
++
++    fn visual(&mut self, act: impl FnOnce(&mut VisualTestContext)) {
++        let mut visual = VisualTestContext::from_window(self.settings.into(), self.cx);
++        act(&mut visual);
++        visual.run_until_parked();
++    }
++
++    fn down(&mut self, keys: &str) {
++        if self.is_open() {
++            self.cx.simulate_keystrokes(self.settings.into(), keys);
++        }
++    }
++
++    fn held(&mut self, keys: &'static str) {
++        if !self.is_open() {
++            return;
++        }
++        let event = PlatformInput::KeyDown(KeyDownEvent {
++            keystroke: Keystroke::parse(keys).expect("a key"),
++            is_held: true,
++            prefer_character_input: false,
++        });
++        self.visual(|cx| {
++            let left = cx.update(|window, cx| window.dispatch_event(event, cx).propagate);
++            assert!(!left, "a repeat of {keys} types nothing");
++        });
++    }
++
++    fn up(&mut self, key: &'static str) {
++        let keystroke = Keystroke::parse(key).expect("a key");
++        if self.is_open() {
++            self.visual(|cx| cx.simulate_event(KeyUpEvent { keystroke }));
++        }
++    }
++
++    fn enter(&mut self) {
++        self.visual(|cx| cx.update(|window, _| window.activate_window()));
++    }
++
++    fn leave(&mut self) {
++        if self.is_open() {
++            self.visual(VisualTestContext::deactivate_window);
++        }
++    }
++
++    fn wait(&mut self) {
++        self.cx.executor().advance_clock(LOST_RELEASE_TIMEOUT);
++        self.cx.run_until_parked();
++    }
++
++    fn record(&mut self, id: &str) {
++        let id = SharedString::from(id.to_owned());
++        self.settings.with_view(self.cx, |view, window, cx| {
++            view.handle(Msg::Recording(Some(id)), window, cx)
++        });
++        self.cx.run_until_parked();
++    }
++
++    fn set_close_tab(&mut self, keys: &[&str]) {
++        self.host.dispatch(crate::settings::panes::update_settings(
++            SettingsPatch::new().set("shortcuts", serde_json::json!({ "closeTab": keys })),
++        ));
++        let state = self.host.store().snapshot();
++        self.cx.update(|cx| keybindings::sync(&state, cx));
++        self.cx.run_until_parked();
++    }
++
++    fn is_open(&mut self) -> bool {
++        let settings = self.settings.into();
++        self.cx.windows().contains(&settings)
++    }
++
++    fn tabs(&self) -> usize {
++        self.host.store().snapshot().tabs.len()
++    }
++
++    fn query(&mut self) -> String {
++        self.settings
++            .read_view(self.cx, |view, _| view.query.clone())
++    }
++}
++
++#[gpui::test]
++fn ctrl_w_closes_settings_when_the_key_comes_up_and_no_tab(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    let tabs = desk.tabs();
++    desk.down("ctrl-w");
++    for _ in 0..40 {
++        desk.held("ctrl-w");
++        assert!(desk.is_open(), "a held key's repeats stay in Settings");
++    }
++    desk.up("ctrl-w");
++    assert!(!desk.is_open());
++    assert_eq!(desk.tabs(), tabs);
++}
++
++#[gpui::test]
++fn ctrl_let_go_first_types_nothing_and_still_closes(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    send(desk.cx, desk.settings, "findInPage");
++    desk.down("d o");
++    desk.up("o");
++    assert_eq!(desk.query(), "do", "the search field has the keyboard");
++    desk.down("ctrl-w");
++    for _ in 0..3 {
++        desk.held("w");
++    }
++    assert_eq!(desk.query(), "do");
++    assert!(desk.is_open());
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn another_key_let_go_leaves_settings_open_while_ctrl_w_is_down(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.down("a ctrl-w");
++    desk.up("a");
++    assert!(desk.is_open());
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn settings_left_with_the_key_down_stays_and_the_next_press_closes_it(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.leave();
++    assert!(desk.is_open(), "leaving alone closes nothing");
++    desk.enter();
++    desk.down("ctrl-w");
++    desk.leave();
++    desk.enter();
++    desk.up("w");
++    assert!(desk.is_open());
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn a_release_that_never_arrives_closes_nothing_later(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.down("ctrl-w");
++    for _ in 0..3 {
++        desk.cx.executor().advance_clock(LOST_RELEASE_TIMEOUT / 2);
++        desk.held("ctrl-w");
++    }
++    desk.up("w");
++    assert!(!desk.is_open(), "each repeat shows the key is still down");
++
++    let mut desk = Desk::new(desk.cx);
++    desk.down("ctrl-w");
++    desk.wait();
++    desk.down("a");
++    desk.up("a");
++    assert!(desk.is_open());
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn ctrl_w_held_since_another_window_leaves_settings_open(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.held("ctrl-w");
++    desk.held("ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open());
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn a_letter_named_differently_without_ctrl_still_closes(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.down("ctrl-w");
++    desk.up("ц");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn a_shortcut_recorded_as_ctrl_w_leaves_settings_open_while_held(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.record("closeTab");
++    desk.down("ctrl-w");
++    desk.held("ctrl-w");
++    desk.held("ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open());
++    desk.settings.read_view(desk.cx, |view, _| {
++        assert!(view.recording().is_none());
++    });
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(!desk.is_open(), "the next press closes Settings");
++}
++
++#[gpui::test]
++fn searching_shortcuts_by_ctrl_w_leaves_settings_open_while_held(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    send(desk.cx, desk.settings, "keyboardShortcuts");
++    super::support::click_selector(desk.cx, desk.settings.into(), "shortcuts-key-search");
++    desk.down("ctrl-w");
++    desk.held("ctrl-w");
++    desk.held("ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open());
++    let found = desk
++        .settings
++        .read_view(desk.cx, |view, _| view.shortcut_query.clone());
++    assert_eq!(found, "Ctrl+W");
++}
++
++#[gpui::test]
++fn a_changed_or_removed_close_tab_shortcut_counts_in_settings(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.set_close_tab(&[]);
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open(), "removed");
++    desk.set_close_tab(&["y", "command", "shift"]);
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open(), "the old key");
++    desk.down("ctrl-shift-y");
++    desk.up("y");
++    assert!(!desk.is_open(), "the new key");
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Step {
++    CloseKey,
++    CloseKeyRepeat,
++    OtherKey,
++    OtherKeyUp,
++    KeyUp,
++    Leave,
++    Wait,
++    Record,
++}
++
++const STEPS: [Step; 8] = [
++    Step::CloseKey,
++    Step::CloseKeyRepeat,
++    Step::OtherKey,
++    Step::OtherKeyUp,
++    Step::KeyUp,
++    Step::Leave,
++    Step::Wait,
++    Step::Record,
++];
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++enum Shown {
++    #[default]
++    Open,
++    Closing,
++    Closed,
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++struct Expected {
++    settings: Shown,
++    recording: bool,
++    other_key_down: bool,
++    recorded_key_down: bool,
++}
++
++impl Expected {
++    fn follow(&mut self, step: Step) {
++        let closing = self.settings == Shown::Closing;
++        match step {
++            Step::CloseKey if self.recording => {
++                self.recording = false;
++                self.recorded_key_down = true;
++            }
++            Step::CloseKeyRepeat if self.recording => self.recording = false,
++            Step::CloseKey => self.settings = Shown::Closing,
++            Step::CloseKeyRepeat => {}
++            Step::OtherKey => self.other_key_down |= !closing,
++            Step::OtherKeyUp if self.other_key_down => self.other_key_down = false,
++            Step::KeyUp if self.recorded_key_down => self.recorded_key_down = false,
++            Step::OtherKeyUp | Step::KeyUp if closing => self.settings = Shown::Closed,
++            Step::OtherKeyUp | Step::KeyUp => {}
++            Step::Wait if !closing => {}
++            Step::Leave | Step::Wait => *self = Expected::default(),
++            Step::Record => self.recording = true,
++        }
++    }
++}
++
++#[gpui::test]
++fn every_order_of_keys_recording_and_leaving_closes_settings_at_the_right_step(
++    cx: &mut TestAppContext,
++) {
++    const LENGTH: u32 = 3;
++    let mut desk = Desk::new(cx);
++    let tabs = desk.tabs();
++    for case in 0..STEPS.len().pow(LENGTH) {
++        desk.leave();
++        if !desk.is_open() {
++            let shared: Arc<dyn UiHost> = desk.host.clone();
++            desk.settings = super::support::settings_window(desk.cx, shared);
++        }
++        desk.enter();
++        let mut expected = Expected::default();
++        let mut taken = Vec::new();
++        for place in 0..LENGTH {
++            let step = STEPS[case / STEPS.len().pow(place) % STEPS.len()];
++            if expected.settings == Shown::Closed
++                || (step == Step::Record && expected.settings == Shown::Closing)
++            {
++                break;
++            }
++            match step {
++                Step::CloseKey => desk.down("ctrl-w"),
++                Step::CloseKeyRepeat => desk.held("ctrl-w"),
++                Step::OtherKey => desk.down("a"),
++                Step::OtherKeyUp => desk.up("a"),
++                Step::KeyUp => desk.up("w"),
++                Step::Leave => {
++                    desk.leave();
++                    desk.enter();
++                }
++                Step::Wait => desk.wait(),
++                Step::Record => desk.record("closeTab"),
++            }
++            expected.follow(step);
++            taken.push(step);
++            assert_eq!(
++                desk.is_open(),
++                expected.settings != Shown::Closed,
++                "{taken:?} {expected:?}"
++            );
++        }
++        assert_eq!(desk.tabs(), tabs, "{taken:?}");
++    }
++}
+diff --git a/third_party/gpui/gpui/src/app.rs b/third_party/gpui/gpui/src/app.rs
+index 61ff61b0ed..67871caa4b 100644
+--- a/third_party/gpui/gpui/src/app.rs
++++ b/third_party/gpui/gpui/src/app.rs
+@@ -1147,6 +1147,7 @@ pub struct App {
+     pub(crate) keystroke_observers: SingleSubscriberSet<KeystrokeObserver>,
+     pub(crate) keystroke_interceptors: SingleSubscriberSet<KeystrokeObserver>,
+     pub(crate) native_view_key_takers: SingleSubscriberSet<NativeViewKeyTaker>,
++    pub(crate) held_keys: crate::fast::held_keys::HeldKeys,
+     pub(crate) keyboard_layout_observers: SingleSubscriberSet<Handler>,
+     pub(crate) text_scale_factor_observers: SingleSubscriberSet<Handler>,
+     missing_glyph_callback: Rc<MissingGlyphCallbackSlot>,
+@@ -1390,6 +1391,7 @@ impl App {
+                 keystroke_observers: SingleSubscriberSet::new(),
+                 keystroke_interceptors: SingleSubscriberSet::new(),
+                 native_view_key_takers: SingleSubscriberSet::new(),
++                held_keys: Default::default(),
+                 keyboard_layout_observers: SingleSubscriberSet::new(),
+                 text_scale_factor_observers: SingleSubscriberSet::new(),
+                 missing_glyph_callback: Rc::default(),
+diff --git a/third_party/gpui/gpui/src/fast/held_keys.rs b/third_party/gpui/gpui/src/fast/held_keys.rs
+new file mode 100644
+index 0000000000..799e079178
+--- /dev/null
++++ b/third_party/gpui/gpui/src/fast/held_keys.rs
+@@ -0,0 +1,165 @@
++use std::{cell::RefCell, collections::VecDeque};
++
++use crate::{App, DispatchEventResult, PlatformInput, Window, WindowId};
++
++const MOST_KEYS: usize = 16;
++
++#[derive(Default)]
++struct NativePress {
++    is_a_repeat: bool,
++    any_shift_names: Vec<String>,
++}
++
++thread_local! {
++    static NATIVE_PRESS: RefCell<Option<NativePress>> = const { RefCell::new(None) };
++    static HELD_SINCE_A_WINDOW_CLOSED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
++}
++
++#[doc(hidden)]
++pub fn dispatch_native_key<R>(
++    is_a_repeat: bool,
++    any_shift_names: Vec<String>,
++    dispatch: impl FnOnce() -> R,
++) -> R {
++    struct Ended;
++    impl Drop for Ended {
++        fn drop(&mut self) {
++            NATIVE_PRESS.take();
++        }
++    }
++    let _ended = Ended;
++    NATIVE_PRESS.set(Some(NativePress {
++        is_a_repeat,
++        any_shift_names,
++    }));
++    dispatch()
++}
++
++#[doc(hidden)]
++pub fn note_keys_held_since_a_window_closed(names: Vec<String>) {
++    HELD_SINCE_A_WINDOW_CLOSED.set(names);
++}
++
++#[doc(hidden)]
++pub fn key_held_since_a_window_closed(names: &[String]) -> bool {
++    HELD_SINCE_A_WINDOW_CLOSED.with_borrow(|held| names.iter().any(|name| held.contains(name)))
++}
++
++#[derive(Clone, Copy)]
++enum Press {
++    New,
++    Repeat,
++    InPage {
++        marked_repeat: bool,
++        held_since_a_window_closed: bool,
++    },
++}
++
++struct HeldKey {
++    names: Vec<String>,
++    pressed_in: WindowId,
++}
++
++#[derive(Default)]
++pub(crate) struct HeldKeys(VecDeque<HeldKey>);
++
++impl HeldKeys {
++    fn outlived_its_window(
++        &mut self,
++        window: WindowId,
++        names: &[String],
++        press: Press,
++        is_open: impl Fn(WindowId) -> bool,
++    ) -> bool {
++        let is_this = |key: &HeldKey| names.iter().any(|name| key.names.contains(name));
++        let known = self.0.iter().find(|key| is_this(key));
++        let closed = known.is_some_and(|key| !is_open(key.pressed_in));
++        let held = match press {
++            Press::New => false,
++            Press::Repeat => true,
++            Press::InPage {
++                held_since_a_window_closed,
++                ..
++            } if closed => held_since_a_window_closed,
++            Press::InPage { marked_repeat, .. } => known.is_some() && marked_repeat,
++        };
++        if held && known.is_some() {
++            return closed;
++        }
++        self.0.retain(|key| !is_this(key));
++        if self.0.len() == MOST_KEYS {
++            self.0.pop_front();
++        }
++        self.0.push_back(HeldKey {
++            names: names.to_vec(),
++            pressed_in: window,
++        });
++        false
++    }
++
++    fn let_go(&mut self, name: &String, is_open: impl Fn(WindowId) -> bool) {
++        self.0
++            .retain(|key| !key.names.contains(name) || !is_open(key.pressed_in));
++    }
++}
++
++pub(crate) fn drop_outlived(
++    window: &Window,
++    event: &PlatformInput,
++    cx: &mut App,
++) -> Option<DispatchEventResult> {
++    if cfg!(target_os = "macos") {
++        return None;
++    }
++    let press = match event {
++        PlatformInput::KeyDown(press) => press,
++        PlatformInput::KeyUp(release) => {
++            let windows = &cx.windows;
++            cx.held_keys.let_go(&release.keystroke.key, |origin| {
++                windows.contains_key(origin)
++            });
++            return None;
++        }
++        _ => return None,
++    };
++    let native = NATIVE_PRESS.take().unwrap_or_default();
++    let mut names = native.any_shift_names;
++    names.push(press.keystroke.key.clone());
++    let kind = if press.is_held || native.is_a_repeat {
++        Press::Repeat
++    } else {
++        Press::New
++    };
++    let windows = &cx.windows;
++    cx.held_keys
++        .outlived_its_window(window.window_handle().window_id(), &names, kind, |origin| {
++            windows.contains_key(origin)
++        })
++        .then_some(DispatchEventResult {
++            propagate: false,
++            default_prevented: true,
++            invalidated: false,
++        })
++}
++
++impl App {
++    #[doc(hidden)]
++    pub fn page_key_outlived_its_window(
++        &mut self,
++        window: WindowId,
++        names: &[String],
++        marked_repeat: bool,
++        held_since_a_window_closed: bool,
++    ) -> bool {
++        let windows = &self.windows;
++        self.held_keys.outlived_its_window(
++            window,
++            names,
++            Press::InPage {
++                marked_repeat,
++                held_since_a_window_closed,
++            },
++            |origin| windows.contains_key(origin),
++        )
++    }
++}
+diff --git a/third_party/gpui/gpui/src/fast/mod.rs b/third_party/gpui/gpui/src/fast/mod.rs
+index f7958f3d3b..7e7ca42c66 100644
+--- a/third_party/gpui/gpui/src/fast/mod.rs
++++ b/third_party/gpui/gpui/src/fast/mod.rs
+@@ -27,6 +27,7 @@ pub(crate) mod em_metrics;
+ pub(crate) mod global_id;
+ pub(crate) mod glyph_transform;
+ pub(crate) mod glyphs;
++pub(crate) mod held_keys;
+ pub(crate) mod hitbox_shift;
+ pub(crate) mod interactive_text;
+ pub(crate) mod interactivity;
+diff --git a/third_party/gpui/gpui/src/fast/tests/held_keys.rs b/third_party/gpui/gpui/src/fast/tests/held_keys.rs
+new file mode 100644
+index 0000000000..e4708b8849
+--- /dev/null
++++ b/third_party/gpui/gpui/src/fast/tests/held_keys.rs
+@@ -0,0 +1,365 @@
++use crate::{
++    AnyWindowHandle, AppContext as _, Context, FocusHandle, InputEvent as _,
++    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, ParentElement as _,
++    Render, TestAppContext, Window, dispatch_native_key, div, key_held_since_a_window_closed,
++    note_keys_held_since_a_window_closed,
++};
++
++struct ClosesOnKey(FocusHandle);
++
++impl Render for ClosesOnKey {
++    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++        div()
++            .track_focus(&self.0)
++            .on_key_down(|_, window, _| window.remove_window())
++            .child("window")
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Step {
++    Press,
++    Repeat,
++    LetGo,
++    CloseFront,
++}
++
++const STEPS: [Step; 4] = [Step::Press, Step::Repeat, Step::LetGo, Step::CloseFront];
++
++fn can_happen(steps: &[Step], mut open: usize) -> bool {
++    let mut down = false;
++    steps.iter().all(|step| {
++        let possible = open > 0 && (*step == Step::CloseFront || down != (*step == Step::Press));
++        match step {
++            Step::Press => down = true,
++            Step::LetGo => down = false,
++            Step::CloseFront => open = open.saturating_sub(1),
++            Step::Repeat => {}
++        }
++        possible
++    })
++}
++
++struct X11<'a> {
++    cx: &'a mut TestAppContext,
++    windows: Vec<(AnyWindowHandle, bool)>,
++    down_since: Option<AnyWindowHandle>,
++    chromium_saw_press: bool,
++    another_key_is_down: bool,
++}
++
++impl X11<'_> {
++    fn note_held(&self, window_closed: bool) {
++        let w = self.down_since.is_some() && window_closed;
++        let held = [(w, "w"), (self.another_key_is_down, "x")];
++        note_keys_held_since_a_window_closed(
++            held.iter()
++                .filter(|(down, _)| *down)
++                .map(|(_, name)| (*name).to_owned())
++                .collect(),
++        );
++    }
++
++    fn key_reaches_front(&mut self, repeat: bool) -> bool {
++        let (front, page) = self.windows[0];
++        if page {
++            let marked = std::mem::replace(&mut self.chromium_saw_press, true);
++            return !self.cx.update(|cx| {
++                let names = ["w".to_owned()];
++                let held = key_held_since_a_window_closed(&names);
++                cx.page_key_outlived_its_window(front.window_id(), &names, marked, held)
++            });
++        }
++        let press = KeyDownEvent {
++            keystroke: Keystroke::parse("ctrl-shift-w").unwrap(),
++            is_held: false,
++            prefer_character_input: false,
++        };
++        dispatch_native_key(repeat, Vec::new(), || {
++            self.cx.update_window(front, |_, window, cx| {
++                window.dispatch_event(press.to_platform_input(), cx);
++                std::mem::take(&mut window.removed)
++            })
++        })
++        .unwrap()
++    }
++
++    fn step(&mut self, step: Step) {
++        let (front, page) = self.windows[0];
++        match step {
++            Step::Press => {
++                self.down_since = Some(front);
++                assert!(self.key_reaches_front(false), "a new press always runs");
++            }
++            Step::Repeat => {
++                let origin = self.down_since;
++                let open = self.windows.iter().any(|(open, _)| Some(*open) == origin);
++                assert_eq!(self.key_reaches_front(true), open);
++            }
++            Step::LetGo => {
++                self.down_since = None;
++                if !page {
++                    let release = KeyUpEvent {
++                        keystroke: Keystroke::parse("ctrl-shift-w").unwrap(),
++                    };
++                    self.cx
++                        .update_window(front, |_, window, cx| {
++                            window.dispatch_event(release.to_platform_input(), cx);
++                        })
++                        .unwrap();
++                }
++                self.note_held(false);
++                self.chromium_saw_press &= !page;
++            }
++            Step::CloseFront => {
++                self.cx
++                    .update_window(front, |_, window, _| window.remove_window())
++                    .unwrap();
++                self.windows.remove(0);
++                self.note_held(true);
++            }
++        }
++    }
++}
++
++#[crate::test]
++fn only_repeats_of_a_key_whose_window_closed_are_dropped(cx: &mut TestAppContext) {
++    const LENGTH: u32 = 6;
++    for (pages, another_key_is_down) in (0..8u32).flat_map(|p| [(p, false), (p, true)]) {
++        for plan in 0..4usize.pow(LENGTH) {
++            let steps: Vec<Step> = (0..LENGTH)
++                .map(|at| STEPS[plan / 4usize.pow(at) % 4])
++                .collect();
++            if !can_happen(&steps, 3) {
++                continue;
++            }
++            let windows = (0..3)
++                .map(|at| {
++                    let window = cx.add_window(|_, cx| ClosesOnKey(cx.focus_handle()));
++                    window
++                        .update(cx, |view, window, cx| window.focus(&view.0, cx))
++                        .unwrap();
++                    (window.into(), (pages >> at) & 1 == 1)
++                })
++                .collect();
++            note_keys_held_since_a_window_closed(Vec::new());
++            let mut x11 = X11 {
++                cx: &mut *cx,
++                windows,
++                down_since: None,
++                chromium_saw_press: false,
++                another_key_is_down,
++            };
++            for step in &steps {
++                x11.step(*step);
++            }
++            for (window, _) in std::mem::take(&mut x11.windows) {
++                cx.update_window(window, |_, window, _| window.remove_window())
++                    .unwrap();
++            }
++        }
++    }
++}
++
++#[crate::test]
++fn holding_a_key_that_closes_its_window_closes_only_that_one(cx: &mut TestAppContext) {
++    let windows: Vec<AnyWindowHandle> = (0..4)
++        .map(|_| {
++            let window = cx.add_window(|_, cx| ClosesOnKey(cx.focus_handle()));
++            window
++                .update(cx, |view, window, cx| window.focus(&view.0, cx))
++                .unwrap();
++            window.into()
++        })
++        .collect();
++    let key = |cx: &mut TestAppContext, is_held| {
++        let front = *cx.windows().first().unwrap();
++        cx.update_window(front, |_, window, cx| {
++            window.dispatch_event(
++                KeyDownEvent {
++                    keystroke: Keystroke::parse("ctrl-shift-w").unwrap(),
++                    is_held,
++                    prefer_character_input: false,
++                }
++                .to_platform_input(),
++                cx,
++            )
++        })
++        .unwrap()
++    };
++    key(cx, false);
++    assert_eq!(cx.windows().len(), windows.len() - 1);
++    for _ in 0..20 {
++        assert!(!key(cx, true).propagate, "Windows would act on it itself");
++    }
++    assert_eq!(cx.windows().len(), windows.len() - 1);
++    key(cx, false);
++    assert_eq!(cx.windows().len(), windows.len() - 2, "a new press runs");
++}
++
++#[crate::test]
++fn a_repeat_marks_only_its_own_event(cx: &mut TestAppContext) {
++    let [first, second, third] = [(); 3].map(|()| {
++        let window = cx.add_window(|_, cx| ClosesOnKey(cx.focus_handle()));
++        window
++            .update(cx, |view, window, cx| window.focus(&view.0, cx))
++            .unwrap();
++        AnyWindowHandle::from(window)
++    });
++    let shortcut = || Keystroke::parse("ctrl-shift-w").unwrap();
++    let native = |cx: &mut TestAppContext, window: AnyWindowHandle, repeat| {
++        let press = KeyDownEvent {
++            keystroke: shortcut(),
++            is_held: false,
++            prefer_character_input: false,
++        };
++        dispatch_native_key(repeat, Vec::new(), || {
++            cx.update_window(window, |_, window, cx| {
++                window.dispatch_event(press.to_platform_input(), cx);
++            })
++        })
++        .unwrap();
++    };
++    let sent = |cx: &mut TestAppContext, window: AnyWindowHandle| {
++        cx.update_window(window, |_, window, cx| {
++            window.dispatch_keystroke(shortcut(), cx);
++        })
++        .unwrap();
++    };
++    native(cx, first, false);
++    native(cx, second, true);
++    assert_eq!(cx.windows().len(), 2, "the repeat is dropped");
++    sent(cx, second);
++    assert_eq!(cx.windows(), [third], "a shortcut sent after it runs");
++    dispatch_native_key(true, Vec::new(), || {
++        cx.update_window(third, |_, window, cx| {
++            let repeat = KeyDownEvent {
++                keystroke: shortcut(),
++                is_held: false,
++                prefer_character_input: false,
++            };
++            window.dispatch_event(repeat.to_platform_input(), cx);
++            assert!(!window.removed);
++        })
++        .unwrap();
++        sent(cx, third);
++    });
++    assert!(cx.windows().is_empty(), "one sent during it runs too");
++}
++
++#[crate::test]
++fn letting_go_of_shift_makes_no_new_key_of_a_held_one(cx: &mut TestAppContext) {
++    let [first, second] = [(); 2].map(|()| {
++        let window = cx.add_window(|_, cx| ClosesOnKey(cx.focus_handle()));
++        window
++            .update(cx, |view, window, cx| window.focus(&view.0, cx))
++            .unwrap();
++        AnyWindowHandle::from(window)
++    });
++    let slash = |cx: &mut TestAppContext, window: AnyWindowHandle, name: &str, repeat| {
++        let press = KeyDownEvent {
++            keystroke: Keystroke {
++                key: name.to_owned(),
++                ..Keystroke::parse("ctrl-a").unwrap()
++            },
++            is_held: false,
++            prefer_character_input: false,
++        };
++        let names = vec!["/".to_owned(), "?".to_owned()];
++        dispatch_native_key(repeat, names, || {
++            cx.update_window(window, |_, window, cx| {
++                window.dispatch_event(press.to_platform_input(), cx);
++            })
++        })
++        .unwrap();
++    };
++    slash(cx, first, "?", false);
++    slash(cx, second, "?", true);
++    slash(cx, second, "/", true);
++    assert_eq!(cx.windows(), [second]);
++    slash(cx, second, "/", false);
++    assert!(cx.windows().is_empty(), "a new press runs");
++}
++
++#[crate::test]
++fn another_key_pressed_meanwhile_frees_no_held_key(cx: &mut TestAppContext) {
++    let [first, second, third] = [(); 3].map(|()| {
++        let window = cx.add_window(|_, cx| ClosesOnKey(cx.focus_handle()));
++        window
++            .update(cx, |view, window, cx| window.focus(&view.0, cx))
++            .unwrap();
++        AnyWindowHandle::from(window)
++    });
++    let press = |cx: &mut TestAppContext, window: AnyWindowHandle, key: &'static str, is_held| {
++        cx.update_window(window, |_, window, cx| {
++            window.dispatch_event(
++                KeyDownEvent {
++                    keystroke: Keystroke::parse(key).unwrap(),
++                    is_held,
++                    prefer_character_input: false,
++                }
++                .to_platform_input(),
++                cx,
++            );
++        })
++        .unwrap();
++    };
++    press(cx, first, "ctrl-shift-w", false);
++    press(cx, third, "ctrl-t", false);
++    press(cx, second, "ctrl-shift-w", true);
++    press(cx, second, "ctrl-t", true);
++    assert_eq!(cx.windows(), [second]);
++    let page_drops = |cx: &mut TestAppContext, name: &str, held| {
++        cx.update(|cx| {
++            cx.page_key_outlived_its_window(second.window_id(), &[name.to_owned()], false, held)
++        })
++    };
++    assert!(page_drops(cx, "w", true) && page_drops(cx, "t", true));
++    assert!(!page_drops(cx, "w", false), "a new press");
++    assert!(page_drops(cx, "t", true), "says nothing about another key");
++}
++
++#[crate::test]
++fn a_key_let_go_before_its_window_closed_drops_nothing_later(cx: &mut TestAppContext) {
++    for lets_go_first in [true, false] {
++        let [first, second] = [(); 2].map(|()| {
++            let window = cx.add_window(|_, cx| ClosesOnKey(cx.focus_handle()));
++            window
++                .update(cx, |view, window, cx| window.focus(&view.0, cx))
++                .unwrap();
++            AnyWindowHandle::from(window)
++        });
++        let keystroke = || Keystroke::parse("ctrl-shift-w").unwrap();
++        let send = |cx: &mut TestAppContext, window: AnyWindowHandle, down: Option<bool>| {
++            let event = match down {
++                Some(is_held) => KeyDownEvent {
++                    keystroke: keystroke(),
++                    is_held,
++                    prefer_character_input: false,
++                }
++                .to_platform_input(),
++                None => KeyUpEvent {
++                    keystroke: keystroke(),
++                }
++                .to_platform_input(),
++            };
++            cx.update_window(window, |_, window, cx| {
++                window.dispatch_event(event, cx);
++                std::mem::take(&mut window.removed)
++            })
++            .unwrap()
++        };
++        assert!(send(cx, first, Some(false)));
++        if lets_go_first {
++            send(cx, first, None);
++        }
++        cx.update_window(first, |_, window, _| window.remove_window())
++            .unwrap();
++        if !lets_go_first {
++            send(cx, second, None);
++        }
++        assert_eq!(send(cx, second, Some(true)), lets_go_first);
++        cx.update_window(second, |_, window, _| window.remove_window())
++            .unwrap();
++    }
++}
+diff --git a/third_party/gpui/gpui/src/fast/tests/mod.rs b/third_party/gpui/gpui/src/fast/tests/mod.rs
+index 4b5fae2f56..ae99520773 100644
+--- a/third_party/gpui/gpui/src/fast/tests/mod.rs
++++ b/third_party/gpui/gpui/src/fast/tests/mod.rs
+@@ -11,6 +11,8 @@ mod em_metrics;
+ mod font_resolution;
+ mod global_id;
+ mod glyph_transform;
++#[cfg(not(target_os = "macos"))]
++mod held_keys;
+ mod interactive_text;
+ pub(super) mod layers;
+ mod layers_lists;
+diff --git a/third_party/gpui/gpui/src/gpui.rs b/third_party/gpui/gpui/src/gpui.rs
+index d8ffea2b35..b976fbd411 100644
+--- a/third_party/gpui/gpui/src/gpui.rs
++++ b/third_party/gpui/gpui/src/gpui.rs
+@@ -141,6 +141,10 @@ pub use fast::composition::{
+ pub use fast::dynamic_textures::{
+     DynamicTexture, DynamicTextureId, DynamicTexturePlatform, set_dynamic_texture_platform,
+ };
++#[doc(hidden)]
++pub use fast::held_keys::{
++    dispatch_native_key, key_held_since_a_window_closed, note_keys_held_since_a_window_closed,
++};
+ pub use fast::layers::scene::{
+     LAYER_TILE_TEXTURE_BASE, LayerContent, LayerFrame, LayerKey, SceneLayers, TileCoord,
+     decode_layer_tile, layer_tile_id, layer_tile_texture_id, painted_path_key,
+diff --git a/third_party/gpui/gpui/src/window.rs b/third_party/gpui/gpui/src/window.rs
+index 5ae4efade3..7e40066e07 100644
+--- a/third_party/gpui/gpui/src/window.rs
++++ b/third_party/gpui/gpui/src/window.rs
+@@ -10697,6 +10697,9 @@ impl Window {
+         {
+             return result;
+         }
++        if let Some(result) = crate::fast::held_keys::drop_outlived(self, &event, cx) {
++            return result;
++        }
+         #[cfg(feature = "profiler")]
+         self.window_profiler.begin_input(event.kind_name());
+         let frame_demand_before = self.invalidator.frame_demand();
+diff --git a/third_party/gpui/gpui_linux/src/fast/mod.rs b/third_party/gpui/gpui_linux/src/fast/mod.rs
+index 4eaf95ae0b..358cc0aa81 100644
+--- a/third_party/gpui/gpui_linux/src/fast/mod.rs
++++ b/third_party/gpui/gpui_linux/src/fast/mod.rs
+@@ -28,6 +28,8 @@ pub(crate) mod x11_borrowed_keys;
+ pub(crate) mod x11_compositor;
+ #[cfg(feature = "x11")]
+ pub(crate) mod x11_focus;
++#[cfg(feature = "x11")]
++pub(crate) mod x11_key_repeats;
+ pub(crate) mod x11_keyboard_loss;
+ #[cfg(feature = "x11")]
+ pub(crate) mod x11_pointer_exit;
+diff --git a/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs b/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs
+new file mode 100644
+index 0000000000..abbd384711
+--- /dev/null
++++ b/third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs
+@@ -0,0 +1,483 @@
++<<<<<<< HEAD
++use std::collections::{BTreeSet, VecDeque};
++
++use x11rb::{
++    protocol::{
++        Event, xkb,
++        xproto::{KeyPressEvent, Keycode, Timestamp},
++=======
++use std::collections::VecDeque;
++
++use x11rb::{
++    connection::Connection as _,
++    protocol::{
++        Event,
++        xinput::{RawKeyReleaseEvent, XIEventMask},
++        xproto::{ConnectionExt as _, KeyPressEvent, Keycode, Timestamp},
++>>>>>>> origin/main
++    },
++    xcb_ffi::XCBConnection,
++};
++
++<<<<<<< HEAD
++use crate::linux::get_reply;
++
++const REMEMBERED: usize = 256;
++
++type KeyTime = (Keycode, Timestamp);
++
++#[derive(Default)]
++pub(crate) struct KeyRepeats {
++    down: BTreeSet<Keycode>,
++    down_on_arrival: BTreeSet<Keycode>,
++    arrived: Option<Timestamp>,
++    released: Option<KeyTime>,
++    repeats: VecDeque<KeyTime>,
++}
++
++pub(crate) fn ask_for_real_releases_only(xcb: &XCBConnection) -> anyhow::Result<()> {
++    get_reply(
++        || "X11 XkbPerClientFlags for detectable auto-repeat failed.",
++        xkb::per_client_flags(
++            xcb,
++            xkb::ID::USE_CORE_KBD.into(),
++            xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
++            xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
++            xkb::BoolCtrl::default(),
++            xkb::BoolCtrl::default(),
++            xkb::BoolCtrl::default(),
++        ),
++    )
++    .map(drop)
++}
++
++fn key_time(event: &KeyPressEvent) -> KeyTime {
++    (event.detail, event.time)
++}
++
++fn is_in(keys_from_8_up: &[u8], key: Keycode) -> bool {
++    let byte = usize::from(key / 8).checked_sub(1);
++    let byte = byte.and_then(|at| keys_from_8_up.get(at));
++    byte.is_some_and(|byte| byte & (1 << (key % 8)) != 0)
++}
++
++fn is_after(time: Timestamp, other: Timestamp) -> bool {
++    (1..=Timestamp::MAX / 2).contains(&time.wrapping_sub(other))
++=======
++use crate::fast::x11_unseen_presses::select;
++use crate::linux::get_reply;
++
++const REMEMBERED: usize = 64;
++
++type KeyTime = (Keycode, Timestamp);
++type HeldKey = (Keycode, Vec<String>);
++
++#[derive(Default)]
++pub(crate) struct KeyRepeats {
++    released: Option<KeyTime>,
++    repeats: VecDeque<KeyTime>,
++    held: Vec<HeldKey>,
++    held_as_of: u16,
++    older_releases_wait_for: u8,
++}
++
++fn keys_down(
++    xcb: &XCBConnection,
++    names: impl Fn(Keycode) -> Vec<String>,
++) -> anyhow::Result<(u16, Vec<HeldKey>)> {
++    let keymap = get_reply(|| "X11 QueryKeymap failed.", xcb.query_keymap())?;
++    let down = (8..=Keycode::MAX)
++        .filter(|key| keymap.keys[usize::from(key / 8)] & (1 << (key % 8)) != 0)
++        .map(|key| (key, names(key)))
++        .filter(|(_, names)| !names.is_empty())
++        .collect();
++    Ok((keymap.sequence, down))
++}
++
++fn is_before(sequence: u16, other: u16) -> bool {
++    sequence.wrapping_sub(other) > u16::MAX / 2
++>>>>>>> origin/main
++}
++
++impl KeyRepeats {
++    pub(crate) fn observe(&mut self, event: &Event) {
++        match event {
++<<<<<<< HEAD
++            Event::KeyPress(press) => self.pressed(key_time(press)),
++            Event::KeyRelease(release) => self.released(key_time(release)),
++            Event::KeymapNotify(keymap) => self.keys_are(|key| is_in(&keymap.keys, key)),
++            Event::XinputFocusIn(arrival) | Event::XinputEnter(arrival) => {
++                self.arrived = Some(arrival.time);
++            }
++=======
++            Event::KeyRelease(release) => self.released = Some((release.detail, release.time)),
++            Event::KeyPress(press) => self.pressed((press.detail, press.time)),
++>>>>>>> origin/main
++            _ => {}
++        }
++    }
++
++<<<<<<< HEAD
++    fn keys_are(&mut self, is_down: impl Fn(Keycode) -> bool) {
++        self.down.retain(|key| is_down(*key));
++        self.down_on_arrival = (8..=Keycode::MAX)
++            .filter(|key| is_down(*key) && !self.down.contains(key))
++            .collect();
++        self.arrived = None;
++    }
++
++    fn released(&mut self, release: KeyTime) {
++        self.down.remove(&release.0);
++        self.down_on_arrival.remove(&release.0);
++        self.released = Some(release);
++    }
++
++    fn pressed(&mut self, press: KeyTime) {
++        let (key, time) = press;
++        let after_a_fake_release = self.released.take() == Some(press);
++        let held_since_before = self.down_on_arrival.remove(&key)
++            && self.arrived.is_some_and(|arrived| is_after(time, arrived));
++        let already_down = !self.down.insert(key);
++        if after_a_fake_release || held_since_before || already_down {
++=======
++    fn pressed(&mut self, press: KeyTime) {
++        if self.released.take() == Some(press) {
++>>>>>>> origin/main
++            self.repeats.push_back(press);
++        }
++    }
++
++    pub(crate) fn forget_dispatched(&mut self) {
++        let old = self.repeats.len().saturating_sub(REMEMBERED);
++        self.repeats.drain(..old);
++<<<<<<< HEAD
++    }
++
++    pub(crate) fn is_repeat(&self, event: &KeyPressEvent) -> bool {
++        self.repeats.contains(&key_time(event))
++=======
++        self.older_releases_wait_for = self.older_releases_wait_for.saturating_sub(1);
++    }
++
++    pub(crate) fn is_repeat(&self, press: &KeyPressEvent) -> bool {
++        self.repeats.contains(&(press.detail, press.time))
++    }
++
++    pub(crate) fn window_closed(
++        &mut self,
++        xcb: &XCBConnection,
++        names: impl Fn(Keycode) -> Vec<String>,
++    ) -> anyhow::Result<()> {
++        if keys_down(xcb, &names)?.1.is_empty() {
++            return Ok(());
++        }
++        select(xcb, xcb.setup().roots[0].root, XIEventMask::RAW_KEY_RELEASE)?;
++        (self.held_as_of, self.held) = keys_down(xcb, names)?;
++        self.older_releases_wait_for = 2;
++        self.held_keys_changed(xcb)
++    }
++
++    pub(crate) fn raw_released(
++        &mut self,
++        release: &RawKeyReleaseEvent,
++        xcb: &XCBConnection,
++    ) -> anyhow::Result<()> {
++        if !self.lets_go(release.detail, release.sequence) {
++            return Ok(());
++        }
++        self.held_keys_changed(xcb)
++    }
++
++    fn lets_go(&mut self, key: u32, sequence: u16) -> bool {
++        if self.older_releases_wait_for > 0 && is_before(sequence, self.held_as_of) {
++            return false;
++        }
++        self.held.retain(|(held, _)| u32::from(*held) != key);
++        true
++    }
++
++    fn held_keys_changed(&self, xcb: &XCBConnection) -> anyhow::Result<()> {
++        let names = self.held.iter().flat_map(|(_, names)| names.clone());
++        gpui::note_keys_held_since_a_window_closed(names.collect());
++        if self.held.is_empty() {
++            select(xcb, xcb.setup().roots[0].root, XIEventMask::default())?;
++        }
++        Ok(())
++>>>>>>> origin/main
++    }
++}
++
++#[cfg(test)]
++mod tests {
++<<<<<<< HEAD
++    use super::{Event, KeyPressEvent, KeyRepeats, KeyTime, Keycode, REMEMBERED, Timestamp};
++    use x11rb::protocol::xproto::KeymapNotifyEvent;
++
++    const K: Keycode = 45;
++    const J: Keycode = 44;
++
++    impl KeyRepeats {
++        fn marked(&self, (detail, time): KeyTime) -> bool {
++            self.is_repeat(&KeyPressEvent {
++                detail,
++                time,
++                ..Default::default()
++            })
++        }
++    }
++
++    #[derive(Clone, Copy, Debug, PartialEq)]
++    enum Step {
++        Press(Keycode),
++        LetGo(Keycode),
++        Repeat,
++        FocusHere,
++        FocusElsewhere,
++        AnotherAppGrabs,
++        TheGrabEnds,
++        AnotherAppReplays,
++    }
++
++    const STEPS: [Step; 10] = [
++        Step::Press(K),
++        Step::LetGo(K),
++        Step::Press(J),
++        Step::LetGo(J),
++        Step::Repeat,
++        Step::FocusHere,
++        Step::FocusElsewhere,
++        Step::AnotherAppGrabs,
++        Step::TheGrabEnds,
++        Step::AnotherAppReplays,
++    ];
++
++    struct Server {
++        detectable: bool,
++        now: Timestamp,
++        down: Vec<Keycode>,
++        focused: bool,
++        grabbed: bool,
++        replays: bool,
++        app: KeyRepeats,
++        delivered: Vec<(KeyTime, bool)>,
++    }
++
++    impl Server {
++        fn new(detectable: bool) -> Self {
++            Server {
++                detectable,
++                now: Timestamp::MAX - 3,
++                down: Vec::new(),
++                focused: true,
++                grabbed: false,
++                replays: false,
++                app: KeyRepeats::default(),
++                delivered: Vec::new(),
++            }
++        }
++
++        fn app_gets_the_keyboard(&mut self) {
++            let down = self.down.clone();
++            self.app.keys_are(|key| down.contains(&key));
++            self.app.arrived = Some(self.now);
++        }
++
++        fn deliver_press(&mut self, key: Keycode, repeat: bool) {
++            if self.grabbed || !self.focused {
++                return;
++            }
++            if repeat && !self.detectable {
++                self.app.released((key, self.now));
++            }
++            self.app.pressed((key, self.now));
++            self.delivered.push(((key, self.now), repeat));
++        }
++
++        fn step(&mut self, step: Step) -> bool {
++            self.now = self.now.wrapping_add(1);
++            match step {
++                Step::Press(key) if !self.down.contains(&key) => {
++                    self.down.push(key);
++                    if self.replays && self.focused && !self.grabbed {
++                        self.app_gets_the_keyboard();
++                    }
++                    self.deliver_press(key, false);
++                }
++                Step::LetGo(key) if self.down.contains(&key) => {
++                    self.down.retain(|held| *held != key);
++                    if self.focused && !self.grabbed {
++                        self.app.released((key, self.now));
++                    }
++                }
++                Step::Repeat if !self.down.is_empty() => {
++                    let key = self.down[self.down.len() - 1];
++                    self.deliver_press(key, true);
++                }
++                Step::FocusHere if !self.focused => {
++                    self.focused = true;
++                    if !self.grabbed {
++                        self.app_gets_the_keyboard();
++                    }
++                }
++                Step::FocusElsewhere if self.focused => self.focused = false,
++                Step::AnotherAppGrabs if !self.grabbed => self.grabbed = true,
++                Step::TheGrabEnds if self.grabbed => {
++                    self.grabbed = false;
++                    if self.focused {
++                        self.app_gets_the_keyboard();
++                    }
++                }
++                Step::AnotherAppReplays if !self.replays => self.replays = true,
++                _ => return false,
++            }
++            true
++        }
++    }
++
++    #[test]
++    fn repeats_and_only_repeats_are_marked_whoever_else_takes_the_keys() {
++        const DEPTH: u32 = 6;
++        let mut marked = [0, 0];
++        for order in 0..STEPS.len().pow(DEPTH) {
++            let steps = (0..DEPTH).map(|at| STEPS[order / STEPS.len().pow(at) % STEPS.len()]);
++            for detectable in [true, false] {
++                let mut server = Server::new(detectable);
++                if !steps.clone().all(|step| server.step(step)) {
++                    continue;
++                }
++                for (press, repeat) in &server.delivered {
++                    let steps: Vec<Step> = steps.clone().collect();
++                    assert_eq!(server.app.marked(*press), *repeat, "{detectable} {steps:?}");
++                    marked[usize::from(detectable)] += usize::from(*repeat);
++                }
++            }
++        }
++        assert!(marked.iter().all(|repeats| *repeats > 0));
++    }
++
++    #[test]
++    fn the_servers_key_list_is_read_for_every_code_a_program_can_send() {
++        for held in 0..=Keycode::MAX {
++            let mut keys = [0; 31];
++            if held >= 8 {
++                keys[usize::from(held / 8) - 1] = 1 << (held % 8);
++            }
++            let mut repeats = KeyRepeats::default();
++            for sent in 0..=Keycode::MAX {
++                repeats.pressed((sent, 1));
++            }
++            repeats.observe(&Event::KeymapNotify(KeymapNotifyEvent {
++                keys,
++                ..Default::default()
++            }));
++            let left: Vec<Keycode> = repeats.down.iter().copied().collect();
++            assert_eq!(left, if held >= 8 { vec![held] } else { vec![] });
++        }
++    }
++
++    #[test]
++    fn a_key_pressed_as_another_is_let_go_is_no_repeat() {
++        let mut repeats = KeyRepeats::default();
++        repeats.pressed((J, 1));
++        repeats.released((J, 5));
++        repeats.pressed((K, 5));
++        assert!(!repeats.marked((K, 5)));
++    }
++
++    #[test]
++    fn a_key_held_for_an_hour_remembers_only_its_latest_repeats() {
++        let mut repeats = KeyRepeats::default();
++        repeats.pressed((K, 0));
++        let hour = 60 * 60 * 25;
++        for time in 1..=hour {
++            repeats.pressed((K, time));
++            assert!(repeats.marked((K, time)));
++            repeats.forget_dispatched();
++        }
++        assert_eq!(repeats.repeats.len(), REMEMBERED);
++    }
++
++    #[test]
++    fn repeats_that_pile_up_while_nothing_is_dispatched_stay_repeats() {
++        let mut repeats = KeyRepeats::default();
++        let piled_up = 1..=4 * REMEMBERED as Timestamp;
++        repeats.pressed((K, 0));
++        for time in piled_up.clone() {
++            repeats.pressed((K, time));
++        }
++        assert!(piled_up.clone().all(|time| repeats.marked((K, time))));
++        repeats.forget_dispatched();
++        assert!(!repeats.marked((K, 1)));
++        let mut still_at_the_input_method = piled_up.rev().take(100);
++        assert!(still_at_the_input_method.all(|time| repeats.marked((K, time))));
++=======
++    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED};
++
++    #[test]
++    fn a_press_at_the_time_of_its_own_release_is_a_repeat() {
++        let key = |detail, time| KeyPressEvent {
++            detail,
++            time,
++            ..Default::default()
++        };
++        let mut repeats = KeyRepeats::default();
++        let mut press = |released: Option<(u8, u32)>, detail, time| {
++            if let Some((detail, time)) = released {
++                repeats.observe(&Event::KeyRelease(key(detail, time)));
++            }
++            let press = key(detail, time);
++            repeats.observe(&Event::KeyPress(press));
++            repeats.is_repeat(&press)
++        };
++        assert!(!press(None, 25, 100));
++        assert!(press(Some((25, 400)), 25, 400));
++        assert!(press(Some((25, 440)), 25, 440));
++        assert!(!press(Some((25, 470)), 25, 471), "let go and pressed again");
++        assert!(!press(Some((25, 500)), 26, 500), "another key");
++        assert!(!press(None, 25, 500));
++    }
++
++    #[test]
++    fn a_release_from_before_the_window_closed_ends_no_later_hold() {
++        for held_as_of in [0, 7, u16::MAX] {
++            let mut repeats = KeyRepeats {
++                held: vec![(25, vec!["w".to_owned()])],
++                held_as_of,
++                older_releases_wait_for: 2,
++                ..Default::default()
++            };
++            repeats.forget_dispatched();
++            assert!(!repeats.lets_go(25, held_as_of.wrapping_sub(1)));
++            assert_eq!(repeats.held.len(), 1);
++            assert!(repeats.lets_go(24, held_as_of) && repeats.held.len() == 1);
++            assert!(repeats.lets_go(25, held_as_of.wrapping_add(1)));
++            assert!(repeats.held.is_empty());
++
++            repeats.held = vec![(25, vec!["w".to_owned()])];
++            repeats.forget_dispatched();
++            assert!(repeats.lets_go(25, held_as_of.wrapping_sub(1)));
++            assert!(repeats.held.is_empty(), "a long hold wraps the sequence");
++        }
++    }
++
++    #[test]
++    fn every_repeat_that_waits_in_one_batch_stays_a_repeat() {
++        let key = |time| KeyPressEvent {
++            detail: 25,
++            time,
++            ..Default::default()
++        };
++        let mut repeats = KeyRepeats::default();
++        let waiting = 0..3 * REMEMBERED as u32;
++        repeats.forget_dispatched();
++        for time in waiting.clone() {
++            repeats.observe(&Event::KeyRelease(key(time)));
++            repeats.observe(&Event::KeyPress(key(time)));
++        }
++        assert!(waiting.clone().all(|time| repeats.is_repeat(&key(time))));
++        repeats.forget_dispatched();
++        assert_eq!(repeats.repeats.len(), REMEMBERED);
++        assert!(repeats.is_repeat(&key(waiting.end - 1)));
++>>>>>>> origin/main
++    }
++}
+diff --git a/third_party/gpui/gpui_linux/src/fast/x11_unseen_presses.rs b/third_party/gpui/gpui_linux/src/fast/x11_unseen_presses.rs
+index 1b3337b707..3526a75269 100644
+--- a/third_party/gpui/gpui_linux/src/fast/x11_unseen_presses.rs
++++ b/third_party/gpui/gpui_linux/src/fast/x11_unseen_presses.rs
+@@ -16,14 +16,18 @@ pub(crate) struct UnseenPresses {
+     raw_since_dispatch: u32,
+ }
+ 
+-pub(crate) fn select(xcb: &XCBConnection, root: xproto::Window) -> anyhow::Result<()> {
++pub(crate) fn select(
++    xcb: &XCBConnection,
++    root: xproto::Window,
++    also: xinput::XIEventMask,
++) -> anyhow::Result<()> {
+     check_reply(
+-        || "X11 XiSelectEvents for raw button presses failed.",
++        || "X11 XiSelectEvents for raw events failed.",
+         xcb.xinput_xi_select_events(
+             root,
+             &[xinput::EventMask {
+                 deviceid: XINPUT_ALL_DEVICE_GROUPS,
+-                mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS],
++                mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS | also],
+             }],
+         ),
+     )
+diff --git a/third_party/gpui/gpui_linux/src/linux/x11/client.rs b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
+index 23a0c43e0f..ec0c93a2f6 100644
+--- a/third_party/gpui/gpui_linux/src/linux/x11/client.rs
++++ b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
+@@ -198,6 +198,7 @@ pub struct X11ClientState {
+ 
+     pub(crate) clicks: ClickCount,
+     pub(crate) fast_unseen_presses: crate::fast::x11_unseen_presses::UnseenPresses,
++    pub(crate) fast_key_repeats: crate::fast::x11_key_repeats::KeyRepeats,
+     pub(crate) pinch_scale: f32,
+ 
+     pub(crate) gpu_context: GpuContext,
+@@ -330,6 +331,11 @@ impl X11ClientStatePtr {
+             state.cursor_hidden_window = None;
+         }
+         state.cursor_styles.remove(&x_window);
++        let state = &mut *state;
++        state
++            .fast_key_repeats
++            .window_closed(&state.xcb_connection, |key| key_names(&state.xkb, key))
++            .log_err();
+     }
+ 
+     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+@@ -490,7 +496,12 @@ impl X11Connection {
+             .context("Failed to get XCB atoms")?;
+ 
+         let root = xcb_connection.setup().roots[0].root;
+-        crate::fast::x11_unseen_presses::select(&xcb_connection, root).log_err();
++        crate::fast::x11_unseen_presses::select(
++            &xcb_connection,
++            root,
++            xinput::XIEventMask::default(),
++        )
++        .log_err();
+         check_reply(
+             || "X11 ChangeWindowAttributes watching the root window's client list failed.",
+             xcb_connection.change_window_attributes(
+@@ -539,6 +550,7 @@ impl X11Connection {
+                 &xkb::SelectEventsAux::new(),
+             ),
+         )?;
++        crate::fast::x11_key_repeats::ask_for_real_releases_only(&xcb_connection).log_err();
+ 
+         let xkb_context = new_xkb_context()?;
+         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
+@@ -599,6 +611,7 @@ impl X11Connection {
+                 common,
+                 clicks: ClickCount::new(Instant::now()),
+                 fast_unseen_presses: Default::default(),
++                fast_key_repeats: Default::default(),
+                 pinch_scale: 1.0,
+                 gpu_context: Rc::new(RefCell::new(None)),
+                 compositor_gpu,
+@@ -769,7 +782,9 @@ impl X11Client {
+         loop {
+             let mut events = Vec::new();
+             let mut windows_to_refresh = HashSet::new();
++            self.0.borrow_mut().fast_key_repeats.forget_dispatched();
+ 
++            self.0.borrow_mut().fast_key_repeats.forget_dispatched();
+             let mut last_key_release = None;
+ 
+             // event handlers for new keyboard / remapping refresh the state without using event
+@@ -779,6 +794,7 @@ impl X11Client {
+             loop {
+                 match xcb_connection.poll_for_event() {
+                     Ok(Some(event)) => {
++                        self.0.borrow_mut().fast_key_repeats.observe(&event);
+                         match event {
+                             Event::ButtonPress(press)
+                                 if press.response_type == xproto::BUTTON_PRESS_EVENT =>
+@@ -823,11 +839,9 @@ impl X11Client {
+                                 if let Some(Event::KeyRelease(key_release)) =
+                                     last_key_release.take()
+                                 {
+-                                    // We ignore that last KeyRelease if it's too close to this KeyPress,
+-                                    // suggesting that it's auto-generated by X11 as a key-repeat event.
+-                                    if key_release.detail != key_press.detail
+-                                        || key_press.time.saturating_sub(key_release.time) > 20
+-                                    {
++                                    let repeats =
++                                        self.0.borrow().fast_key_repeats.is_repeat(&key_press);
++                                    if key_release.detail != key_press.detail || !repeats {
+                                         events.push(Event::KeyRelease(key_release));
+                                     }
+                                 }
+@@ -1586,12 +1600,26 @@ impl X11Client {
+                     }
+                     keystroke
+                 };
++<<<<<<< HEAD
++                let is_held = state.fast_key_repeats.is_repeat(&event);
+                 drop(state);
+                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                     keystroke,
+-                    is_held: false,
++                    is_held,
+                     prefer_character_input: false,
+                 }));
++=======
++                let is_repeat = state.fast_key_repeats.is_repeat(&event);
++                let names = key_names(&state.xkb, event.detail);
++                drop(state);
++                gpui::dispatch_native_key(is_repeat, names, || {
++                    window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
++                        keystroke,
++                        is_held: false,
++                        prefer_character_input: false,
++                    }))
++                });
++>>>>>>> origin/main
+             }
+             Event::KeyRelease(event) => {
+                 let window = self.get_window(event.event)?;
+@@ -1699,6 +1727,14 @@ impl X11Client {
+                     }
+                 }
+             }
++            Event::XinputRawKeyRelease(event) => {
++                let mut state = self.0.borrow_mut();
++                let state = &mut *state;
++                state
++                    .fast_key_repeats
++                    .raw_released(&event, &state.xcb_connection)
++                    .log_err();
++            }
+             Event::XinputRawButtonPress(event) => {
+                 self.0
+                     .borrow_mut()
+@@ -3453,6 +3489,18 @@ fn valid_scale_factor(scale_factor: f32) -> bool {
+     scale_factor.is_sign_positive() && scale_factor.is_normal()
+ }
+ 
++fn key_names(xkb: &xkbc::State, key: xproto::Keycode) -> Vec<String> {
++    if xkb.key_get_one_sym(key.into()).is_modifier_key() {
++        return Vec::new();
++    }
++    [xproto::KeyButMask::default(), xproto::KeyButMask::SHIFT]
++        .map(|held| {
++            let state = xkb_state_for_key_event(xkb, held);
++            keystroke_from_xkb(&state, modifiers_from_state(held), key.into()).key
++        })
++        .into()
++}
++
+ #[inline]
+ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -> xkbc::State {
+     let keymap = xkb.get_keymap();
+diff --git a/third_party/gpui/gpui_linux/src/linux/x11/native_views.rs b/third_party/gpui/gpui_linux/src/linux/x11/native_views.rs
+index e62075f18c..ac3144e781 100644
+--- a/third_party/gpui/gpui_linux/src/linux/x11/native_views.rs
++++ b/third_party/gpui/gpui_linux/src/linux/x11/native_views.rs
+@@ -1461,8 +1461,11 @@ impl X11NativeViews {
+                 0,
+                 xproto::WindowClass::INPUT_ONLY,
+                 x11rb::COPY_FROM_PARENT,
+-                &xproto::CreateWindowAux::new()
+-                    .event_mask(xproto::EventMask::KEY_PRESS | xproto::EventMask::KEY_RELEASE),
++                &xproto::CreateWindowAux::new().event_mask(
++                    xproto::EventMask::KEY_PRESS
++                        | xproto::EventMask::KEY_RELEASE
++                        | xproto::EventMask::KEYMAP_STATE,
++                ),
+             )?
+             .check()?;
+         self.xcb.map_window(key_window)?;
+diff --git a/third_party/gpui/gpui_linux/src/linux/x11/window.rs b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
+index f98aedd05f..54b1e69f3c 100644
+--- a/third_party/gpui/gpui_linux/src/linux/x11/window.rs
++++ b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
+@@ -584,6 +584,7 @@ impl X11WindowState {
+                     | xproto::EventMask::FOCUS_CHANGE
+                     | xproto::EventMask::KEY_PRESS
+                     | xproto::EventMask::KEY_RELEASE
++                    | xproto::EventMask::KEYMAP_STATE
+                     | xproto::EventMask::PROPERTY_CHANGE
+                     | xproto::EventMask::VISIBILITY_CHANGE,
+             );
+diff --git a/third_party/gpui/gpui_platform/tests/attached_linux.rs b/third_party/gpui/gpui_platform/tests/attached_linux.rs
+index 0d7244a90e..a3140b5a8f 100644
+--- a/third_party/gpui/gpui_platform/tests/attached_linux.rs
++++ b/third_party/gpui/gpui_platform/tests/attached_linux.rs
+@@ -377,6 +377,134 @@ mod linux_host {
+         host.pump_for(Duration::from_millis(20));
+     }
+ 
++    struct ClosesOnKey {
++        focus: FocusHandle,
++        closes: bool,
++        presses: Rc<Cell<usize>>,
++    }
++
++    impl Render for ClosesOnKey {
++        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++            div()
++                .size_full()
++                .track_focus(&self.focus)
++                .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, _| {
++                    if event.keystroke.key == "s" {
++                        return;
++                    }
++                    view.presses.set(view.presses.get() + 1);
++                    if view.closes {
++                        window.remove_window();
++                    }
++                }))
++        }
++    }
++
++    fn a_held_key_closes_only_the_window_it_was_pressed_in() {
++        const A: u8 = 38;
++        const S: u8 = 39;
++        const SHIFT: u8 = 50;
++        const SLASH: u8 = 61;
++        let host = Rc::new(PollLoop::default());
++        let application =
++            gpui_platform::attached_linux_application(host.clone()).expect("an attached X11 app");
++        let handle = application.run_embedded(|_| {});
++        let (engine, _) = x11rb::connect(None).expect("a second X connection, for the keys");
++        let open = |closes: bool| {
++            let presses = Rc::new(Cell::new(0));
++            let seen = presses.clone();
++            let xid = handle.update(|cx| {
++                let window = cx
++                    .open_window(WindowOptions::default(), |window, cx| {
++                        let focus = cx.focus_handle();
++                        window.focus(&focus, cx);
++                        cx.new(|_| ClosesOnKey {
++                            focus,
++                            closes,
++                            presses,
++                        })
++                    })
++                    .expect("an attached app opens windows");
++                window
++                    .update(cx, |_, window, _| {
++                        let raw = raw_window_handle::HasWindowHandle::window_handle(window)
++                            .expect("an X11 window")
++                            .as_raw();
++                        match raw {
++                            RawWindowHandle::Xcb(handle) => handle.window.get(),
++                            RawWindowHandle::Xlib(handle) => handle.window as u32,
++                            _ => panic!("an X11 window has an X window ID"),
++                        }
++                    })
++                    .expect("the window is open")
++            });
++            host.pump_until(|| is_viewable(&engine, xid), "a window to map");
++            (xid, seen)
++        };
++        let hold = |down: bool| {
++            let kind = if down {
++                xproto::KEY_PRESS_EVENT
++            } else {
++                xproto::KEY_RELEASE_EVENT
++            };
++            fake_pointer(&engine, kind, A, None);
++        };
++        let [first, second, stays, third, fourth] = [true, true, false, true, true].map(open);
++
++        let page_key_is_dropped = |name: &str| {
++            handle.update(|cx| {
++                let window = cx.windows()[0].window_id();
++                let names = [name.to_owned()];
++                let held = gpui::key_held_since_a_window_closed(&names);
++                cx.page_key_outlived_its_window(window, &names, false, held)
++            })
++        };
++
++        focus_window(&host, &engine, first.0);
++        fake_pointer(&engine, xproto::KEY_PRESS_EVENT, S, None);
++        hold(true);
++        host.pump_until(|| first.1.get() == 1, "the press to close its window");
++        focus_window(&host, &engine, second.0);
++        host.pump_for(Duration::from_millis(1200));
++        assert_eq!(second.1.get(), 0, "the held key closed the window behind");
++        assert!(page_key_is_dropped("a"), "a page gets the held key, too");
++        hold(false);
++        host.pump_for(Duration::from_millis(100));
++        assert!(
++            !page_key_is_dropped("a"),
++            "a key let go runs again while another one stays down"
++        );
++        fake_pointer(&engine, xproto::KEY_RELEASE_EVENT, S, None);
++        hold(true);
++        host.pump_until(|| second.1.get() == 1, "a new press to close the window");
++        hold(false);
++
++        focus_window(&host, &engine, stays.0);
++        hold(true);
++        host.pump_until(|| stays.1.get() > 5, "a key to repeat in an open window");
++        hold(false);
++
++        focus_window(&host, &engine, third.0);
++        fake_pointer(&engine, xproto::KEY_PRESS_EVENT, SHIFT, None);
++        fake_pointer(&engine, xproto::KEY_PRESS_EVENT, SLASH, None);
++        host.pump_until(|| third.1.get() == 1, "the slash key to close its window");
++        focus_window(&host, &engine, fourth.0);
++        fake_pointer(&engine, xproto::KEY_RELEASE_EVENT, SHIFT, None);
++        host.pump_for(Duration::from_millis(1200));
++        assert_eq!(fourth.1.get(), 0, "without Shift it is still the same key");
++        fake_pointer(&engine, xproto::KEY_RELEASE_EVENT, SLASH, None);
++
++        handle.update(|cx| {
++            for window in cx.windows() {
++                window
++                    .update(cx, |_, window, _| window.remove_window())
++                    .expect("the window is open");
++            }
++        });
++        drop(handle);
++        host.pump_for(Duration::from_millis(20));
++    }
++
+     pub fn run() {
+         let required = std::env::var_os("GPUI_ATTACHED_REQUIRE_DISPLAY").is_some();
+         let display = std::env::var_os("DISPLAY").filter(|display| !display.is_empty());
+@@ -393,6 +521,7 @@ mod linux_host {
+         an_unreachable_x_server_is_refused();
+         an_attached_application_runs_embedded();
+         a_page_slot_follows_layout_and_takes_focus();
++        a_held_key_closes_only_the_window_it_was_pressed_in();
+ 
+         let host = Rc::new(PollLoop::default());
+         let platform: Rc<dyn Platform> =
+@@ -431,6 +560,7 @@ mod linux_host {
+         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
+         a_key_grab_never_activates_the_window_under_the_pointer(&host, &platform, &engine);
+         a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
++        a_held_key_repeats_without_coming_up_and_the_next_press_is_new(&host, &platform, &engine);
+         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
+         if window_manager_runs(&engine) {
+             assert!(
+@@ -2796,6 +2926,110 @@ mod linux_host {
+             .and_then(|mut values| values.next())
+     }
+ 
++    fn a_held_key_repeats_without_coming_up_and_the_next_press_is_new(
++        host: &PollLoop,
++        platform: &Rc<dyn Platform>,
++        engine: &RustConnection,
++    ) {
++        if window_manager_gives_out_keys(engine) {
++            eprintln!("attached_linux: held keys skipped, a window manager gives out the keys");
++            return;
++        }
++        const A: u8 = 38;
++        let elsewhere = create_page(engine);
++        engine.map_window(elsewhere).unwrap();
++        let (window, xid) = open_window(platform, 9301);
++        host.pump_until(|| is_viewable(engine, xid), "the window to map");
++        let heard = Rc::new(RefCell::new(String::new()));
++        window.on_input(Box::new({
++            let heard = heard.clone();
++            move |input| {
++                match input {
++                    PlatformInput::KeyDown(event) if event.is_held => heard.borrow_mut().push('.'),
++                    PlatformInput::KeyDown(_) => heard.borrow_mut().push('P'),
++                    PlatformInput::KeyUp(_) => heard.borrow_mut().push('R'),
++                    _ => {}
++                }
++                DispatchEventResult::default()
++            }
++        }));
++        let press = || fake_pointer(engine, xproto::KEY_PRESS_EVENT, A, None);
++        let let_go = || fake_pointer(engine, xproto::KEY_RELEASE_EVENT, A, None);
++        let hears = |expected: &str, what: &str| {
++            let short = || {
++                let mut heard = heard.borrow().clone();
++                while heard.contains("...") {
++                    heard = heard.replace("...", "..");
++                }
++                heard
++            };
++            host.pump_until(|| short().ends_with(expected), what);
++            host.pump_for(Duration::from_millis(60));
++            assert_eq!(short(), expected, "{what}");
++            heard.borrow_mut().clear();
++        };
++
++        focus_window(host, engine, xid);
++        let hold = Duration::from_secs(3);
++        keep_every_core_busy(hold);
++        press();
++        host.pump_for(hold);
++        let_go();
++        hears("P..R", "a held key comes up once, also on a busy machine");
++
++        focus_window(host, engine, elsewhere);
++        press();
++        focus_window(host, engine, xid);
++        host.pump_until(|| heard.borrow().len() > 4, "the key to repeat here");
++        let_go();
++        hears("..R", "a key held since before the window had the keyboard");
++        press();
++        let_go();
++        hears("PR", "a new press after it");
++
++        press();
++        focus_window(host, engine, elsewhere);
++        let_go();
++        focus_window(host, engine, xid);
++        press();
++        let_go();
++        hears("PPR", "a new press after another app got the release");
++
++        let root = engine.setup().roots[0].root;
++        let any = xproto::ModMask::ANY;
++        let (run, stop) = (xproto::GrabMode::ASYNC, xproto::GrabMode::SYNC);
++        engine
++            .grab_key(false, root, any, A, run, stop)
++            .unwrap()
++            .check()
++            .unwrap();
++        engine_events(engine);
++        press();
++        host.pump_for(Duration::from_millis(20));
++        assert!(!engine_events(engine).is_empty(), "the grab gets the press");
++        engine
++            .allow_events(xproto::Allow::REPLAY_KEYBOARD, x11rb::CURRENT_TIME)
++            .unwrap();
++        engine.ungrab_key(A, root, any).unwrap();
++        let_go();
++        hears("PR", "a press that another app handed back");
++        drop(window);
++        engine.destroy_window(elsewhere).unwrap();
++        host.pump_for(Duration::from_millis(50));
++    }
++
++    fn keep_every_core_busy(duration: Duration) {
++        let until = Instant::now() + duration;
++        let cores = std::thread::available_parallelism().map_or(4, |cores| cores.get());
++        for _ in 0..3 * cores {
++            std::thread::spawn(move || {
++                while Instant::now() < until {
++                    std::hint::spin_loop();
++                }
++            });
++        }
++    }
++
+     fn focus_window(host: &PollLoop, engine: &RustConnection, xid: xproto::Window) {
+         engine
+             .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
+diff --git a/third_party/gpui/gpui_windows/src/events.rs b/third_party/gpui/gpui_windows/src/events.rs
+index fef7c09dc3..6263b5bacd 100644
+--- a/third_party/gpui/gpui_windows/src/events.rs
++++ b/third_party/gpui/gpui_windows/src/events.rs
+@@ -578,7 +578,8 @@ impl WindowsWindowInner {
+             return Some(1);
+         };
+ 
+-        let handled = !func(input).propagate;
++        let handled =
++            !gpui::dispatch_native_key(false, any_shift_names(wparam), || func(input)).propagate;
+ 
+         self.state.callbacks.input.set(Some(func));
+ 
+@@ -1732,6 +1733,10 @@ impl Drop for ImeContext {
+     }
+ }
+ 
++fn any_shift_names(wparam: WPARAM) -> Vec<String> {
++    vec![format!("virtual key {}", wparam.loword())]
++}
++
+ fn handle_key_event<F>(
+     wparam: WPARAM,
+     lparam: LPARAM,
