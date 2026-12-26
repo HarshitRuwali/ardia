@@ -1,0 +1,30 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [release-base, release]
+        wm: [i3, kwin, xfwm4, metacity, ime]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, filter: "blob:none" }
+      - uses: actions/download-artifact@v4
+        with: { name: "lib-${{ matrix.v }}", path: lib, run-id: 51954500980, github-token: "${{ github.token }}" }
+      - shell: bash
+        run: |
+          docker build -q -t lab .probe/lab & (scripts/linux/fetch-engine.sh --nearest | tail -1 >engine.dir) & wait
+          mkdir -m 777 out run; cp -r "$(cat engine.dir)" run/e; cp lib/libardia_app.so run/e/; chmod -R a+rX run; chmod +x run/e/chrome*
+          wm=${{ matrix.wm }}; w=hold-button; [ $wm = ime ] && { wm=openbox; w=hold-button,ime; }
+          docker run --rm --init --shm-size 2g --cpuset-cpus 0,1 --user 1000:1000 -v $PWD/.probe/lab:/lab:ro -v $PWD/run/e:/run/lab/e:ro -v $PWD/out:/out lab sh -c "for i in 1 2 3 4; do timeout 280 yes >/dev/null & done; timeout -k 5 280 python3 /lab/case.py $wm /run/lab/e /out 61 $w" 2>&1 | sed 's/^/RESULT ${{ matrix.wm }} ${{ matrix.v }} /'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "wm-${{ matrix.v }}-${{ matrix.wm }}", path: out }
