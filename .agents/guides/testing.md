@@ -49,8 +49,11 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   Checks. List a root file a test only writes into a temporary repo in its `FIXTURE_NAMES`, and build a folder you
   only use as a fixture with a template (`${top}/${folder}/`) so it does not route.
   A newer push cancels superseded jobs on `main` too.
-- Checks runs the full root suite on four Ubuntu shards. Scoped PRs use one or two. When changing the full count,
-  update both coverage checks in `release.yml`. Refresh `HEAVY_SECONDS` in `scripts/ci/select-root-tests.mjs` from
+- Checks runs the full root suite on ten Ubuntu shards. A scoped PR gets one to ten, enough to keep each shard's
+  tests near `SHARD_SECONDS`. When changing the full count, update both coverage checks in `release.yml`. A file longer
+  than that is listed in `TEST_PARTS`: `scripts/ci/root-test-part.mjs` runs every nth test of it in each part, so its
+  tests can't rely on state an earlier test left. A suite that runs four scenarios at once is listed in
+  `FILLS_A_RUNNER`, which spreads those over the shards. Refresh `HEAVY_SECONDS` in `scripts/ci/select-root-tests.mjs` from
   the median per-file timings in several full runs. Each shard computes the whole partition independently, so the
   shard 1 allowance uses fixed weights for four workers per runner, independent of local CPU availability.
 - **Mac-only root tests**: `macos-scripts.yml` runs them on a Mac when a pull request changes the test, its script, a
@@ -352,6 +355,15 @@ Windows attached checks are skipped when every changed path is macOS-only.
 **What a ready pull request runs.** Once it is ready for review, a change to shared code in `ardia-ui`, `ardia-engine`,
 `ardia-webkit` or shared GPUI runs the native Mac tests and Mac lint, and one in `ardia-ui` also compiles and lints for
 Windows. The `land` label starts nothing and adds nothing. A draft skips the Mac and Windows tests.
+
+**Files another system compiles only for its tests.** A module or item behind `#[cfg(any(windows, test))]`, or reached through a
+`#[path]` from one, also builds on the Mac, but only in the test build, where a function can lose its last caller while Linux
+still uses it (#17221). `gpui-plan.py` follows those gates and runs Mac and Windows lint for the edited file's own crate on each
+system that compiles it. Mac lint covers only `MACOS_CLIPPY_CRATES`. Every edit under `ardia-app`'s `updater` and
+`updater_progress` is linted on each system that compiles it. A file compiled only for tests everywhere counts too; an inline
+`#[cfg(test)]` module in a shared file doesn't, and is linted on Linux only. Name a folder `windows`, `linux` or `macos` only
+when no other system builds it: `gpui-plan.test.py` fails otherwise. `BROWSER_WINDOW_SOURCES` exempts only paths named after
+Windows. For a shared path named after Linux or macOS, change its rule in `platform_path` as well.
 
 **Tests that depend on the Mac's file system.** A Mac ignores upper and lower case in file names and reaches its temporary
 folder through a link, so a test can pass on Linux and fail there. A ready pull request that touches a crate in
