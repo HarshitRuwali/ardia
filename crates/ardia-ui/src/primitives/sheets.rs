@@ -25,6 +25,7 @@ pub fn window_scroll_body(
     scroll: &gpui::ScrollHandle,
     canvas: Hsla,
     high_contrast: bool,
+    window: &Window,
     body: impl IntoElement,
 ) -> gpui::Div {
     let viewport = div()
@@ -43,9 +44,14 @@ pub fn window_scroll_body(
         .min_h_0()
         .flex()
         .flex_col()
-        .child(crate::sidebar::header::frame_window_drag(
-            div().flex_none().h(px(WINDOW_DRAG_HEIGHT)),
-        ))
+        .children(app_draws_the_title_bar(window).then(|| {
+            crate::sidebar::header::frame_window_drag(
+                div()
+                    .debug_selector(|| "window-drag-strip".into())
+                    .flex_none()
+                    .h(px(WINDOW_DRAG_HEIGHT)),
+            )
+        }))
         .child(super::edge_fade::scroll_edges(
             viewport,
             scroll,
@@ -54,6 +60,14 @@ pub fn window_scroll_body(
             canvas,
             high_contrast,
         ))
+}
+
+pub fn app_draws_the_title_bar(window: &Window) -> bool {
+    crate::window::caption_buttons::platform() != ardia_state::shortcuts::Platform::Linux
+        || matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        )
 }
 
 pub const DIALOG_REST_SCALE: f32 = 0.96;

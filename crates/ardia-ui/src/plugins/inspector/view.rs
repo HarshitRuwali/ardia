@@ -577,6 +577,7 @@ impl Render for PluginInspectorView {
                 &self.scroll,
                 p.panel,
                 look.high_contrast,
+                window,
                 body,
             ),
         )

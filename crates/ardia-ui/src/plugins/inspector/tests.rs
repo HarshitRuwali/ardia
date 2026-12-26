@@ -257,6 +257,7 @@ fn lights_bottom() -> Pixels {
 }
 
 fn title_layout(cx: &mut TestAppContext, scale: f32) -> (Bounds<Pixels>, Bounds<Pixels>, Pixels) {
+    crate::window::caption_buttons::draw_as(Some(ardia_state::shortcuts::Platform::Mac));
     crate::scale::set(scale);
     let (_fake, _view, mut visual, handle) = open(cx);
     let title = bounds(&mut visual, "inspector-title");
@@ -264,6 +265,7 @@ fn title_layout(cx: &mut TestAppContext, scale: f32) -> (Bounds<Pixels>, Bounds<
     let lights = lights_bottom();
     cx.update(|cx| assert!(handle.dispose(cx)));
     crate::scale::set(1.0);
+    crate::window::caption_buttons::draw_as(None);
     (title, body, lights)
 }
 
@@ -305,6 +307,7 @@ fn the_traffic_lights_follow_an_interface_scale_change_in_the_open_window(cx: &m
     use crate::primitives::theme_bridge::traffic_light_origin;
     use ardia_theme::layout::lights::SETTINGS_CENTER;
 
+    crate::window::caption_buttons::draw_as(Some(ardia_state::shortcuts::Platform::Mac));
     crate::scale::set(1.0);
     let (_fake, view, mut visual, handle) = open(cx);
     let at_one = traffic_light_origin(SETTINGS_CENTER);
@@ -319,6 +322,7 @@ fn the_traffic_lights_follow_an_interface_scale_change_in_the_open_window(cx: &m
     let body = bounds(&mut visual, "plugin-inspector");
     crate::scale::set(1.0);
     cx.update(|cx| assert!(handle.dispose(cx)));
+    crate::window::caption_buttons::draw_as(None);
 
     assert_ne!(at_one, at_one_and_a_half);
     assert_eq!(placed, Some(at_one_and_a_half));
@@ -327,4 +331,92 @@ fn the_traffic_lights_follow_an_interface_scale_change_in_the_open_window(cx: &m
         "body at {:?}, lights end at {lights:?}",
         body.top()
     );
+}
+
+const CLIENT: gpui::Decorations = gpui::Decorations::Client {
+    tiling: gpui::Tiling {
+        top: false,
+        left: false,
+        right: false,
+        bottom: false,
+    },
+};
+
+fn strip_on(
+    cx: &mut TestAppContext,
+    platform: ardia_state::shortcuts::Platform,
+    decorations: gpui::Decorations,
+) -> (Option<Bounds<Pixels>>, Bounds<Pixels>) {
+    crate::window::caption_buttons::draw_as(Some(platform));
+    let (_fake, _view, mut visual, handle) = open(cx);
+    cx.simulate_window_decorations_change(
+        visual.update(|window, _| window.window_handle()),
+        decorations,
+    );
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let strip = visual.debug_bounds("window-drag-strip");
+    let title = bounds(&mut visual, "inspector-title");
+    cx.update(|cx| assert!(handle.dispose(cx)));
+    crate::window::caption_buttons::draw_as(None);
+    (strip, title)
+}
+
+#[gpui::test]
+fn under_a_linux_title_bar_from_the_desktop_no_drag_strip_sits_above_the_title(
+    cx: &mut TestAppContext,
+) {
+    use crate::primitives::tokens::space;
+
+    let (strip, title) = strip_on(
+        cx,
+        ardia_state::shortcuts::Platform::Linux,
+        gpui::Decorations::Server,
+    );
+    assert_eq!(strip, None);
+    assert!(
+        title.top() < gpui::px(crate::primitives::sheets::WINDOW_DRAG_HEIGHT),
+        "the title starts at {:?}, below an empty band",
+        title.top()
+    );
+    assert!(title.top() >= gpui::px(space::S));
+}
+
+#[gpui::test]
+fn a_window_without_a_title_bar_of_its_own_keeps_the_drag_strip(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::Platform;
+
+    for (platform, decorations) in [
+        (Platform::Linux, CLIENT),
+        (Platform::Windows, gpui::Decorations::Server),
+        (Platform::Mac, gpui::Decorations::Server),
+    ] {
+        let (strip, title) = strip_on(cx, platform, decorations);
+        let strip = strip.unwrap_or_else(|| panic!("{platform:?} {decorations:?}: no strip"));
+        assert!(
+            title.top() >= strip.bottom(),
+            "{platform:?} {decorations:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_drag_strip_follows_a_decorations_change_in_the_open_window(cx: &mut TestAppContext) {
+    crate::window::caption_buttons::draw_as(Some(ardia_state::shortcuts::Platform::Linux));
+    let (_fake, _view, mut visual, handle) = open(cx);
+    let window = visual.update(|window, _| window.window_handle());
+    let mut strip_after = |cx: &mut TestAppContext, decorations| {
+        cx.simulate_window_decorations_change(window, decorations);
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        visual.debug_bounds("window-drag-strip").is_some()
+    };
+    let shown = [
+        strip_after(cx, CLIENT),
+        strip_after(cx, gpui::Decorations::Server),
+        strip_after(cx, CLIENT),
+    ];
+    cx.update(|cx| assert!(handle.dispose(cx)));
+    crate::window::caption_buttons::draw_as(None);
+    assert_eq!(shown, [true, false, true]);
 }
