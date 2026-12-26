@@ -1,0 +1,1 @@
+python3 mut.py always || exit 9; cargo test --locked --no-fail-fast -p ardia-state --lib --test integration -- profile_moves pin_share split sequences::moving 2>&1 | grep -a '^error\|FAILED\|test result\|-->'

@@ -1,0 +1,1 @@
+cat issue.rs >> crates/ardia-state/tests/integration/action_sequences.rs; cargo test --locked --no-fail-fast -p ardia-state --test integration -- moving_a_pinned_group_to_another profile_moves 2>&1 | grep -a "^error\|FAILED\|panicked\|test result\|sits\|-->"
