@@ -5,7 +5,7 @@ use x11rb::{
     protocol::{
         Event,
         xinput::{RawKeyReleaseEvent, XIEventMask},
-        xproto::{ConnectionExt as _, KeyPressEvent, Keycode, Timestamp},
+        xproto::{ConnectionExt as _, KeyPressEvent, KeyReleaseEvent, Keycode, Timestamp},
     },
     xcb_ffi::XCBConnection,
 };
@@ -42,6 +42,32 @@ fn keys_down(
 
 fn is_before(sequence: u16, other: u16) -> bool {
     sequence.wrapping_sub(other) > u16::MAX / 2
+}
+
+pub(crate) fn next_event<T, E>(
+    poll: impl Fn() -> Result<Option<T>, E>,
+    a_release_waits: bool,
+    sync_with_server: impl FnOnce(),
+) -> Result<Option<T>, E> {
+    let next = poll()?;
+    if next.is_some() || !a_release_waits {
+        return Ok(next);
+    }
+    sync_with_server();
+    poll()
+}
+
+pub(crate) fn is_fake_release(
+    release: &KeyReleaseEvent,
+    press: &KeyPressEvent,
+    asked_server: bool,
+) -> bool {
+    let is_close = if asked_server {
+        press.time == release.time
+    } else {
+        press.time.saturating_sub(release.time) <= 20
+    };
+    release.detail == press.detail && is_close
 }
 
 impl KeyRepeats {
@@ -147,7 +173,64 @@ impl KeyRepeats {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED};
+    use super::{Event, KeyPressEvent, KeyRepeats, REMEMBERED, is_fake_release, next_event};
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn a_waiting_release_asks_once_for_what_the_server_sent_after_it() {
+        for (arrived, on_the_way) in (0..4).flat_map(|a| (0..4).map(move |b| (a, b))) {
+            for a_release_waits in [false, true] {
+                let read = RefCell::new((0..arrived).collect::<Vec<_>>());
+                let syncs = Cell::new(0);
+                let next = || {
+                    next_event(
+                        || {
+                            let mut read = read.borrow_mut();
+                            let any = !read.is_empty();
+                            Ok::<_, ()>(any.then(|| read.remove(0)))
+                        },
+                        a_release_waits,
+                        || {
+                            syncs.set(syncs.get() + 1);
+                            read.borrow_mut().extend(arrived..arrived + on_the_way);
+                        },
+                    )
+                };
+                let first = next();
+                let asks = a_release_waits && arrived == 0;
+                assert_eq!(
+                    first,
+                    Ok((arrived > 0 || asks && on_the_way > 0).then_some(0))
+                );
+                assert_eq!(syncs.get(), u32::from(asks), "{arrived} {on_the_way}");
+            }
+        }
+        let broken = next_event(
+            || Err::<Option<()>, _>("gone"),
+            true,
+            || panic!("no server"),
+        );
+        assert_eq!(broken, Err("gone"));
+    }
+
+    #[test]
+    fn a_press_the_server_had_to_be_asked_for_is_a_repeat_only_at_the_same_time() {
+        let key = |detail, time| KeyPressEvent {
+            detail,
+            time,
+            ..Default::default()
+        };
+        for after in 0..40 {
+            let (release, press) = (key(65, 100), key(65, 100 + after));
+            assert_eq!(is_fake_release(&release, &press, true), after == 0);
+            assert_eq!(is_fake_release(&release, &press, false), after <= 20);
+            assert_eq!(is_fake_release(&press, &release, true), after == 0);
+            for asked_server in [false, true] {
+                let another = key(36, 100 + after);
+                assert!(!is_fake_release(&release, &another, asked_server));
+            }
+        }
+    }
 
     #[test]
     fn a_press_at_the_time_of_its_own_release_is_a_repeat() {
