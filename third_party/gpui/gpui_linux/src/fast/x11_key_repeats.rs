@@ -157,6 +157,11 @@ mod tests {
         );
         repeats.forget_dispatched();
         assert!(!repeats.is_repeat(&key(K, 1)));
-        assert!(repeats.is_repeat(&key(K, *piled_up.end())));
+        let still_at_the_input_method = piled_up.rev().take(100);
+        assert!(
+            still_at_the_input_method
+                .into_iter()
+                .all(|time| repeats.is_repeat(&key(K, time)))
+        );
     }
 }
