@@ -1,5 +1,5 @@
 use super::pin_keys::ByPinKey;
-use super::profile_moves::windows_moved_out;
+use super::profile_moves::{shows_profile, windows_moved_out};
 use super::tab_mirror::regular_order;
 use super::*;
 use crate::omnibox::url::same_page;
@@ -1320,7 +1320,7 @@ impl Tx<'_> {
             spec.items = merged;
             let want = signature(&spec);
             for (i, (id, _)) in sections.iter().enumerate() {
-                if sigs[i] != want {
+                if sigs[i] != want && shows_profile(self.s, id, profile) {
                     let origins = self.conform(id, profile, &spec);
                     restores.extend(origins.into_iter().map(|(t, o)| (id.clone(), t, o)));
                 }

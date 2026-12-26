@@ -7,6 +7,7 @@ use ardia_state::model::{Orientation, TabPin};
 use ardia_state::windows::WindowKind;
 use ardia_state::{GroupId, IdGen, ProfileId, TabId, WindowId};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 #[test]
 fn a_tab_moved_to_another_profile_keeps_its_page_and_lands_in_that_profile() {
@@ -1044,18 +1045,75 @@ fn every_move_that_empties_a_profile_in_a_window_keeps_its_pages() {
 
 #[test]
 fn one_move_that_removes_more_pages_than_recently_closed_holds_keeps_them_all() {
-    let (mut w, [one, two], [home, work, other]) = shared_layout(0);
-    let mut moving = vec![w.tab_in(&one, &home, PAGE)];
-    w.tab_in(&one, &other, NEWS);
-    let urls: Vec<String> = (0..=MAX_CLOSED_TABS)
-        .map(|i| format!("https://work{i}.test/"))
-        .collect();
-    moving.extend(urls.iter().map(|url| w.tab_in(&two, &work, url)));
-    to_profile(&mut w, moving, &other, true);
-    let windows = [one, two];
-    let closed = w.state.closed.tabs.iter();
-    let mut left: HashSet<String> = closed.map(|c| c.tab.url.clone()).collect();
-    assert_eq!(left.len(), urls.len());
-    left.extend(pages_of(&w, &windows, &other));
-    assert!(urls.iter().all(|url| left.contains(url)));
+    for pins in 0..3 {
+        let (mut w, [one, two], [home, work, other]) = shared_layout(0);
+        w.set_setting("pinnedTabsReopenAtPinnedUrl", false);
+        let mut moving = vec![w.tab_in(&one, &home, PAGE)];
+        w.tab_in(&one, &other, NEWS);
+        let mut urls: HashSet<String> = (0..=MAX_CLOSED_TABS)
+            .map(|i| format!("https://work{i}.test/"))
+            .collect();
+        for i in 0..pins {
+            let own = format!("https://own{i}.test/");
+            let pinned = format!("https://pinned{i}.test/");
+            let pin = w.tab_in(&one, &home, &pinned);
+            w.set_pin(&pin, Some(TabPin::Row));
+            let blank = w.order(&two).into_iter();
+            let mut blank = blank.filter(|t| w.state.tabs[t].url.is_empty());
+            let blank = blank.next().expect("the window's own tab");
+            let copy_in = |w: &World, win: &WindowId| {
+                let mut tabs = w.order(win).into_iter();
+                let copy = tabs.find(|t| w.state.tabs[t].pin_key() == pin.as_str());
+                copy.expect("a copy of the pin")
+            };
+            for (win, url) in [(&two, &own), (&one, &pinned)] {
+                let tab = copy_in(&w, win);
+                w.act(Action::ActivateTab { tab });
+                let tab = copy_in(&w, win);
+                w.act(Action::UpdatePage {
+                    tab: tab.clone(),
+                    update: PageUpdate {
+                        url: Some(url.clone()),
+                        ..Default::default()
+                    },
+                });
+                if win == &two {
+                    w.act(Action::ActivateTab { tab: blank.clone() });
+                    w.act(Action::SleepTabs { tabs: vec![tab] });
+                }
+            }
+            assert!(urls_in(&w, &two, &home).contains(&own));
+            moving.push(copy_in(&w, &one));
+        }
+        moving.extend(urls.iter().map(|url| w.tab_in(&two, &work, url)));
+        to_profile(&mut w, moving, &other, true);
+        urls.extend((0..pins).map(|i| format!("https://own{i}.test/")));
+        let closed = w.state.closed.tabs.iter();
+        let listed: HashSet<String> = closed.map(|c| c.tab.url.clone()).collect();
+        assert_eq!(listed, urls, "{pins}");
+    }
+}
+
+#[test]
+fn a_window_without_the_profiles_pins_gets_none_when_its_last_tab_moves_out() {
+    let mut w = World::new();
+    let home = w.default_profile();
+    let work = work_profile(&mut w);
+    let (kept, page) = window_on_page(&mut w);
+    w.set_pin(&page, Some(TabPin::Row));
+    let moved = w.open();
+    let copy = w.order(&moved)[0].clone();
+    assert!(w.state.tabs[&copy].is_pinned());
+    let state = &mut w.state;
+    Arc::make_mut(&mut state.tabs).shift_remove(&copy);
+    let window = Arc::make_mut(&mut state.windows).get_mut(&moved);
+    Arc::make_mut(window.expect("the window"))
+        .tab_ids
+        .retain(|t| *t != copy);
+    let tabs = w.order(&moved);
+    to_profile(&mut w, tabs, &work, false);
+    let left = w.order(&moved).into_iter();
+    let left = left.filter(|t| w.state.tabs[t].profile_id == home);
+    assert_eq!(left.count(), 0);
+    assert_eq!(urls_in(&w, &kept, &home), [PAGE]);
 }

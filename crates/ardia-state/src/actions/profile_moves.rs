@@ -65,11 +65,13 @@ impl Tx<'_> {
             }
         }
         let listed: HashSet<&EntryId> = prev.closed.tabs.iter().map(|c| &c.id).collect();
+        let mut batch = None;
         let now_listed = self.s.closed.tabs.iter();
         for c in now_listed.filter(|c| !listed.contains(&c.id)) {
             kept.insert((&c.tab.profile_id, &c.tab.url));
+            batch = batch.or_else(|| c.close_batch.clone());
         }
-        let batch = self.ids.next("batch");
+        let batch = batch.unwrap_or_else(|| self.ids.next("batch"));
         let entries: Vec<ClosedTab> = prev
             .tabs
             .values()
@@ -91,9 +93,14 @@ impl Tx<'_> {
                 }
             })
             .collect();
-        if !entries.is_empty() {
-            self.closed_mut().push_tabs(entries);
+        if entries.is_empty() {
+            return;
         }
+        let closed = self.closed_mut();
+        for c in closed.tabs.iter_mut().filter(|c| !listed.contains(&c.id)) {
+            c.close_batch.get_or_insert_with(|| batch.clone());
+        }
+        closed.push_tabs(entries);
     }
 
     pub(super) fn move_tabs_to_profile(
