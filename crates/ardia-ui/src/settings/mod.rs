@@ -1,5 +1,6 @@
 pub mod add_extension;
 pub mod automations;
+pub(crate) mod close_key;
 mod confirmations;
 pub mod containers;
 pub mod data;
@@ -193,6 +194,8 @@ pub struct SettingsWindowView {
     pub(crate) sections: section_telemetry::SectionsSeen,
     reported_pane: Option<&'static str>,
     pub(crate) recording: Option<SharedString>,
+    closing: Option<close_key::Closing>,
+    other_keys_down: std::collections::HashSet<String>,
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
     pub(crate) scale_menu: bool,
@@ -362,6 +365,7 @@ impl SettingsWindowView {
                 }
                 this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
+                    this.forget_keys();
                     this.stop_recording(cx);
                     this.close_menus_left_open(window, cx);
                 } else {
@@ -423,6 +427,8 @@ impl SettingsWindowView {
             sections: section_telemetry::SectionsSeen::new(section_telemetry::claim_open_asked()),
             reported_pane: None,
             recording: None,
+            closing: None,
+            other_keys_down: Default::default(),
             sync_status,
             sync: sync_sheets::SyncUi::default(),
             scale_menu: false,
@@ -2705,6 +2711,7 @@ impl SettingsWindowView {
                 view.away = false;
             }))
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, _| {
+                view.note_key_down(event);
                 let held = event.keystroke.modifiers;
                 if !(held.platform || held.control) {
                     view.away = false;
@@ -2720,6 +2727,8 @@ impl SettingsWindowView {
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
             .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(Self::close_when_released))
+            .capture_key_up(cx.listener(Self::key_released))
             .when(self.recording.is_some(), |this| {
                 this.capture_any_mouse_down(cx.listener(
                     |view, event: &gpui::MouseDownEvent, _, cx| {

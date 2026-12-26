@@ -27,7 +27,7 @@ pub struct RunReservedCommand {
     pub id: SharedString,
 }
 
-actions!(ardia_ui, [Dismiss]);
+actions!(ardia_ui, [Dismiss, CloseWhenReleased]);
 
 pub const APP_CONTEXT: &str = "ArdiaWindow";
 pub const BROWSER_CONTEXT: &str = "BrowserWindow";
@@ -539,15 +539,24 @@ fn contexts_for(id: &str) -> &'static [&'static str] {
     }
 }
 
+fn closes_settings_on(platform: Platform, id: &str) -> bool {
+    !platform.is_mac() && id == Command::CloseTab.id()
+}
+
 fn predicates() -> Vec<(&'static str, Rc<KeyBindingContextPredicate>)> {
-    [APP_CONTEXT, BROWSER_CONTEXT, LITTLE_CONTEXT]
-        .into_iter()
-        .filter_map(|name| {
-            KeyBindingContextPredicate::parse(name)
-                .ok()
-                .map(|predicate| (name, Rc::new(predicate)))
-        })
-        .collect()
+    [
+        APP_CONTEXT,
+        BROWSER_CONTEXT,
+        LITTLE_CONTEXT,
+        SETTINGS_CONTEXT,
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        KeyBindingContextPredicate::parse(name)
+            .ok()
+            .map(|predicate| (name, Rc::new(predicate)))
+    })
+    .collect()
 }
 
 pub fn command_bindings(
@@ -572,11 +581,12 @@ fn command_bindings_on(
         if handled_by_platform_on(platform, &source.id) {
             continue;
         }
-        for name in contexts_for(&source.id) {
+        let in_settings = closes_settings_on(platform, &source.id).then_some(&SETTINGS_CONTEXT);
+        for name in contexts_for(&source.id).iter().chain(in_settings) {
             let Some((_, predicate)) = predicates.iter().find(|(known, _)| known == name) else {
                 continue;
             };
-            let page_scoped = *name != APP_CONTEXT;
+            let page_scoped = !matches!(*name, APP_CONTEXT | SETTINGS_CONTEXT);
             let switcher = matches!(source.id.as_str(), SWITCHER_FORWARD | SWITCHER_BACKWARD);
             let over_full_page = RESERVED_OVER_A_FULL_SCREEN_PAGE.contains(&source.id.as_str());
             let mut bound: Vec<String> = Vec::new();
@@ -630,11 +640,12 @@ fn command_bindings_on(
                         load(Box::new(RunCommand::new(source.id.clone())), full, &mut out);
                     }
                 } else {
-                    load(
-                        action_for_on(platform, &source.id),
-                        Rc::clone(predicate),
-                        &mut out,
-                    );
+                    let action = if *name == SETTINGS_CONTEXT {
+                        Box::new(CloseWhenReleased)
+                    } else {
+                        action_for_on(platform, &source.id)
+                    };
+                    load(action, Rc::clone(predicate), &mut out);
                     if page_scoped
                         && over_full_page
                         && let Some(full) = scoped(name, true)
@@ -1082,6 +1093,45 @@ mod tests {
             Some(glyph("⌘+").format(Platform::current())),
             "German + has its own key while = is Shift and 0, so Zoom In shows ⌘+"
         );
+    }
+
+    #[gpui::test]
+    fn only_close_tab_joins_settings_and_the_mac_menu_keeps_it(cx: &mut gpui::TestAppContext) {
+        let settings = gpui::KeyContext::parse(&format!("{APP_CONTEXT} {SETTINGS_CONTEXT}"))
+            .expect("the Settings context");
+        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
+            cx.update(|cx| bind_for(platform, cx));
+            let sources = default_sources(platform, &[]);
+            let map =
+                resolve_bindings_on(&sources, std::iter::empty(), &default_shift_layer(platform));
+            for source in &sources {
+                for shortcut in map.bindings(&source.id) {
+                    let Some(keys) = keystroke_on(platform, shortcut) else {
+                        continue;
+                    };
+                    let keystroke =
+                        gpui::Keystroke::parse_with_os(&keys, cx.read(|cx| cx.platform_info().os))
+                            .expect("a keystroke");
+                    let closes = cx.update(|cx| {
+                        let bound = cx.key_bindings();
+                        let bound = bound.borrow();
+                        let (found, _) = bound.bindings_for_input(
+                            std::slice::from_ref(&keystroke),
+                            std::slice::from_ref(&settings),
+                        );
+                        found.first().is_some_and(|binding| {
+                            binding.action().as_any().is::<CloseWhenReleased>()
+                        })
+                    });
+                    assert_eq!(
+                        closes,
+                        !platform.is_mac() && source.id == "closeTab",
+                        "{platform:?} {keys} for {}",
+                        source.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]
