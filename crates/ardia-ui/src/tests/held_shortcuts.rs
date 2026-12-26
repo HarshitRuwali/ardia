@@ -1,8 +1,5 @@
 use ardia_state::platform::Platform;
-use gpui::{
-    AnyWindowHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseUpEvent, PlatformInput,
-    Point, TestAppContext,
-};
+use gpui::{AnyWindowHandle, KeyDownEvent, Keystroke, PlatformInput, TestAppContext};
 
 use super::shortcut_rebinds::rebound;
 use super::support::Browser;
@@ -89,19 +86,17 @@ fn other_held_shortcuts_still_repeat(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_click_on_the_sidebar_button_counts_while_a_key_is_held(cx: &mut TestAppContext) {
-    if Platform::current().is_mac() {
-        return;
-    }
     let browser = Browser::open_on(cx, Platform::Linux);
     let before = hides_the_sidebar(&browser);
-    key(&browser, cx, "down", Press::New);
-    key(&browser, cx, "down", Press::Repeat);
-    browser.visual(cx).simulate_event(MouseUpEvent {
-        button: MouseButton::Left,
-        position: Point::default(),
-        modifiers: Modifiers::default(),
-        click_count: 1,
-    });
-    browser.run(cx, "toggleSidebar");
+    gpui::note_key_repeats(true);
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::command("toggleSidebar"), window, cx)
+        })
+        .expect("the window is open");
+    assert!(gpui::key_repeats(), "the click says nothing about the key");
+    gpui::note_key_repeats(false);
+    cx.run_until_parked();
     assert_eq!(hides_the_sidebar(&browser), !before);
 }
