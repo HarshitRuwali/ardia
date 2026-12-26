@@ -1,0 +1,24 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+jobs:
+  t:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ["-p gpui --features test-support --lib -- held_keys", "-p gpui_linux --all-features -- x11_key_repeats", "-p ardia-app --lib -- hotkey held page_keys repeat policy", "-p ardia-ui --lib -- held shortcut keybindings sidebar"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xvfb xauth libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev dbus pkg-config lld clang >/dev/null
+      - shell: bash
+        run: set -o pipefail; cargo test --locked ${{ matrix.what }} 2>&1 | grep -v '\.\.\. ok$' | sed 's/^test result/RESULT &/; s/^test .*FAILED/RESULT &/' | tail -60
