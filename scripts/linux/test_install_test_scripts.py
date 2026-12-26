@@ -339,6 +339,24 @@ df() {
                 self.assertIn(f'status=1 failure={failure}', output)
                 self.assertEqual(calls.count('dnf'), attempts)
 
+    def test_a_running_package_manager_is_visible_in_the_tool_log(self):
+        stub = """
+{tool}() {{
+  echo 'fetching metadata'
+  local deadline=$((SECONDS + 5))
+  until [[ $(<tools.log) == *'fetching metadata'* ]]; do
+    (( SECONDS < deadline )) || return 1
+    read -rt 0.02 <> <(:) || true
+  done
+  echo visible >> calls
+}}
+"""
+        for tool in ('dnf', 'zypper'):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as scratch:
+                after = 'exec > tools.log; grep() { return 1; }; opensuse_source() { :; }; refresh_opensuse() { return 1; }'
+                _, calls = self.run_install(scratch, stub.format(tool=tool), 'which', after=after)
+                self.assertEqual(calls, ['visible'])
+
     def test_zypper_keeps_the_install_failure_when_the_refresh_fails_too(self):
         zypper = """
 zypper() { echo "No provider of 'libgone.so.1' found."; return 1; }

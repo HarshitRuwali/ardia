@@ -41,13 +41,22 @@ failure_kind() {
   echo "$kind"
 }
 
+run_and_keep_output() {
+  local line=""
+  output=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+    output+=$line$'\n'
+  done < <("$@" 2>&1)
+  wait "$!"
+}
+
 install_with_dnf() {
   local started=$SECONDS try=0 pause output status refresh=()
   for pause in 5 15 30 0; do
     try=$((try + 1))
     status=0
-    output=$(dnf "${refresh[@]}" "$@" 2>&1) || status=$?
-    printf '%s\n' "$output"
+    run_and_keep_output dnf "${refresh[@]}" "$@" || status=$?
     if [ "$status" = 0 ]; then
       [ "$try" = 1 ] || echo "DNF downloads succeeded on attempt $try"
       install_failure=""
@@ -86,12 +95,10 @@ install() {
   fi
   local try output
   for try in 1 2 3; do
-    if output=$(zypper -q -n --no-refresh install --no-recommends "$@" 2>&1); then
-      printf '%s\n' "$output"
+    if run_and_keep_output zypper -q -n --no-refresh install --no-recommends "$@"; then
       install_failure=""
       return 0
     fi
-    printf '%s\n' "$output"
     install_failure=$(failure_kind "$output")
     echo "openSUSE install failed (attempt $try of 3)" >&2
     if [ "$try" = 1 ]; then
