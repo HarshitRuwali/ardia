@@ -5,7 +5,6 @@
 
 #include "ardia/core/ac_host_visibility.h"
 #include "base/functional/bind.h"
-#include "base/json/json_writer.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
@@ -33,10 +32,10 @@
 #include "components/find_in_page/find_types.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
-#include "components/prefs/scoped_user_pref_update.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/zoom/page_zoom.h"
 #include "components/zoom/zoom_controller.h"
+#include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
@@ -216,16 +215,12 @@ bool ExecuteChromeCommand(BrowserWindowInterface* browser, int command_id) {
   return browser && chrome::ExecuteCommand(browser, command_id);
 }
 
-void SelectDevToolsPanel(content::WebContents* contents,
-                         std::string_view panel) {
-  Profile* profile =
-      Profile::FromBrowserContext(contents->GetBrowserContext());
-  ScopedDictPrefUpdate preferences(profile->GetPrefs(),
-                                   prefs::kDevToolsPreferences);
-  preferences->Set("panel-selected-tab",
-                   base::WriteJson(base::Value(panel)).value_or(std::string()));
+static void ShowDevToolsPanelIn(base::WeakPtr<content::WebContents> contents,
+                                const std::string& panel) {
   DevToolsWindow* window =
-      DevToolsWindow::GetInstanceForInspectedWebContents(contents);
+      contents ? DevToolsWindow::GetInstanceForInspectedWebContents(
+                     contents.get())
+               : nullptr;
   if (DevToolsUIBindings* bindings =
           window ? DevToolsUIBindings::ForWebContents(
                        window->GetDevToolsWebContents())
@@ -234,13 +229,28 @@ void SelectDevToolsPanel(content::WebContents* contents,
   }
 }
 
+static void ShowDevToolsPanel(content::WebContents* contents,
+                              std::string_view panel) {
+  if (DevToolsWindow* window =
+          DevToolsWindow::GetInstanceForInspectedWebContents(contents)) {
+    window->SetLoadCompletedCallback(base::BindOnce(
+        &ShowDevToolsPanelIn, contents->GetWeakPtr(), std::string(panel)));
+    DevToolsWindow::OpenDevToolsWindow(contents, DevToolsToggleAction::Show(),
+                                       DevToolsOpenedByAction::kUnknown);
+    return;
+  }
+  DevToolsWindow::OpenDevToolsWindow(
+      contents, nullptr, DevToolsOpenedByAction::kUnknown,
+      content::DevToolsManagerDelegate::DevToolsOptions(std::string(panel)));
+}
+
 void ShowDevTools(content::WebContents* contents, std::string_view panel) {
   if (!contents) {
     return;
   }
   if (panel == "console" || panel == "network") {
-    SelectDevToolsPanel(contents, panel);
-    panel = {};
+    ShowDevToolsPanel(contents, panel);
+    return;
   }
   const int command_id = panel == "inspect"  ? IDC_DEV_TOOLS_INSPECT
                          : panel == "toggle" ? IDC_DEV_TOOLS_TOGGLE
