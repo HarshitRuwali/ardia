@@ -7356,6 +7356,20 @@ test("finding an X11 screen never waits for the X server", () => {
   assert.match(functionBody(display, "refresh_interval"), /randr_get_screen_resources_current/);
 });
 
+test("X11 key presses say whether they are repeats", () => {
+  const x11 = "third_party/gpui/gpui_linux/src/linux/x11";
+  const client = production(read(`${x11}/client.rs`));
+  assert.match(client, /Ok\(Some\(event\)\) => \{\s*self\.0\.borrow_mut\(\)\.fast_key_repeats\.observe\(&event\);/);
+  assert.match(client, /ask_for_real_releases_only\(&xcb_connection\)/);
+  assert.match(client, /let is_held = state\.fast_key_repeats\.is_repeat\(&event\);/);
+  assert.doesNotMatch(client, /is_held: (?:true|false)/, "a shortcut that toggles would run again on every repeat");
+  for (const file of ["window.rs", "native_views.rs"]) {
+    const source = production(read(`${x11}/${file}`));
+    const hears = source.match(/EventMask::KEY_PRESS\b/g) ?? [];
+    assert.equal((source.match(/EventMask::KEYMAP_STATE\b/g) ?? []).length, hears.length, `${file}: a window that hears keys must hear which are down, or a lost release makes the next press a repeat`);
+  }
+});
+
 test("the window manager hears of every X11 focus move, so its next focus request isn't too old", () => {
   const folder = "third_party/gpui/gpui_linux/src/linux/x11";
   const views = production(read(`${folder}/native_views.rs`));
@@ -7574,20 +7588,6 @@ test("the page script never cancels a pinch as a Command scroll (#16959)", () =>
   assert.match(script, /const isPinch = \(e\) => withControl\(e\) && !controlHeld;/);
   const blocking = [...script.matchAll(/\["wheel", (\w+), blocking\]/g)].map((match) => match[1]);
   assert.deepEqual([...new Set(blocking)], ["onCommandWheel"], "a new wheel listener that can cancel must let pinches through too");
-});
-
-test("X11 key presses say whether they are repeats", () => {
-  const x11 = "third_party/gpui/gpui_linux/src/linux/x11";
-  const client = production(read(`${x11}/client.rs`));
-  assert.match(client, /Ok\(Some\(event\)\) => \{\s*self\.0\.borrow_mut\(\)\.fast_key_repeats\.observe\(&event\);/);
-  assert.match(client, /ask_for_real_releases_only\(&xcb_connection\)/);
-  assert.match(client, /let is_held = state\.fast_key_repeats\.is_repeat\(&event\);/);
-  assert.doesNotMatch(client, /is_held: (?:true|false)/, "a shortcut that toggles would run again on every repeat");
-  for (const file of ["window.rs", "native_views.rs"]) {
-    const source = production(read(`${x11}/${file}`));
-    const hears = source.match(/EventMask::KEY_PRESS\b/g) ?? [];
-    assert.equal((source.match(/EventMask::KEYMAP_STATE\b/g) ?? []).length, hears.length, `${file}: a window that hears keys must hear which are down, or a lost release makes the next press a repeat`);
-  }
 });
 
 test("a Wayland drag stays with its window until the button is released (#17098)", () => {
