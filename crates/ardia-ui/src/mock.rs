@@ -35,6 +35,7 @@ mod find;
 mod new_tab;
 mod plugins;
 mod profiles;
+mod window_sight;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
     0.25,
@@ -351,6 +352,7 @@ struct Recorded {
     page_views_never_attach: bool,
     window_corner: Option<crate::host::WindowCorner>,
     window_sight: Sighting,
+    window_sights_asked: usize,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
@@ -940,16 +942,6 @@ impl MockUiHost {
             .lock()
             .editing_pages
             .insert(tab.clone(), editing);
-    }
-
-    pub fn set_window_sight(&self, sight: WindowSight) {
-        self.recorded.lock().window_sight.sight = sight;
-    }
-
-    pub fn switch_space(&self, sight: WindowSight) {
-        self.recorded.lock().window_sight.space_switches += 1;
-        self.set_window_sight(sight);
-        self.signal.emit(HostTopics::MENU_BAR);
     }
 
     pub fn set_window_corner(&self, corner: Option<crate::host::WindowCorner>) {
@@ -1740,7 +1732,11 @@ impl UiHost for MockUiHost {
     }
 
     fn window_sight(&self, _window: &gpui::Window) -> Sighting {
-        self.recorded.lock().window_sight
+        self.look_at_window()
+    }
+
+    fn space_switches(&self) -> u64 {
+        self.recorded.lock().window_sight.space_switches
     }
 
     fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {
