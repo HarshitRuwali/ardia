@@ -270,10 +270,12 @@ pub fn adopt_locked(held: &Held, entry: &LegacyInstall, managed: &Path) -> Adopt
 
 #[cfg(unix)]
 mod os {
-    use std::ffi::{CStr, CString};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::ffi::CString;
+    use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+
+    use ardia_fs::atomic;
 
     use super::{LOCK, LegacyInstall, is_component, process_live_since};
     use crate::plugins::programs::LEASES;
@@ -404,54 +406,42 @@ mod os {
         stat_at(bin.as_raw_fd(), program).is_some_and(|info| is_type(&info, libc::S_IFREG))
     }
 
-    fn entries_at(dir: RawFd) -> Vec<String> {
-        let copy = crate::posix::listing_copy(dir);
-        if copy < 0 {
-            return Vec::new();
-        }
-        let stream = unsafe { libc::fdopendir(copy) };
-        if stream.is_null() {
-            unsafe { libc::close(copy) };
-            return Vec::new();
-        }
-        let mut names = Vec::new();
-        loop {
-            let entry = unsafe { libc::readdir(stream) };
-            if entry.is_null() {
-                break;
-            }
-            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-            if let Ok(name) = name.to_str()
-                && name != "."
-                && name != ".."
-            {
-                names.push(name.to_owned());
-            }
-        }
-        unsafe { libc::closedir(stream) };
-        names
+    fn entries_at(dir: impl AsFd) -> std::io::Result<Vec<String>> {
+        let names = atomic::read_dir_names(dir)?;
+        Ok(names
+            .into_iter()
+            .filter_map(|name| name.into_string().ok())
+            .collect())
     }
 
     pub(super) fn list_entries(root: &Root) -> Vec<String> {
-        entries_at(root.as_raw_fd())
+        entries_at(root).unwrap_or_default()
     }
 
     pub(super) fn is_leased(root: &Root, version: &str) -> bool {
         let Some(folder) = owned_folder_at(root.as_raw_fd(), version) else {
-            return false;
+            return true;
         };
         let Some(leases) = owned_folder_at(folder.as_raw_fd(), LEASES) else {
-            return false;
+            return !atomic::fstat_at(&folder, LEASES)
+                .is_err_and(|problem| problem.kind() == std::io::ErrorKind::NotFound);
         };
+        entries_at(&leases).map_or(true, |names| any_live_lease(&leases, names))
+    }
+
+    pub(super) fn any_live_lease(leases: &OwnedFd, names: Vec<String>) -> bool {
         let mut live = false;
-        for name in entries_at(leases.as_raw_fd()) {
+        for name in names {
             let Some(pid) = name.parse::<u32>().ok().filter(|p| *p > 0) else {
                 continue;
             };
-            let Some(info) =
-                stat_at(leases.as_raw_fd(), &name).filter(|i| is_type(i, libc::S_IFREG))
-            else {
-                continue;
+            let info = match atomic::fstat_at(leases, &name) {
+                Ok(info) if atomic::is_regular(&info) => info,
+                Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => {
+                    live = true;
+                    continue;
+                }
+                _ => continue,
             };
             let written = u64::try_from(info.st_mtime).unwrap_or(0);
             if process_live_since(pid, written) {
@@ -465,7 +455,7 @@ mod os {
 
     fn remove_tree_at(parent: RawFd, name: &str) {
         if let Some(folder) = owned_folder_at(parent, name) {
-            for entry in entries_at(folder.as_raw_fd()) {
+            for entry in entries_at(&folder).unwrap_or_default() {
                 match stat_at(folder.as_raw_fd(), &entry) {
                     Some(info) if is_type(&info, libc::S_IFDIR) => {
                         remove_tree_at(folder.as_raw_fd(), &entry)
