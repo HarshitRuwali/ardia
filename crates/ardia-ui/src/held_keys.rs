@@ -1,13 +1,24 @@
 use ardia_state::commands::Command;
-use gpui::{AnyWindowHandle, App, InputPreference, Subscription};
+use gpui::{Action, AnyWindowHandle, App, InputPreference, Subscription};
 
-use crate::keybindings::RunCommand;
+use crate::keybindings::{RunCommand, RunReservedCommand};
 
 pub fn runs_once_per_press(id: &str) -> bool {
     matches!(
         Command::from_key(id),
         Some(Command::SearchWithLittleArdia | Command::ToggleSidebar)
     )
+}
+
+fn command_id(action: &dyn Action) -> Option<&str> {
+    let action = action.as_any();
+    let run = action.downcast_ref::<RunCommand>().map(|run| &run.id);
+    let reserved = || {
+        action
+            .downcast_ref::<RunReservedCommand>()
+            .map(|run| &run.id)
+    };
+    run.or_else(reserved).map(|id| id.as_ref())
 }
 
 pub fn ignore_repeats_of_toggles(cx: &mut App) {
@@ -22,8 +33,8 @@ pub fn ignore_repeats_of_toggles(cx: &mut App) {
             .bindings_for_input(pressed, &event.context_stack);
         let toggles = bindings
             .first()
-            .and_then(|binding| binding.action().as_any().downcast_ref::<RunCommand>())
-            .is_some_and(|run| runs_once_per_press(&run.id));
+            .and_then(|binding| command_id(binding.action()))
+            .is_some_and(runs_once_per_press);
         if toggles {
             cx.stop_propagation();
         }

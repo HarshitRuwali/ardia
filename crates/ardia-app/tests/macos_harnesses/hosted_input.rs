@@ -871,6 +871,36 @@ mod macos {
                 format!("Cmd-S with repeat {held} sent {events:?}"),
             )?;
         }
+        let delegate = AnyClass::get(c"ABWindowDelegate").ok_or("ABWindowDelegate is missing")?;
+        let delegate: Retained<AnyObject> = unsafe { msg_send![delegate, new] };
+        for (current, from_page) in [(false, true), (true, false), (true, true)] {
+            let later = key_event_held(&window, c"x", 7, 0, current);
+            let pressed = key_event_held(&window, c"s", 1, command, from_page);
+            unsafe {
+                let _: () = msg_send![app, postEvent: &*later, atStart: Bool::YES];
+                let _: Option<Retained<AnyObject>> = msg_send![
+                    app,
+                    nextEventMatchingMask: 1u64 << 10,
+                    untilDate: ptr::null_mut::<AnyObject>(),
+                    inMode: &*ns_string(c"kCFRunLoopDefaultMode"),
+                    dequeue: Bool::YES
+                ];
+                let _: Bool = msg_send![
+                    &*delegate,
+                    window: ptr::null_mut::<AnyObject>(),
+                    handleKeyEvent: &*pressed
+                ];
+                let menu: *mut AnyObject = msg_send![app, mainMenu];
+                let _: Bool = msg_send![menu, performKeyEquivalent: &*pressed];
+            }
+            let events = MENU_EVENTS.with_borrow_mut(std::mem::take);
+            ensure(
+                events == [("toggleSidebar".to_owned(), from_page)],
+                format!(
+                    "Cmd-S answered late by a page, repeat {from_page}, sent {events:?} while a key with repeat {current} was current"
+                ),
+            )?;
+        }
         unsafe {
             let _: () = msg_send![&*window, close];
         }
@@ -1598,7 +1628,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 13] = [
+        let checks: [(&str, Check); 14] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
