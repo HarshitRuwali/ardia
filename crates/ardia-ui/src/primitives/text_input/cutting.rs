@@ -2,15 +2,23 @@ use gpui::{Context, Window};
 
 use super::{CutSelected, TextInput};
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct ShiftDelete {
-    cut: bool,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ShiftDelete {
+    #[default]
+    NothingSelected,
+    Refused,
+    Cut,
 }
 
 impl ShiftDelete {
-    fn takes(&mut self, repeats: bool, cut: impl FnOnce() -> bool) -> bool {
-        self.cut = (repeats && self.cut) || cut();
-        self.cut
+    fn takes(&mut self, repeats: bool, cut: impl FnOnce() -> Self) -> bool {
+        if !repeats {
+            *self = Self::NothingSelected;
+        }
+        if *self != Self::Cut {
+            *self = cut().max(*self);
+        }
+        *self != Self::NothingSelected
     }
 }
 
@@ -23,11 +31,19 @@ impl TextInput {
         copied
     }
 
+    fn cut_for_shift_delete(&mut self, cx: &mut Context<Self>) -> ShiftDelete {
+        if self.has_completion() || self.options.secure || self.selection.is_empty() {
+            ShiftDelete::NothingSelected
+        } else if self.cut_selection(cx) {
+            ShiftDelete::Cut
+        } else {
+            ShiftDelete::Refused
+        }
+    }
+
     pub(super) fn cut_selected(&mut self, _: &CutSelected, _: &mut Window, cx: &mut Context<Self>) {
         let mut held = self.session.as_ref().map_or_default(|s| s.shift_delete);
-        let taken = held.takes(gpui::key_repeats(), || {
-            !self.has_completion() && self.cut_selection(cx)
-        });
+        let taken = held.takes(gpui::key_repeats(), || self.cut_for_shift_delete(cx));
         if let Some(session) = &mut self.session {
             session.shift_delete = held;
         }
@@ -39,51 +55,32 @@ impl TextInput {
 
 #[cfg(test)]
 mod tests {
-    use super::ShiftDelete;
-
-    #[derive(Clone, Copy, Debug)]
-    struct Step {
-        repeats: bool,
-        selected: bool,
-    }
-
-    const STEPS: [Step; 4] = [
-        Step {
-            repeats: false,
-            selected: false,
-        },
-        Step {
-            repeats: false,
-            selected: true,
-        },
-        Step {
-            repeats: true,
-            selected: false,
-        },
-        Step {
-            repeats: true,
-            selected: true,
-        },
-    ];
+    use super::ShiftDelete::{self, Cut, NothingSelected, Refused};
 
     #[test]
-    fn a_hold_cuts_once_and_then_does_nothing_in_every_order_of_steps() {
-        const LENGTH: u32 = 6;
-        for plan in 0..STEPS.len().pow(LENGTH) {
+    fn a_hold_cuts_once_and_never_passes_on_after_a_selection_in_every_order_of_steps() {
+        const LENGTH: u32 = 5;
+        let steps = [false, true]
+            .map(|repeats| [NothingSelected, Refused, Cut].map(|finds| (repeats, finds)))
+            .concat();
+        for plan in 0..steps.len().pow(LENGTH) {
             let mut key = ShiftDelete::default();
-            let mut done: Vec<Step> = Vec::new();
+            let mut hold: Vec<ShiftDelete> = Vec::new();
             for at in 0..LENGTH {
-                let step = STEPS[plan / STEPS.len().pow(at) % STEPS.len()];
-                let pressed = done.iter().rposition(|step| !step.repeats).unwrap_or(0);
-                let already_cut = step.repeats && done[pressed..].iter().any(|step| step.selected);
-                let mut cuts = false;
-                let taken = key.takes(step.repeats, || {
-                    cuts = step.selected;
-                    cuts
+                let (repeats, finds) = steps[plan / steps.len().pow(at) % steps.len()];
+                if !repeats {
+                    hold.clear();
+                }
+                let already_cut = hold.contains(&Cut);
+                hold.push(finds);
+                let mut tried = false;
+                let taken = key.takes(repeats, || {
+                    tried = true;
+                    finds
                 });
-                done.push(step);
-                assert_eq!(cuts, step.selected && !already_cut, "{done:?}");
-                assert_eq!(taken, step.selected || already_cut, "{done:?}");
+                assert_eq!(tried, !already_cut, "plan {plan}, step {at}: {hold:?}");
+                let found = hold.iter().any(|step| *step != NothingSelected);
+                assert_eq!(taken, found, "plan {plan}, step {at}: {hold:?}");
             }
         }
     }

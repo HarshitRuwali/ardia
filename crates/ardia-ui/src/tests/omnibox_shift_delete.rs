@@ -121,6 +121,37 @@ fn holding_shift_delete_after_a_cut_never_removes_a_suggestion(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_refused_clipboard_keeps_the_text_and_the_suggestion(cx: &mut TestAppContext) {
+    const ADDRESS: &str = "https://alpha.example/one";
+    for platform in [Platform::Linux, Platform::Windows] {
+        let browser = searching(cx, platform);
+        browser.keys(cx, "cmd-a");
+        browser.typed(cx, ADDRESS);
+        browser.keys(cx, "shift-left shift-left shift-left");
+        cx.simulate_clipboard_refusing_writes(true);
+        browser.keys(cx, "cmd-x");
+        assert_eq!(field(&browser, cx), ADDRESS, "{platform:?}: Ctrl+X");
+        for repeats in [false, true, true] {
+            shift_delete(&browser, cx, repeats);
+            assert_eq!(field(&browser, cx), ADDRESS, "{platform:?}");
+            assert_eq!(visited(&browser), VISITED.len(), "{platform:?}");
+            assert_eq!(clipboard(cx).as_deref(), Some("clip"), "{platform:?}");
+        }
+        cx.simulate_clipboard_refusing_writes(false);
+        for _ in 0..3 {
+            shift_delete(&browser, cx, true);
+            assert_eq!(
+                field(&browser, cx),
+                "https://alpha.example/",
+                "{platform:?}: the same hold cuts once the clipboard takes it"
+            );
+            assert_eq!(visited(&browser), VISITED.len(), "{platform:?}");
+            assert_eq!(clipboard(cx).as_deref(), Some("one"), "{platform:?}");
+        }
+    }
+}
+
+#[gpui::test]
 fn shift_delete_removes_the_row_that_completes_inline(cx: &mut TestAppContext) {
     for platform in [Platform::Linux, Platform::Windows] {
         let browser = searching(cx, platform);
