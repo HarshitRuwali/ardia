@@ -1,6 +1,6 @@
 use gpui::{Context, Window};
 
-use super::{CutSelected, TextInput};
+use super::{Cut, CutSelected, TextInput};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ShiftDelete {
@@ -23,27 +23,28 @@ impl ShiftDelete {
 }
 
 impl TextInput {
-    pub(super) fn cut_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let copied = self.copy_selection(cx);
-        if copied {
-            self.delete_selection(cx);
-        }
-        copied
-    }
-
-    fn cut_for_shift_delete(&mut self, cx: &mut Context<Self>) -> ShiftDelete {
+    fn cut_for_shift_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ShiftDelete {
         if self.has_completion() || self.options.secure || self.selection.is_empty() {
-            ShiftDelete::NothingSelected
-        } else if self.cut_selection(cx) {
+            return ShiftDelete::NothingSelected;
+        }
+        self.cut(&Cut, window, cx);
+        if self.selection.is_empty() {
             ShiftDelete::Cut
         } else {
             ShiftDelete::Refused
         }
     }
 
-    pub(super) fn cut_selected(&mut self, _: &CutSelected, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cut_selected(
+        &mut self,
+        _: &CutSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut held = self.session.as_ref().map_or_default(|s| s.shift_delete);
-        let taken = held.takes(gpui::key_repeats(), || self.cut_for_shift_delete(cx));
+        let taken = held.takes(gpui::key_repeats(), || {
+            self.cut_for_shift_delete(window, cx)
+        });
         if let Some(session) = &mut self.session {
             session.shift_delete = held;
         }

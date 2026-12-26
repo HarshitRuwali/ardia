@@ -1077,7 +1077,6 @@ impl TextInput {
         select_end(SelectEnd) => this.select_to(this.line_end(), cx);
         select_all(SelectAll) => this.select_all_text(cx);
         copy(Copy) => this.copy_selection(cx);
-        cut(Cut) => this.cut_selection(cx);
         paste(Paste, window) => this.paste_clipboard(window, cx);
         submit(Submit) => this.press_return(SubmitKind::Plain, cx);
         submit_alternate(SubmitAlternate) => this.press_return(SubmitKind::Alternate, cx);
@@ -2271,6 +2270,12 @@ impl TextInput {
         }
         self.selection = start..start + text.len();
         cx.notify();
+    }
+
+    fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if self.copy_selection(cx) {
+            self.delete_selection(cx);
+        }
     }
 
     fn pasted_text(&self, text: &str) -> String {
