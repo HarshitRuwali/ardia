@@ -8,18 +8,24 @@ use super::shortcut_rebinds::rebound;
 use super::support::Browser;
 use crate::mock::HostCall;
 
-fn key(
-    window: AnyWindowHandle,
-    cx: &mut TestAppContext,
-    keys: &'static str,
-    is_held: bool,
-) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sent {
+    New,
+    Repeat,
+    RepeatOnX11,
+}
+
+const REPEATS: [Sent; 2] = [Sent::Repeat, Sent::RepeatOnX11];
+
+fn key(window: AnyWindowHandle, cx: &mut TestAppContext, keys: &'static str, sent: Sent) -> bool {
     let event = KeyDownEvent {
         keystroke: Keystroke::parse(keys).expect("keys"),
-        is_held,
+        is_held: sent == Sent::Repeat,
         prefer_character_input: false,
     };
-    press(window, cx, event)
+    gpui::dispatch_native_key(sent == Sent::RepeatOnX11, Vec::new(), || {
+        press(window, cx, event)
+    })
 }
 
 fn press(window: AnyWindowHandle, cx: &mut TestAppContext, event: KeyDownEvent) -> bool {
@@ -47,11 +53,11 @@ fn a_held_search_shortcut_runs_once_and_the_next_press_runs_again(cx: &mut TestA
         rebound(&browser, cx, &[("searchWithLittleArdia", Some("⌥⌘K"))]);
         toggles(&browser);
         for _ in 0..3 {
-            key(browser.handle.into(), cx, "ctrl-alt-k", false);
+            key(browser.handle.into(), cx, "ctrl-alt-k", Sent::New);
             assert_eq!(toggles(&browser), 1, "{platform:?}");
-            for _ in 0..4 {
-                let left = key(browser.handle.into(), cx, "ctrl-alt-k", true);
-                assert!(!left, "{platform:?}: a repeat types nothing");
+            for repeat in REPEATS.repeat(2) {
+                let left = key(browser.handle.into(), cx, "ctrl-alt-k", repeat);
+                assert!(!left, "{platform:?} {repeat:?}: it types nothing");
             }
             assert_eq!(toggles(&browser), 0, "{platform:?}");
         }
@@ -63,8 +69,8 @@ fn other_held_shortcuts_still_repeat(cx: &mut TestAppContext) {
     let browser = Browser::open_on(cx, Platform::Linux);
     let tabs = browser.state().tabs.len();
     rebound(&browser, cx, &[("duplicateTab", Some("⌥⌘J"))]);
-    for is_held in [false, true, true] {
-        key(browser.handle.into(), cx, "ctrl-alt-j", is_held);
+    for sent in [Sent::New, Sent::Repeat, Sent::RepeatOnX11] {
+        key(browser.handle.into(), cx, "ctrl-alt-j", sent);
     }
     assert_eq!(browser.state().tabs.len(), tabs + 3);
 }
@@ -76,7 +82,9 @@ fn the_search_bar_ignores_a_key_held_since_before_it_opened(cx: &mut TestAppCont
         .update(|cx| crate::little_search::open(browser.host.clone(), true, cx))
         .expect("the search bar opens");
     cx.run_until_parked();
-    assert!(!key(bar, cx, "ctrl-alt-k", true));
+    for repeat in REPEATS {
+        assert!(!key(bar, cx, "ctrl-alt-k", repeat), "{repeat:?}");
+    }
     for modifiers in [Modifiers::control(), Modifiers::none()] {
         let let_go = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
             modifiers,
@@ -85,9 +93,13 @@ fn the_search_bar_ignores_a_key_held_since_before_it_opened(cx: &mut TestAppCont
         bar.update(cx, |_, window, cx| window.dispatch_event(let_go, cx))
             .expect("the bar is open");
     }
-    assert!(!key(bar, cx, "k", true));
-    assert!(key(bar, cx, "k", false), "a new press types");
-    assert!(key(bar, cx, "k", true), "and so do its repeats");
+    for repeat in REPEATS {
+        assert!(!key(bar, cx, "k", repeat), "{repeat:?}");
+    }
+    assert!(key(bar, cx, "k", Sent::New), "a new press types");
+    for repeat in REPEATS {
+        assert!(key(bar, cx, "k", repeat), "{repeat:?} types, too");
+    }
 }
 
 #[gpui::test]

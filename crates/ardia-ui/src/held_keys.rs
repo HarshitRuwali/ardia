@@ -9,7 +9,7 @@ pub fn runs_once_per_press(id: &str) -> bool {
 
 pub fn ignore_repeats_of_toggles(cx: &mut App) {
     cx.intercept_keystrokes(|event, _, cx| {
-        if !event.is_held || event.input_preference == InputPreference::CharacterInput {
+        if !gpui::this_key_repeats() || event.input_preference == InputPreference::CharacterInput {
             return;
         }
         let pressed = std::slice::from_ref(&event.keystroke);
@@ -34,7 +34,7 @@ pub(crate) fn ignore_key_held_since_before(bar: AnyWindowHandle, cx: &mut App) -
         if window.window_handle() != bar || event.keystroke.is_modifier_key() {
             return;
         }
-        held_since_before &= event.is_held;
+        held_since_before &= gpui::this_key_repeats();
         if held_since_before {
             cx.stop_propagation();
         }
