@@ -1,0 +1,36 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  PKGS: xvfb xauth x11-utils libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libasound2-dev libssl-dev dbus pkg-config lld clang x11-xserver-utils xdotool
+jobs:
+  gnome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [release-base]
+        load: [0]
+        what: ["ibus,pinyin", "ibus,bar,pinyin", "ibus,taps-button", "taps-button"]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, filter: "blob:none" }
+      - uses: actions/download-artifact@v4
+        with: { name: "lib-${{ matrix.v }}", path: lib, run-id: 51969929781, github-token: "${{ github.token }}" }
+      - shell: bash
+        run: |
+          docker build -q -t lab -f .probe/lab/Dockerfile.gnome .probe/lab & (scripts/linux/fetch-engine.sh --nearest | tail -1 >engine.dir) & wait
+          mkdir -m 777 out run; cp -r "$(cat engine.dir)" run/e; cp lib/libardia_app.so run/e/; chmod -R a+rX run; chmod +x run/e/chrome*
+          docker run --rm --init --shm-size 2g --cpuset-cpus 0,1 --user 1000:1000 -v $PWD/.probe/lab:/lab:ro -v $PWD/run/e:/run/lab/e:ro -v $PWD/out:/out lab sh -c "for i in \$(seq ${{ matrix.load }}); do timeout 400 yes >/dev/null & done; timeout -k 5 400 python3 /lab/case.py mutter /run/lab/e /out 61 '${{ matrix.what }}'" 2>&1 | sed 's/^/RESULT ${{ matrix.v }} load${{ matrix.load }} ${{ matrix.what }} | /'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "gnome-${{ strategy.job-index }}", path: out }
