@@ -93,7 +93,7 @@ unresolved() {
 }
 install "${requires[@]}" >/tmp/deps.log 2>&1 || unresolved "the dependencies do not resolve on $family"
 if [ ${#recommends[@]} -gt 0 ] && ! install "${recommends[@]}" >/tmp/deps.log 2>&1; then
-  [ "$install_failure" = dependencies ] || unresolved
+  case "$family $install_failure" in *' disk'|'dnf network') unresolved ;; esac
   for rec in "${recommends[@]}"; do
     if ! install "$rec" >/tmp/deps.log 2>&1; then
       if [ "$family" = dnf ] && [ "$(uname -m)" = aarch64 ] && [ "$rec" = "(libvulkan_lvp or mesa-vulkan-drivers)" ] && [ "$install_failure" = dependencies ]; then

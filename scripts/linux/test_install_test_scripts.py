@@ -288,6 +288,25 @@ family=dnf requires=(libneeded) recommends=(libother libwanted) install_failure=
                 self.assertEqual(result.stdout.splitlines(), ['dnf output', message])
                 self.assertEqual(len((pathlib.Path(scratch) / 'calls').read_text().splitlines()), installs)
 
+    def test_the_rpm_check_tries_each_recommended_package_when_zypper_cannot_download_them_together(self):
+        script = (HERE / 'rpm/install-check.sh').read_text()
+        block = script[script.index('unresolved() {\n'):script.index('echo "ok   dependencies resolve')]
+        for family, kind, status, installs in (('zypper', 'network', 0, 4), ('zypper', 'disk', 1, 2), ('dnf', 'network', 1, 2)):
+            with self.subTest(family=family, kind=kind), tempfile.TemporaryDirectory() as scratch:
+                command = """
+set -euo pipefail
+fail() { echo "FAIL $*"; exit 1; }
+install() {
+  echo "$*" >> calls
+  if [ $# = 2 ]; then install_failure=$kind; return 1; fi
+}
+requires=(libneeded) recommends=(libother libwanted) install_failure=""
+""" + block.replace('/tmp/deps.log', 'deps.log')
+                result = subprocess.run([shutil.which('bash'), '-c', command], cwd=scratch, env=dict(PATH=os.environ['PATH'], family=family, kind=kind),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertEqual(len((pathlib.Path(scratch) / 'calls').read_text().splitlines()), installs)
+
     def test_the_rpm_check_skips_the_optional_vulkan_driver_on_arm_only_when_it_is_missing(self):
         script = (HERE / 'rpm/install-check.sh').read_text()
         block = script[script.index('unresolved() {\n'):script.index('echo "ok   dependencies resolve')]
