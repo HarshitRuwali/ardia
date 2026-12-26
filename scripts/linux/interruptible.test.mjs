@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,10 +68,13 @@ async function interrupted(t, body, { jobs = 1, prepare = () => {} } = {}) {
   let output = "";
   for (const stream of [run.stdout, run.stderr]) stream.on("data", (data) => { output += data; });
   const late = setTimeout(() => { output += "\nstill running after 20 s"; endGroup(run); }, 20_000);
-  const signal = await new Promise((done) => run.on("close", (_, by) => done(by)));
+  const closed = once(run, "close");
+  const [, signal] = await once(run, "exit");
   clearTimeout(late);
-  assert.equal(signal, "SIGINT", output);
   const alive = readdirSync(join(tmp, "busy")).filter((name) => /^\d+$/.test(name) && isAlive(Number(name)));
+  await endGroup(run);
+  await closed;
+  assert.equal(signal, "SIGINT", output);
   assert.deepEqual(alive, [], `children left running: ${output}`);
   return { tmp, output };
 }
