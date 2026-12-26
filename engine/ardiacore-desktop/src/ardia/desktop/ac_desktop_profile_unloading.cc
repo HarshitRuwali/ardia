@@ -1,7 +1,6 @@
 #include "ardia/desktop/ac_desktop_profile_unloading.h"
 
 #include <algorithm>
-#include <map>
 #include <memory>
 #include <set>
 #include <utility>
@@ -13,10 +12,8 @@
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
-#include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
@@ -67,25 +64,12 @@ class LeavingProfile : public base::SupportsUserData::Data,
                        public ProfileObserver,
                        public ProfileManagerObserver {
  public:
-  explicit LeavingProfile(Profile* profile)
-      : profile_(profile), path_(profile->GetPath()) {
+  explicit LeavingProfile(Profile* profile) : profile_(profile) {
     observation_.Observe(profile);
   }
   LeavingProfile(const LeavingProfile&) = delete;
   LeavingProfile& operator=(const LeavingProfile&) = delete;
-  ~LeavingProfile() override {
-    if (!ending_) {
-      return;
-    }
-    Ending().erase(path_);
-    if (!base::SingleThreadTaskRunner::HasCurrentDefault()) {
-      return;
-    }
-    for (base::OnceClosure& waiting : waiting_) {
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, std::move(waiting));
-    }
-  }
+  ~LeavingProfile() override = default;
 
   static LeavingProfile* Of(Profile* profile) {
     return static_cast<LeavingProfile*>(profile->GetUserData(Key()));
@@ -99,11 +83,6 @@ class LeavingProfile : public base::SupportsUserData::Data,
     LeavingProfile* leaving = created.get();
     profile->SetUserData(Key(), std::move(created));
     return leaving;
-  }
-
-  static LeavingProfile* EndingAt(const base::FilePath& path) {
-    auto found = Ending().find(path);
-    return found == Ending().end() ? nullptr : found->second.get();
   }
 
   void Leave() {
@@ -129,15 +108,9 @@ class LeavingProfile : public base::SupportsUserData::Data,
     }
   }
 
-  void AddWaiting(base::OnceClosure ended) {
-    waiting_.push_back(std::move(ended));
-  }
-
   void OnProfileWillBeDestroyed(Profile* profile) override {
     observation_.Reset();
     Release();
-    ending_ = true;
-    Ending()[path_] = this;
   }
 
   void OnKeepAliveAdded(const Profile* profile,
@@ -162,17 +135,8 @@ class LeavingProfile : public base::SupportsUserData::Data,
     return &key;
   }
 
-  static std::map<base::FilePath, raw_ptr<LeavingProfile>>& Ending() {
-    static base::NoDestructor<std::map<base::FilePath, raw_ptr<LeavingProfile>>>
-        ending;
-    return *ending;
-  }
-
   const raw_ptr<Profile> profile_;
-  const base::FilePath path_;
   bool leaving_ = false;
-  bool ending_ = false;
-  std::vector<base::OnceClosure> waiting_;
   std::unique_ptr<ScopedProfileKeepAlive> until_a_window_opens_;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
   base::ScopedObservation<ProfileManager, ProfileManagerObserver>
@@ -325,7 +289,6 @@ std::optional<std::string> SleepIdleProfile(
     }
     settling |= !ardia::KeepTabHistory(page);
   }
-  LeavingProfile::For(profile);
   return settling ? std::optional<std::string>("sleeping") : std::nullopt;
 }
 
@@ -367,9 +330,6 @@ bool DesktopTabSleepsOrCanSleep(content::WebContents* contents, bool sleep) {
   if (contents->WasDiscarded()) {
     return true;
   }
-  if (observer && observer->OnlyShowedOpeningBlank()) {
-    return !sleep || Discard(contents);
-  }
   if (contents->NeedToFireBeforeUnload() || PageAnswersForm(contents) ||
       !PerformanceManager::IsAvailable()) {
     return false;
@@ -390,12 +350,15 @@ bool DesktopTabSleepsOrCanSleep(content::WebContents* contents, bool sleep) {
           page.get(),
           policies::DiscardEligibilityPolicy::DiscardReason::PROACTIVE,
           base::TimeDelta(), &kept_by) == policies::CanDiscardResult::kEligible;
-  const bool only_its_strips_active_tab =
+  const bool unused_new_tab = observer && observer->OnlyShowedOpeningBlank();
+  const bool only_harmless_reasons =
       !kept_by.empty() &&
-      std::ranges::all_of(kept_by, [](policies::CannotDiscardReason kept) {
-        return kept == policies::CannotDiscardReason::kActiveTab;
+      std::ranges::all_of(kept_by, [&](policies::CannotDiscardReason kept) {
+        return kept == policies::CannotDiscardReason::kActiveTab ||
+               (unused_new_tab &&
+                kept == policies::CannotDiscardReason::kNotWebOrInternal);
       });
-  if (!eligible && !only_its_strips_active_tab) {
+  if (!eligible && !only_harmless_reasons) {
     return false;
   }
   return !sleep || Discard(contents);
@@ -436,19 +399,6 @@ void KeepLeavingDesktopProfile(Profile* profile) {
                                         : nullptr) {
     leaving->KeepUntilAWindowOpens();
   }
-}
-
-bool IsDesktopProfileEnding(const base::FilePath& path) {
-  return LeavingProfile::EndingAt(path) != nullptr;
-}
-
-void WhenDesktopProfileEnded(const base::FilePath& path,
-                             base::OnceClosure ended) {
-  if (LeavingProfile* ending = LeavingProfile::EndingAt(path)) {
-    ending->AddWaiting(std::move(ended));
-    return;
-  }
-  std::move(ended).Run();
 }
 
 std::optional<base::Value> DispatchDesktopIdleProfileOp(

@@ -5,7 +5,6 @@
 #include <string>
 #include <vector>
 
-#include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/values.h"
 
@@ -36,9 +35,6 @@ std::optional<std::string> DesktopProfileHeldOpenBy(Profile* profile);
 std::string ReleaseDesktopIdleProfile(Profile* profile);
 
 void KeepLeavingDesktopProfile(Profile* profile);
-bool IsDesktopProfileEnding(const base::FilePath& path);
-void WhenDesktopProfileEnded(const base::FilePath& path,
-                             base::OnceClosure ended);
 
 }
 

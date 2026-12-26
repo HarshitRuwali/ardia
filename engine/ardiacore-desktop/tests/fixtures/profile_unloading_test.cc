@@ -23,7 +23,10 @@ struct World {
         base::BindRepeating([](World* w, Browser* b) { return !w->shown.contains(b) && !w->foreign.contains(b); }, this);
     hooks.shows_extension_view = base::BindRepeating([](World* w, Profile*) { return w->extension_view; }, this);
     hooks.kept_awake = base::BindRepeating([](content::WebContents* page) { return page->host_keeps; });
-    hooks.close_browser = base::BindRepeating([](World* w, Browser* b) { w->closing.push_back(b); }, this);
+    hooks.close_browser = base::BindRepeating([](World* w, Browser* b) {
+      w->closing.push_back(b);
+      ++w->asked_to_close;
+    }, this);
     hooks.forget_profile = base::BindRepeating([](World* w, Profile*) { ++w->forgotten; }, this);
   }
   ~World() {
@@ -31,14 +34,19 @@ struct World {
     Observer::All().clear();
     GlobalBrowserCollection::GetInstance()->browsers.clear();
   }
-  content::WebContents* Tab(const std::string& key) {
-    auto browser = std::make_unique<Browser>(work);
-    process.manager->AddKeepAlive(work, ProfileKeepAliveOrigin::kBrowserWindow);
+  content::WebContents* Tab(const std::string& key, Profile* profile = nullptr) {
+    profile = profile ? profile : work;
+    auto browser = std::make_unique<Browser>(profile);
+    process.manager->AddKeepAlive(profile, ProfileKeepAliveOrigin::kBrowserWindow);
     Browser* raw = browser.get();
-    raw->model.tabs.push_back(std::make_unique<content::WebContents>(work));
+    raw->model.tabs.push_back(std::make_unique<content::WebContents>(profile));
     raw->model.removed = [this, raw](const TabStripModelChange::Remove& remove) {
       core.HandleTabRemoved(raw, remove, {});
       Observer::All().erase(remove.contents[0].contents);
+      if (raw->model.empty() && !stays_open_without_tabs) {
+        raw->attempting_to_close = true;
+        closing.push_back(raw);
+      }
     };
     content::WebContents* page = raw->model.tabs[0].get();
     core.tabs_[key] = page;
@@ -66,9 +74,10 @@ struct World {
   void CloseWindows() {
     auto& open = GlobalBrowserCollection::GetInstance()->browsers;
     for (Browser* browser : closing) {
+      Profile* profile = browser->GetProfile();
       std::erase(open, browser);
       std::erase_if(browsers, [browser](const auto& owned) { return owned.get() == browser; });
-      process.manager->RemoveKeepAlive(work, ProfileKeepAliveOrigin::kBrowserWindow);
+      process.manager->RemoveKeepAlive(profile, ProfileKeepAliveOrigin::kBrowserWindow);
     }
     closing.clear();
   }
@@ -91,7 +100,9 @@ struct World {
   std::set<Browser*> shown;
   std::set<Browser*> foreign;
   bool extension_view = false;
+  bool stays_open_without_tabs = false;
   int forgotten = 0;
+  int asked_to_close = 0;
 };
 
 void AnIdleProfileSleepsThenUnloadsWithItsHistory() {
@@ -110,10 +121,64 @@ void AnIdleProfileSleepsThenUnloadsWithItsHistory() {
   assert(w.Unload() == "busy");
   assert(w.core.UnloadTabKeepingHistory(two));
   assert((Observer::closes == std::vector<std::string>{"one", "two"}));
-  assert(w.Unload() == "pending" && w.forgotten == 1 && w.closing.size() == 2);
+  assert(w.Unload() == "pending" && w.forgotten == 1 && w.closing.size() == 2 && w.asked_to_close == 0);
   w.CloseWindows();
   assert(!w.Loaded() && w.process.manager->ending.size() == 1);
   assert(w.Unload() == "released");
+}
+
+void AWindowLeftWithoutTabsIsClosed() {
+  World w;
+  w.stays_open_without_tabs = true;
+  content::WebContents* page = w.Tab("page");
+  page->discarded = page->history_saved = true;
+  assert(w.core.UnloadTabKeepingHistory(page) && w.closing.empty());
+  assert(w.Unload() == "pending" && w.asked_to_close == 1);
+  w.CloseWindows();
+  assert(!w.Loaded());
+  World leaving;
+  Browser* browser = leaving.BrowserOf(leaving.Tab("page"));
+  leaving.shown.insert(browser);
+  browser->delete_scheduled = true;
+  assert(leaving.Unload() == "pending" && leaving.asked_to_close == 0);
+}
+
+void AnotherProfilesWindowsChangeNothing() {
+  World w;
+  Profile* other = w.process.manager->Load("Other");
+  w.shown.insert(w.BrowserOf(w.Tab("other", other)));
+  content::WebContents* page = w.Tab("page");
+  page->discarded = page->history_saved = true;
+  assert(w.Sleep() == "ready" && w.core.UnloadTabKeepingHistory(page) && w.Unload() == "pending");
+  Profile* woken = nullptr;
+  int answers = 0;
+  w.Wake(&woken, &answers);
+  w.CloseWindows();
+  w.Tab("another", other);
+  w.process.manager->MarkForDeletion(other);
+  w.RunTasks();
+  assert(w.Loaded() && woken == w.work);
+  w.process.manager->AddKeepAlive(w.work, ProfileKeepAliveOrigin::kBackgroundMode);
+  w.process.manager->RemoveKeepAlive(w.work, ProfileKeepAliveOrigin::kBackgroundMode);
+  w.RunTasks();
+  assert(w.Loaded());
+}
+
+void AHeldProfileLetsGoWhenItIsDestroyedOrTheAppQuits() {
+  for (const bool quits : {true, false}) {
+    World w;
+    w.process.manager->AddKeepAlive(w.work, ProfileKeepAliveOrigin::kBackgroundMode);
+    assert(w.Unload() == "pending");
+    Profile* woken = nullptr;
+    int answers = 0;
+    w.Wake(&woken, &answers);
+    if (!quits) w.process.manager->DestroyWhileHeld(w.work);
+    w.RunTasks();
+    assert((w.Loaded() != nullptr) == quits);
+  }
+  World w;
+  w.work->WillBeDestroyed();
+  assert(ReleaseDesktopIdleProfile(w.work) == "released" && w.Loaded());
 }
 
 void ATabThatOnlyJustFellAsleepSettlesFirst() {
@@ -133,6 +198,19 @@ void ANewTabNobodyUsedDoesNotKeepItsProfile() {
   Observer::FromWebContents(page)->only_blank = true;
   assert(w.Sleep() == "sleeping" && page->discarded);
   assert(w.Sleep() == "ready" && w.core.UnloadTabKeepingHistory(page) && w.Unload() == "pending");
+  const std::function<void(content::WebContents*)> uses[] = {
+      [](auto* blank) { blank->web_rtc = true; },
+      [](auto* blank) { blank->before_unload = true; },
+      [](auto* blank) { blank->kept_by = {10, 16, 22}; },
+  };
+  for (const auto& use : uses) {
+    World used;
+    page = used.Tab("new tab");
+    page->kept_by = {4, 10, 22};
+    Observer::FromWebContents(page)->only_blank = true;
+    use(page);
+    assert(used.Sleep() == "page" && !page->discarded);
+  }
   World closing;
   page = closing.Tab("new tab");
   Observer::FromWebContents(page)->only_blank = Observer::FromWebContents(page)->closing = true;
@@ -358,6 +436,9 @@ void AProfileThatNeverLeftIsNotHeld() {
 
 int main() {
   AnIdleProfileSleepsThenUnloadsWithItsHistory();
+  AWindowLeftWithoutTabsIsClosed();
+  AnotherProfilesWindowsChangeNothing();
+  AHeldProfileLetsGoWhenItIsDestroyedOrTheAppQuits();
   ATabThatOnlyJustFellAsleepSettlesFirst();
   ANewTabNobodyUsedDoesNotKeepItsProfile();
   APageOpenedInTheBackgroundAndNeverShownSleeps();

@@ -2,6 +2,7 @@
 #define ARDIA_TESTS_PROFILE_UNLOADING_WORLD_H_
 
 #include <algorithm>
+#include <cassert>
 #include <functional>
 #include <map>
 #include <memory>
@@ -161,7 +162,21 @@ class ProfileManager {
   void MarkForDeletion(Profile* profile) {
     for (ProfileManagerObserver* o : std::set(observers_)) o->OnProfileMarkedForPermanentDeletion(profile);
   }
-  void FinishDestroying() { ending.clear(); }
+  void WhenDestroyed(const base::FilePath& path, base::OnceClosure ended) {
+    for (const auto& profile : ending) {
+      if (profile->GetPath().value() == path.value()) return waiting_.push_back(std::move(ended));
+    }
+    std::move(ended).Run();
+  }
+  void FinishDestroying() {
+    ending.clear();
+    for (base::OnceClosure& ended : std::exchange(waiting_, {})) std::move(ended).Run();
+  }
+  void DestroyWhileHeld(Profile* profile) { loaded_.erase(profile->GetPath()); }
+  ~ProfileManager() {
+    for (ProfileManagerObserver* o : std::set(observers_)) o->OnProfileManagerDestroying();
+    assert(observers_.empty());
+  }
   int loads = 0;
   std::vector<std::unique_ptr<Profile>> ending;
 
@@ -180,6 +195,7 @@ class ProfileManager {
     gone->WillBeDestroyed();
     ending.push_back(std::move(gone));
   }
+  std::vector<base::OnceClosure> waiting_;
   std::map<base::FilePath, Loaded> loaded_;
   std::set<ProfileManagerObserver*> observers_;
 };
@@ -197,6 +213,7 @@ class ScopedProfileKeepAlive {
     return std::unique_ptr<ScopedProfileKeepAlive>(new ScopedProfileKeepAlive(profile, origin));
   }
   ~ScopedProfileKeepAlive() {
+    assert(profile_);
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         0, base::BindOnce(
                [](base::WeakPtr<Profile> profile, ProfileKeepAliveOrigin origin) {
@@ -324,7 +341,14 @@ namespace ardia {
 inline std::set<base::FilePath> g_deleting;
 inline bool IsProfileDeletionPending(const base::FilePath& path) { return g_deleting.contains(path); }
 inline void LoadProfileUnlessDeleted(const base::FilePath& path, base::OnceCallback<void(Profile*)> done) {
-  std::move(done).Run(g_browser_process->profile_manager()->Load(path.BaseName().value()));
+  g_browser_process->profile_manager()->WhenDestroyed(
+      path, base::BindOnce(
+                [](base::FilePath folder, base::OnceCallback<void(Profile*)> loaded) {
+                  ProfileManager* manager = g_browser_process->profile_manager();
+                  Profile* profile = manager->GetProfileByPath(folder);
+                  std::move(loaded).Run(profile ? profile : manager->Load(folder.BaseName().value()));
+                },
+                path, std::move(done)));
 }
 inline bool CanKeepTabHistory(content::WebContents* contents) { return contents->can_keep_history; }
 inline bool KeepTabHistory(content::WebContents* contents) { return contents->history_saved; }

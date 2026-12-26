@@ -31,9 +31,7 @@ class ProfileUnloadingTests(unittest.TestCase):
                     continue
                 path = stubs / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(STUB_HEADERS[name].replace(
-                    'bool PostTask(int,', 'static bool HasCurrentDefault() { return true; }\n  bool PostTask(int,')
-                    if name.startswith('base/') and name in STUB_HEADERS
+                path.write_text(STUB_HEADERS[name] if name.startswith('base/') and name in STUB_HEADERS
                     else '#include "profile_unloading_world.h"\n')
             extracted = pathlib.Path(scratch, 'extracted.cc')
             extracted.write_text('\n'.join([

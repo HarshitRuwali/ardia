@@ -260,26 +260,12 @@ void ResolveDesktopProfile(std::string_view name,
     return;
   }
   std::optional<ParsedDesktopProfile> parsed =
-      ParseDesktopProfile(name, directory);
+      ParseDesktopProfile(name, std::move(directory));
   if (!parsed) {
     std::move(done).Run(nullptr);
     return;
   }
   const base::FilePath path = DesktopProfilePath(manager, *parsed);
-  if (IsDesktopProfileEnding(path)) {
-    WhenDesktopProfileEnded(
-        path,
-        base::BindOnce(
-            [](std::string name, bool create_otr, DesktopProfileCallback done,
-               ProfileDirectoryFn directory, std::string session_name) {
-              ResolveDesktopProfile(name, create_otr, std::move(done),
-                                    std::move(directory),
-                                    std::move(session_name));
-            },
-            std::string(name), create_otr_if_needed, std::move(done),
-            std::move(directory), std::move(session_name)));
-    return;
-  }
   if (ardia::IsProfileDeletionPending(path)) {
     std::move(done).Run(nullptr);
     return;
