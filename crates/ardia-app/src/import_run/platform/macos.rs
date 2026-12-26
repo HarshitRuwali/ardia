@@ -123,15 +123,19 @@ pub(crate) fn read_safari(
         };
         let mut data = data?;
         let history = data.history();
-        let shown = (!wants(plan, "bookmarks") || data.bookmarks.is_none())
-            .then_some(data.bookmarks_problem.as_ref())
-            .flatten();
-        data.warnings.retain(|warning| Some(warning) != shown);
+        let mut unread = data.bookmarks_problems;
+        let bookmarks = if !wants(plan, "bookmarks") {
+            unread.clear();
+            None
+        } else if data.bookmarks.is_none() && !unread.is_empty() {
+            Some(Err(unread.remove(0)))
+        } else {
+            data.bookmarks.map(Ok)
+        };
+        unread.append(&mut data.warnings);
         return Ok(ReadProfile {
-            notes: export_unread(&data.warnings).into_iter().collect(),
-            bookmarks: wants(plan, "bookmarks")
-                .then(|| data.bookmarks.map(Ok).or(data.bookmarks_problem.map(Err)))
-                .flatten(),
+            notes: export_unread(&unread).into_iter().collect(),
+            bookmarks,
             history: wants(plan, "history").then_some(Ok(history)),
             passwords: wants(plan, "passwords").then_some(Ok(data.credentials)),
             cards: wants(plan, "cards").then_some(Ok(data.cards)),

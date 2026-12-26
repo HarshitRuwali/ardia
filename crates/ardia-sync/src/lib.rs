@@ -58,6 +58,7 @@ mod settings_commit_tests;
 mod skipped_profile_tests;
 #[cfg(test)]
 mod tests;
+mod turn_on;
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
@@ -2036,13 +2037,12 @@ impl SyncEngine {
         Ok(())
     }
 
-    pub fn turn_on(&self, folder: &str) -> Result<(), TurnOnError> {
+    fn set_up_in(&self, folder: &str, beside_data: bool) -> Result<(), TurnOnError> {
         if !self.policy().folder_sync_supported && google_drive_account(folder).is_none() {
             return Err(TurnOnError::Folder(SYNC_FOLDERS_UNSUPPORTED.to_owned()));
         }
         if google_drive_account(folder).is_none() {
-            vault::has_sync_data(Path::new(folder))
-                .map_err(|problem| TurnOnError::Folder(problem.to_string()))?;
+            turn_on::check_folder(folder, beside_data)?;
         }
         let device = ardia_state::sync_engine::sync_core::new_file_id()
             .map_err(|_| TurnOnError::Unavailable)?;

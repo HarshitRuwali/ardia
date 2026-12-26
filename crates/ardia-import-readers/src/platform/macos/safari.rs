@@ -22,7 +22,7 @@ pub struct SafariProfile {
 #[derive(Clone, Debug, Default)]
 pub struct SafariData {
     pub bookmarks: Option<BookmarkNode>,
-    pub bookmarks_problem: Option<String>,
+    pub bookmarks_problems: Vec<String>,
     pub credentials: Vec<Credential>,
     pub cards: Vec<crate::ImportedCard>,
     pub profiles: Vec<SafariProfile>,
@@ -314,9 +314,8 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 let text = String::from_utf8_lossy(&data);
                 if !text.to_lowercase().contains("netscape-bookmark-file") {
                     if names_bookmarks(&name) {
-                        let problem = format!("Couldn't read {name}: it isn't a bookmarks file");
-                        out.bookmarks_problem.get_or_insert_with(|| problem.clone());
-                        out.warnings.push(problem);
+                        out.bookmarks_problems
+                            .push(format!("Couldn't read {name}: it isn't a bookmarks file"));
                     }
                     continue;
                 }
@@ -329,11 +328,9 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                             .get_or_insert_with(Vec::new)
                             .extend(parsed.children.unwrap_or_default()),
                     },
-                    Err(problem) => {
-                        let problem = format!("Couldn't read {name}: {problem}");
-                        out.bookmarks_problem.get_or_insert_with(|| problem.clone());
-                        out.warnings.push(problem);
-                    }
+                    Err(problem) => out
+                        .bookmarks_problems
+                        .push(format!("Couldn't read {name}: {problem}")),
                 }
             }
             "csv" => {
@@ -418,7 +415,7 @@ struct ExportFolder {
     folders: Vec<PathBuf>,
     files: Vec<(String, Vec<u8>)>,
     unread: Vec<(PathBuf, String)>,
-    unread_bookmarks: Option<String>,
+    unread_bookmarks: Vec<String>,
 }
 
 impl ExportFolder {
@@ -455,8 +452,7 @@ impl ExportFolder {
             match crate::pulse::read(&path) {
                 Ok(bytes) => self.files.push((name, bytes)),
                 Err(error) if names_bookmarks(&name) => {
-                    let problem = unread_problem(&path, &error);
-                    self.unread_bookmarks = self.unread_bookmarks.take().or(problem);
+                    self.unread_bookmarks.extend(unread_problem(&path, &error));
                 }
                 Err(error) if in_an_export(&name) => self.miss(&path, &error),
                 Err(_) => {}
@@ -523,10 +519,9 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
     let first = found.unread_bookmarks.iter().chain(&unread).next();
     let mut data = parse_export(found.files).map_err(|e| first.cloned().unwrap_or(e))?;
     data.warnings.append(&mut unread);
-    if let Some(problem) = found.unread_bookmarks {
+    if !found.unread_bookmarks.is_empty() {
         data.bookmarks = None;
-        data.warnings.push(problem.clone());
-        data.bookmarks_problem = Some(problem);
+        data.bookmarks_problems.splice(..0, found.unread_bookmarks);
     }
     Ok(data)
 }
@@ -649,7 +644,7 @@ mod tests {
             ])
             .unwrap();
             assert!(data.bookmarks.is_none());
-            assert!(data.bookmarks_problem.is_some());
+            assert!(!data.bookmarks_problems.is_empty());
         }
     }
 
@@ -672,10 +667,10 @@ mod tests {
         }
         let data = load_export(dir.path()).unwrap();
         assert!(data.bookmarks.is_none());
-        assert!(data.bookmarks_problem.is_some());
+        assert!(!data.bookmarks_problems.is_empty());
         std::fs::remove_file(&file).unwrap();
         let data = load_export(dir.path()).unwrap();
-        assert!(data.bookmarks_problem.is_none());
+        assert!(data.bookmarks_problems.is_empty());
     }
 
     #[test]
@@ -736,7 +731,7 @@ mod tests {
         }
         let data = load_export(dir.path()).unwrap();
         mode(&folder, 0o755);
-        assert!(data.bookmarks.is_some() && data.bookmarks_problem.is_none());
+        assert!(data.bookmarks.is_some() && data.bookmarks_problems.is_empty());
         let named = |name| data.warnings.iter().filter(|w| w.contains(name)).count();
         assert_eq!((named("History.json"), named("Old Bookmarks.html")), (2, 1));
         assert_eq!(data.warnings.len(), 3);
@@ -796,15 +791,16 @@ mod tests {
         }
         let data = load_export(dir.path()).unwrap();
         assert!(data.bookmarks.is_none());
+        assert_eq!(data.bookmarks_problems.len(), 1);
         assert!(
-            data.bookmarks_problem
-                .as_deref()
-                .is_some_and(|p| p.contains("Bookmarks-Work.html"))
+            data.bookmarks_problems
+                .iter()
+                .all(|p| p.contains("Bookmarks-Work.html"))
         );
         std::fs::remove_file(&work).unwrap();
         let data = load_export(dir.path()).unwrap();
         assert!(data.bookmarks.is_some_and(|b| b.link_count() == 1));
-        assert!(data.bookmarks_problem.is_none());
+        assert!(data.bookmarks_problems.is_empty());
     }
 
     #[test]
@@ -815,7 +811,7 @@ mod tests {
         )])
         .unwrap();
         assert!(data.bookmarks.is_none());
-        assert!(data.bookmarks_problem.is_none());
+        assert!(data.bookmarks_problems.is_empty());
     }
 
     #[test]

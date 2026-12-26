@@ -84,6 +84,90 @@ fn a_safari_export_says_which_of_its_files_couldnt_be_read() {
 }
 
 #[test]
+fn every_unread_part_of_a_safari_export_counts_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let bookmarks = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://a.example/\">A</A></DL><p>";
+    let cut_off = "<html><body>cut off";
+    let export = |files: &[(&str, &str)], locked: &[&str], kinds: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let file = dir.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let mode = |name: &&str, mode| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.path().join(name), permissions).unwrap();
+        };
+        locked.iter().for_each(|name| mode(name, 0o000));
+        let plan = ImportPlan {
+            source_id: SAFARI_EXPORT.into(),
+            source_name: "Safari".into(),
+            kinds: kinds.iter().map(|kind| kind.to_string()).collect(),
+            file: Some(dir.path().display().to_string()),
+            ..Default::default()
+        };
+        let mut read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+        locked.iter().for_each(|name| mode(name, 0o755));
+        let failed = read[0].bookmarks.take().and_then(Result::err);
+        (failed.unwrap_or_default(), read[0].notes.join(" "))
+    };
+    let passwords = (
+        "Passwords.csv",
+        "Title,URL,Username,Password,Notes,OTPAuth\n",
+    );
+    let all = ["bookmarks", "passwords"];
+
+    let two = [
+        ("Bookmarks-A.html", bookmarks),
+        ("Bookmarks-B.html", bookmarks),
+        passwords,
+    ];
+    let both = ["Bookmarks-A.html", "Bookmarks-B.html"];
+    let (failed, note) = export(&two, &both, &all);
+    for name in both {
+        let named = [&failed, &note].map(|text| text.matches(name).count());
+        assert_eq!(named.iter().sum::<usize>(), 1, "{name}: {failed} / {note}");
+    }
+    assert!(
+        !failed.is_empty() && !note.contains("more problem"),
+        "{note}"
+    );
+    assert_eq!(export(&two, &both, &all[1..]), Default::default());
+
+    let same = [
+        ("Work/Bookmarks.html", bookmarks),
+        ("Other/Bookmarks.html/History.json", "{}"),
+        passwords,
+    ];
+    let same_name = ["Work/Bookmarks.html", "Other/Bookmarks.html"];
+    for (kinds, fails) in [(&all[..], true), (&all[1..], false)] {
+        let (failed, note) = export(&same, &same_name, kinds);
+        assert_eq!(failed.contains("Couldn't read Bookmarks.html: "), fails);
+        assert!(note.contains("Couldn't read Bookmarks.html: "), "{note}");
+        assert!(!note.contains("more problem"), "{note}");
+    }
+
+    let broken = [
+        ("Bookmarks-A.html", cut_off),
+        ("Bookmarks-B.html", cut_off),
+        passwords,
+    ];
+    let (failed, note) = export(&broken, &[], &all);
+    assert!(failed.contains("Bookmarks-A.html"), "{failed}");
+    assert!(note.contains("Bookmarks-B.html") && !note.contains("Bookmarks-A.html"));
+    let beside = [
+        broken[0],
+        broken[1],
+        ("Bookmarks-C.html", bookmarks),
+        passwords,
+    ];
+    let (failed, note) = export(&beside, &[], &all);
+    assert_eq!(failed, "");
+    assert!(note.contains("Bookmarks-A.html") && note.contains("(and 1 more problem)"));
+}
+
+#[test]
 fn safari_direct_reads_the_library_folder() {
     let plan = ImportPlan {
         source_id: SAFARI.into(),
