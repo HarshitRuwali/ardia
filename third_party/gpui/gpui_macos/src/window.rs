@@ -103,6 +103,7 @@ mod liquid_glass;
 pub(crate) mod native_views;
 mod present_mode;
 mod renderer_health;
+mod silent_links;
 mod snapshot;
 mod traffic_lights;
 mod underlay;
@@ -791,6 +792,7 @@ pub(crate) struct MacWindowState {
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
     last_key_equivalent: Option<SeenKeyEquivalent>,
+    frame_wakes: u64,
     last_left_mouse_down_event: Option<Retained<AnyObject>>,
     pub(crate) handed_window_move: Option<crate::fast::composition::HandedWindowMove>,
     pub(crate) window_move_serial: u64,
@@ -856,6 +858,8 @@ pub(crate) struct MacWindowState {
     #[cfg(feature = "test-support")]
     refuses_display_links: bool,
     #[cfg(feature = "test-support")]
+    kept_link_drawables: (usize, Vec<frame_drawable::Drawable>),
+    #[cfg(feature = "test-support")]
     frame_fallback_off: bool,
     #[cfg(feature = "test-support")]
     frame_fallback_served: u32,
@@ -866,6 +870,8 @@ pub(crate) struct MacWindowState {
     zoom_drawable_size: Option<Size<DevicePixels>>,
     link_frames_deferred_for_groups: u64,
     stall_recoveries: u64,
+    silent_links: silent_links::SilentLinks,
+    renewed_layer_unseen: bool,
     stalled_with: gpui::StallFlags,
     debug_stall: debug_stall::DebugStall,
     deferred_presents:
@@ -1401,6 +1407,10 @@ impl MacWindowState {
     }
 
     fn escalate_to_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
+        if self.renewed_layer_unseen {
+            self.request_direct_frame(window_state);
+            return;
+        }
         let attached = matches!(
             &self.frame_source,
             FrameSource::Metal(frames) if frames.is_attached()
@@ -1412,7 +1422,10 @@ impl MacWindowState {
     }
 
     fn attach_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
-        if self.closed.load(Ordering::Acquire) || !self.is_occlusion_visible() {
+        if self.closed.load(Ordering::Acquire)
+            || self.renewed_layer_unseen
+            || !self.is_occlusion_visible()
+        {
             return;
         }
         #[cfg(feature = "test-support")]
@@ -1627,6 +1640,16 @@ impl MacWindowState {
         }
     }
 
+    fn renew_layer(&mut self) {
+        if matches!(self.frame_source, FrameSource::Metal(_))
+            && self.present_mode.is_direct()
+            && self.renderer.renew_layer()
+        {
+            self.drawable_acquisition.forget_layer();
+            self.renewed_layer_unseen = true;
+        }
+    }
+
     fn is_fullscreen(&self) -> bool {
         self.native_window()
             .styleMask()
@@ -1730,12 +1753,38 @@ impl MacWindowState {
 
 pub(crate) struct MacWindow(pub(crate) Rc<Mutex<MacWindowState>>, MainThreadMarker);
 
+fn show_renewed_layer(window_state: &Rc<Mutex<MacWindowState>>) -> bool {
+    let (view, renewed) = {
+        let mut lock = window_state.lock();
+        if !std::mem::take(&mut lock.renewed_layer_unseen) {
+            return false;
+        }
+        let Some(layer) = lock.renderer.layer() else {
+            return false;
+        };
+        (lock.native_view, layer.retain())
+    };
+    liquid_glass::with_disabled_actions(|| unsafe {
+        let shown: Option<Retained<objc2_quartz_core::CALayer>> = msg_send![view.as_ref(), layer];
+        if let Some(shown) = shown {
+            renewed.setGeometryFlipped(shown.isGeometryFlipped());
+            renewed.setFrame(shown.frame());
+            for inner in shown.sublayers().iter().flat_map(|layers| layers.to_vec()) {
+                renewed.addSublayer(&inner);
+            }
+        }
+        let _: () = msg_send![view.as_ref(), setLayer: &*renewed];
+    });
+    true
+}
+
 fn wake_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let mut lock = window_state.lock();
     if lock.closed.load(Ordering::Acquire) {
         return;
     }
     lock.note_frame_activity();
+    lock.frame_wakes = lock.frame_wakes.wrapping_add(1);
     let state = &mut *lock;
     match &mut state.frame_source {
         FrameSource::Metal(frames) => {
@@ -1993,6 +2042,7 @@ impl MacWindow {
                 appearance_changed_callback: None,
                 input_handler: None,
                 last_key_equivalent: None,
+                frame_wakes: 0,
                 last_left_mouse_down_event: None,
                 handed_window_move: None,
                 window_move_serial: 0,
@@ -2057,6 +2107,8 @@ impl MacWindow {
                 #[cfg(feature = "test-support")]
                 refuses_display_links: false,
                 #[cfg(feature = "test-support")]
+                kept_link_drawables: (0, Vec::new()),
+                #[cfg(feature = "test-support")]
                 frame_fallback_off: false,
                 #[cfg(feature = "test-support")]
                 frame_fallback_served: 0,
@@ -2067,6 +2119,8 @@ impl MacWindow {
                 zoom_drawable_size: None,
                 link_frames_deferred_for_groups: 0,
                 stall_recoveries: 0,
+                silent_links: silent_links::SilentLinks::default(),
+                renewed_layer_unseen: false,
                 stalled_with: gpui::StallFlags::default(),
                 debug_stall: debug_stall::DebugStall::from_env(),
                 deferred_presents: Default::default(),
@@ -2333,6 +2387,7 @@ impl MacWindow {
             this.sync_sharing_indicator();
         }
         let material_changes = needs_full_layout
+            || this.renewed_layer_unseen
             || native_view_layout.changes_shown_materials(&this)
             || this.native_window().inLiveResize();
         let metal_frames = match &this.frame_source {
@@ -2607,6 +2662,7 @@ impl MacWindow {
             this.last_present_deferred = false;
             let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
             drop(this);
+            show_renewed_layer(&self.0);
             native_views::apply_layout(&self.0, native_view_layout);
             if needs_idle_park {
                 schedule_idle_park(&self.0);
@@ -3698,6 +3754,7 @@ impl PlatformWindow for MacWindow {
     }
 
     fn recover_frame_source(&self) -> bool {
+        show_renewed_layer(&self.0);
         let mut lock = self.0.lock();
         if !renderer_health::may_recover(&lock) {
             return false;
@@ -3716,6 +3773,12 @@ impl PlatformWindow for MacWindow {
             lock.present_mode.detached();
         }
         lock.stop_display_link();
+        if lock
+            .silent_links
+            .needs_new_layer(std::time::Instant::now())
+        {
+            lock.renew_layer();
+        }
         lock.start_display_link(&self.0);
         let armed = lock.frame_source_running() || lock.commit_request.is_pending();
         if armed {
@@ -3879,6 +3942,10 @@ impl PlatformWindow for MacWindow {
         }
         drop(lock);
         schedule_commit_display(&self.0);
+    }
+
+    fn native_view_placements_shown(&self) -> bool {
+        !self.0.lock().deferred_presents.holds_layouts()
     }
 
     fn awaits_presentation(&self) -> bool {
@@ -4836,6 +4903,17 @@ pub(crate) fn refuse_display_links(window: &dyn PlatformWindow) -> Result<()> {
 }
 
 #[cfg(feature = "test-support")]
+pub(crate) fn keep_link_drawables(window: &dyn PlatformWindow, count: usize) -> Result<()> {
+    test_window_state(window)?.lock().kept_link_drawables.0 = count;
+    Ok(())
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn kept_link_drawables(window: &dyn PlatformWindow) -> Result<usize> {
+    Ok(test_window_state(window)?.lock().kept_link_drawables.1.len())
+}
+
+#[cfg(feature = "test-support")]
 pub(crate) fn switch_off_frame_fallback(window: &dyn PlatformWindow) -> Result<()> {
     test_window_state(window)?.lock().frame_fallback_off = true;
     Ok(())
@@ -5175,6 +5253,17 @@ unsafe fn holds_keyboard_input(view: &AnyObject) -> bool {
 }
 
 extern "C" fn handle_key_event(
+    this: &AnyObject,
+    native_event: *mut AnyObject,
+    key_equivalent: bool,
+) -> Bool {
+    let window_state = unsafe { get_window_state(this) };
+    gesture_present::answer_key(&window_state, || {
+        dispatch_key_event(this, native_event, key_equivalent)
+    })
+}
+
+fn dispatch_key_event(
     this: &AnyObject,
     native_event: *mut AnyObject,
     key_equivalent: bool,
@@ -6690,6 +6779,13 @@ fn metal_frame(
         return;
     };
     let metal_frames = metal_frames.clone();
+    #[cfg(feature = "test-support")]
+    if lock.kept_link_drawables.1.len() < lock.kept_link_drawables.0 {
+        lock.kept_link_drawables.1.push(update.drawable());
+        drop(lock);
+        metal_frames.retry_update();
+        return;
+    }
     if layout_writes::in_layout_or_display_callback() || !lock.update_can_draw(&update.drawable()) {
         drop(lock);
         metal_frames.retry_update();
@@ -6728,6 +6824,7 @@ fn metal_frame(
     let used_drawable = !discarded && lock.renderer.set_frame_drawable(None).is_none();
     let paused = metal_frames.end_update(used_drawable, requested || discarded);
     lock.present_mode.note_link_frame(std::time::Instant::now());
+    lock.silent_links.link_frame();
     if paused {
         schedule_link_detach(&mut lock, window_state);
     }
