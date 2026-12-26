@@ -30,7 +30,7 @@ fn the_search_bar_ignores_a_key_held_since_before_it_opened(cx: &mut TestAppCont
         .update(|cx| crate::little_search::open(browser.host.clone(), true, cx))
         .expect("the search bar opens");
     cx.run_until_parked();
-    assert!(!types(bar, cx, "ctrl-alt-k", true));
+    gpui::note_key_repeats(false);
     for modifiers in [Modifiers::control(), Modifiers::none()] {
         let let_go = ModifiersChangedEvent {
             modifiers,
@@ -38,7 +38,9 @@ fn the_search_bar_ignores_a_key_held_since_before_it_opened(cx: &mut TestAppCont
         };
         send(bar, cx, PlatformInput::ModifiersChanged(let_go));
     }
-    assert!(!types(bar, cx, "k", true));
+    for keys in ["k", "ctrl-alt-k", "k"] {
+        assert!(!types(bar, cx, keys, true), "{keys}");
+    }
     assert!(types(bar, cx, "k", false), "a new press types");
     assert!(types(bar, cx, "k", true), "and so do its repeats");
 }
