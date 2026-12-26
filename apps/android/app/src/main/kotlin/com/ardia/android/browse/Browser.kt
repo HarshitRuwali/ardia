@@ -564,6 +564,7 @@ class Browser(
     }
 
     private fun clearPrivateSession() {
+        pictures.forgetPrivate()
         clearPrivateSessionState(downloads.prompts, NightShadeController.of(store))
         com.ardia.android.ui.FaviconCache.privateBrowsingEnded()
         reading.privateBrowsingEnded()
@@ -851,7 +852,7 @@ class Browser(
     internal fun pictureShownPage(ready: () -> Unit) {
         val page = shownPageState.value ?: return ready()
         val picture = scope.launch {
-            val showing = pictures.willShow(page.id)
+            val showing = pictures.willShow(page.id, page.isPrivate)
             pictureOf(page)?.let { pictures.show(page.id, it, showing) }
         }
         scope.launch {
@@ -867,7 +868,10 @@ class Browser(
         val id = page.id
         return scope.launch {
             val started = pictures.imageGeneration
-            val file = pictures.save(id, pictureOf(page) ?: return@launch, started) ?: return@launch
+            val clears = pictures.clears()
+            val picture = pictureOf(page) ?: return@launch
+            if (tab(id) == null) return@launch
+            val file = pictures.save(id, picture, started, clears, page.isPrivate) ?: return@launch
             if (tab(id)?.snapshotFile != file) patch(id, TabPatch(url = null, title = null, faviconUrl = null, themeColor = null, snapshotFile = file, pinnedKey = null))
         }
     }

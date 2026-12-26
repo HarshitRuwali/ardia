@@ -2115,9 +2115,10 @@ longer reached from the GPUI app.
   (106), a held web lock (107) and an IndexedDB lock another page waits for (108). The app host passes it as the `kept_awake` hook, so it covers
   `sleepIfHidden` and `sleepIfUnused`. Sleep Tab from the menu still overrides these, except for a page with a WebRTC call, which it refuses. A live connection counts for as
   long as the page stays open, also after it closed. Uploads, event streams and long fetches have no signal yet
-  (#2050). Chrome's own discards (Memory Saver's timer, memory pressure, a frozen page that keeps growing) ask the same
-  check through `chromium-embedder-discard-veto.patch` (`AskBeforeLinuxDiscards`), and the timer asks again within 10
-  minutes. An extension's `tabs.discard` never asks. Test: `engine/ardiacore-linux/tests/test_kept_awake.py`.
+  (#2050), and a closed WebSocket still counts (#10084). Chrome's own discards ask the same check through
+  `chromium-embedder-discard-veto.patch` (`AskBeforeLinuxDiscards`), and Memory Saver's timer asks again within 10
+  minutes. On Linux that timer is the only one that runs by itself: Chrome's low-memory signal is off by default, and
+  the app turns off the memory check on frozen pages. An extension's `tabs.discard` never asks. Test: `engine/ardiacore-linux/tests/test_kept_awake.py`.
 - **Memory pressure.** Read from PSI, falling back to `MemAvailable`. Power state comes from UPower and
   power-profiles-daemon signals.
 

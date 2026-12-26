@@ -305,6 +305,14 @@ execution environment.
   `cargo` command that can't start them; anything it can't read gets both. The Mac run sets the same `RUSTFLAGS` and `CARGO_INCREMENTAL` as `GPUI macOS (native)`, or nothing in it
   would match. The Ubuntu one links with lld where the GPUI job uses mold, so it still rebuilds. `macos-26` and
   `macos-15` runs build from scratch. Windows runs skip Cargo cache restore because `gpui-windows-v5` lives on Blacksmith in `-tar-v1` / `-tar-zstd-v2` format.
+- An x64 Linux agent run whose command, or a script it names, reaches the Android build gets the finished Arm64 Rust core that
+  `mobile-core.yml` built on `main` from the same sources (`.github/actions/android-core` has its key; `android-release.yml` repeats the list, and a test keeps both equal). The
+  cache can lose it within half an hour, so `main` also uploads a copy for 14 days. Before the command starts,
+  `build-android-core.sh --check` compares it with the sources and a core that doesn't match is removed. That check is stricter than the key on purpose:
+  any change to the root `Cargo.toml` or `Cargo.lock` builds the core again. Such a run sets `ARDIA_MOBILE_PROFILE=mobile-ci`,
+  also when no core was found, so the cache never changes what a command builds; pass `--profile mobile` for the release profile. Keep calling
+  `scripts/mobile/build-android-core.sh --abi arm64-v8a --host` in the command: it takes 5 seconds with that core and about
+  two minutes without. `film-android` needs an x86_64 core, which `main` doesn't build (#17592).
 
 ## Cost
 
