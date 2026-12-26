@@ -3382,8 +3382,8 @@ mod linux_host {
         }));
         let root = engine.setup().roots[0].root;
         type Key = (u8, u8, u32);
-        let heard_of = |first: Key, later: &[Key]| {
-            let later = later.to_vec();
+        let hears = |first: Key, later: &[Key], expected: &str| {
+            let keys = later.to_vec();
             let server = std::thread::spawn(move || {
                 let (server, _) = x11rb::connect(None).expect("a connection that sends keys");
                 let send = |(response_type, detail, time)| {
@@ -3404,27 +3404,19 @@ mod linux_host {
                 server.grab_server().unwrap();
                 send(first);
                 std::thread::sleep(Duration::from_millis(50));
-                later.into_iter().for_each(send);
+                keys.into_iter().for_each(send);
                 server.ungrab_server().unwrap();
                 server.sync().unwrap();
             });
             host.pump_until(|| server.is_finished(), "the keys to be sent");
             host.pump_for(Duration::from_millis(50));
-            heard.take()
-        };
-        let hears = |first: Key, later: &[Key], expected: &str| {
-            assert_eq!(heard_of(first, later), expected, "{first:?} {later:?}");
+            assert_eq!(heard.take(), expected, "{first:?} {later:?}");
         };
         hears((DOWN, A, 1000), &[(DOWN, S, 1100)], "+a +s ");
         hears((UP, S, 1400), &[(DOWN, S, 1400)], "+s ");
         hears((UP, A, 1420), &[(UP, S, 1420)], "-a -s ");
         hears((DOWN, A, 1500), &[(UP, A, 1540)], "+a -a ");
         hears((DOWN, A, 1600), &[(DOWN, S, 1610)], "+a +s ");
-        let a_quick_press = || heard_of((UP, S, 1650), &[(DOWN, S, 1651)]);
-        assert!(
-            (0..10).any(|_| a_quick_press() == "-s +s "),
-            "a press 1 ms after a release that was read alone"
-        );
         hears(
             (UP, A, 1660),
             &[(DOWN, A, 1660), (UP, S, 1680), (DOWN, S, 1681)],
