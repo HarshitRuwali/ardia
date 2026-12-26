@@ -1,9 +1,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui::{
-    Context, InteractiveElement, KeyDownEvent, KeyUpEvent, Subscription, Task, Window,
-};
+use gpui::{Context, InteractiveElement, KeyDownEvent, KeyUpEvent, Subscription, Task, Window};
 
 use super::SettingsWindowView;
 use crate::keybindings::CloseWhenReleased;
@@ -52,12 +50,7 @@ impl SettingsWindowView {
         });
     }
 
-    fn note_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
+    fn note_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if !(keystroke.modifiers.platform || keystroke.modifiers.control) {
             self.away = false;
@@ -67,12 +60,7 @@ impl SettingsWindowView {
         }
     }
 
-    fn key_released(
-        &mut self,
-        event: &KeyUpEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn key_released(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let other_key = self.held_keys.others.remove(&event.keystroke.key);
         if !other_key && self.held_keys.closing.take().is_some() {
             self.run_command("closeTab", window, cx);
