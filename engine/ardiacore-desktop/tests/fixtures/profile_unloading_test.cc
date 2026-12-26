@@ -83,10 +83,18 @@ struct World {
   }
   void RunTasks() { base::SingleThreadTaskRunner::GetCurrentDefault()->RunImmediate(); }
   Profile* Loaded() { return process.manager->GetProfileByPath(base::FilePath("/profiles/Work")); }
-  void Wake(Profile** woken, int* answers, const char* name = "Work") {
-    ResolveDesktopProfile(name, true, base::BindOnce([](Profile** out, int* count, Profile* profile) {
+  void Request(Profile** found, int* answers, const char* name = "Work") {
+    ResolveDesktopProfile(name, name[0] == '@', base::BindOnce([](Profile** out, int* count, Profile* profile) {
                             *out = profile;
                             ++*count;
+                          }, found, answers));
+  }
+  void Wake(Profile** woken, int* answers) {
+    ResolveDesktopProfile("Work", false, base::BindOnce([](Profile** out, int* count, Profile* profile) {
+                            *out = profile;
+                            FinishDesktopProfileLoad(base::BindOnce([](int* loaded, base::DictValue answer) {
+                                                       *loaded += !answer.FindString("error");
+                                                     }, count), {}, profile);
                           }, woken, answers));
   }
 
@@ -360,6 +368,20 @@ void AWakeBeforeTheProfileIsGoneKeepsIt() {
   assert(!w.Loaded());
 }
 
+void ARequestThatOpensNothingLetsTheProfileGo() {
+  World w;
+  content::WebContents* page = w.Tab("page");
+  page->discarded = page->history_saved = true;
+  assert(w.core.UnloadTabKeepingHistory(page) && w.Unload() == "pending");
+  Profile* found = nullptr;
+  int answers = 0;
+  w.Request(&found, &answers);
+  assert(answers == 1 && found == w.work);
+  w.CloseWindows();
+  w.RunTasks();
+  assert(!w.Loaded());
+}
+
 void AWokenProfileUnloadsAgain() {
   World w;
   content::WebContents* page = w.Tab("page");
@@ -397,7 +419,7 @@ void AWakeWhileTheProfileIsBeingDestroyedWaitsForIt() {
   Profile* also = nullptr;
   int answers = 0;
   w.Wake(&woken, &answers);
-  w.Wake(&also, &answers, "@Work");
+  w.Request(&also, &answers, "@Work");
   w.RunTasks();
   assert(answers == 0 && w.process.manager->loads == 1);
   w.process.manager->FinishDestroying();
@@ -448,6 +470,7 @@ int main() {
   OnlyARegularLoadedProfileUnloads();
   OnlyASleepingBoundTabWithSavedHistoryUnloads();
   AWakeBeforeTheProfileIsGoneKeepsIt();
+  ARequestThatOpensNothingLetsTheProfileGo();
   AWokenProfileUnloadsAgain();
   DeletingAWokenProfileLetsItGo();
   AWakeWhileTheProfileIsBeingDestroyedWaitsForIt();

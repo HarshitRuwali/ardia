@@ -302,7 +302,6 @@ void ResolveDesktopProfile(std::string_view name,
       session_name.empty() ? std::string(name) : std::move(session_name),
       parsed->off_the_record, create_otr_if_needed, std::move(done));
   if (Profile* loaded = manager->GetProfileByPath(path)) {
-    KeepLeavingDesktopProfile(loaded);
     std::move(finish).Run(loaded);
     return;
   }
@@ -583,6 +582,7 @@ void FinishDesktopProfileLoad(
     std::move(done).Run(ErrorDict("the profile did not load"));
     return;
   }
+  KeepLeavingDesktopProfile(profile);
   std::move(done).Run(OkDict());
 }
 

@@ -2294,6 +2294,10 @@ base::FilePath DesktopProfilePath(ProfileManager*, const ParsedDesktopProfile& p
 
 Profile* g_resolved_profile = nullptr;
 std::vector<std::string> g_resolve_calls;
+std::vector<Profile*> g_kept_profiles;
+void KeepLeavingDesktopProfile(Profile* profile) {
+  g_kept_profiles.push_back(profile);
+}
 void ResolveDesktopProfile(std::string_view name,
                            bool create_otr_if_needed,
                            DesktopProfileCallback done,
@@ -2575,6 +2579,7 @@ int main() {
     load.Set("profile", "Work");
     assert(run(load).FindBool("ok") == true);
     assert(g_resolve_calls.back() == "Work");
+    assert(g_kept_profiles == std::vector<Profile*>{&regular});
 
     base::DictValue load_private;
     load_private.Set("op", "load");
@@ -2612,6 +2617,7 @@ int main() {
     const base::DictValue fetched = run(ok_icon);
     assert(fetched.FindBool("bytes") == true);
     assert(*fetched.FindString("data") == "AQID");
+    assert(g_kept_profiles.size() == 1);
     assert(g_icon_fetches.size() == 1);
     assert(g_icon_fetches[0].second == network::SimpleURLLoader::kMaxBoundedStringDownloadSize);
 

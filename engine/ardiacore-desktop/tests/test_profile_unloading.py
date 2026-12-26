@@ -40,6 +40,7 @@ class ProfileUnloadingTests(unittest.TestCase):
                 'namespace ardia::desktop {',
                 function_body('ac_desktop_profile_ops.cc', 'void ResolveDesktopProfile(').replace(
                     'auto finish = ', 'DesktopProfileCallback finish = '),
+                function_body('ac_desktop_profile_ops.cc', 'void FinishDesktopProfileLoad('),
                 function_body('ac_desktop_host_core.cc', 'bool DesktopHostCore::UnloadTabKeepingHistory('),
                 function_body('ac_desktop_host_core.cc', 'void DesktopHostCore::HandleTabRemoved('),
                 '}', '']))

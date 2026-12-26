@@ -556,6 +556,19 @@ struct DesktopPrivateSessions {
   bool IsEnding(Profile*) const { return false; }
   void Open(const std::string&, Profile* original, DesktopProfileCallback opened) { std::move(opened).Run(original); }
 };
+using DesktopProfileOpReply = base::OnceCallback<void(base::DictValue)>;
+inline base::DictValue OkDict() {
+  base::DictValue ok;
+  ok.Set("ok", true);
+  return ok;
+}
+inline base::DictValue ErrorDict(std::string error) {
+  base::DictValue failed;
+  failed.Set("error", std::move(error));
+  return failed;
+}
+void FinishDesktopProfileLoad(DesktopProfileOpReply done, base::RepeatingCallback<bool()> is_shutting_down,
+                              Profile* profile);
 void ResolveDesktopProfile(std::string_view name, bool create_otr_if_needed, DesktopProfileCallback done,
                            ProfileDirectoryFn directory = {}, std::string session_name = {});
 }

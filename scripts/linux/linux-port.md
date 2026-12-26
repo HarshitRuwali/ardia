@@ -466,11 +466,12 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     `kept_awake` gives (a live connection, a web lock or an IndexedDB lock, #15830), and for two macOS doesn't check: a
     download Chrome blocked that hasn't finished, and an open native-messaging port. A port held by a
     background page can't be told apart, so such a page with the `nativeMessaging` permission keeps the profile too.
-  - A New Tab nobody used doesn't keep a profile for not being a web page; every other reason still counts for it. The engine
-    creates every tab visible, so the pages of a profile no window shows are marked hidden before Chrome is asked.
-  - A profile opened again before it is gone stays loaded, held until a window of it opens or the app unloads it
-    again, which takes another full idle delay. For one that is already being destroyed, Chromium queues the load until
-    it is gone (`ProfileManager::CreateProfileAsync`), so two `Profile` objects never share a folder.
+  - A New Tab nobody used doesn't keep a profile for not being a web page; every other reason still counts for it. The
+    engine creates every tab visible, so the pages of a profile no window shows are marked hidden before Chrome is asked.
+  - A profile the app loads again (`load`) before it is gone stays loaded, held until a window of it opens or the app
+    unloads it again, which takes another full idle delay. A request that opens nothing, such as an icon, doesn't hold
+    it. For one that is already being destroyed, Chromium queues the load until it is gone
+    (`ProfileManager::CreateProfileAsync`), so two `Profile` objects never share a folder.
   - Test: `engine/ardiacore-desktop/tests/test_profile_unloading.py`. Windows doesn't route these ops yet (#13142).
 - **The window's active engine profile.** The Linux shell tells the host which engine profile the window shows
   (`ArdiaShell.setActiveProfile`, sent by `watchActiveProfile` in `hostWindowProfiles.ts` whenever the window's engine
