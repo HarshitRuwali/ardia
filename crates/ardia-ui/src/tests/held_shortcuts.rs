@@ -19,6 +19,10 @@ fn key(
         is_held,
         prefer_character_input: false,
     };
+    press(window, cx, event)
+}
+
+fn press(window: AnyWindowHandle, cx: &mut TestAppContext, event: KeyDownEvent) -> bool {
     let left = window
         .update(cx, |_, window, cx| {
             window
@@ -84,4 +88,22 @@ fn the_search_bar_ignores_a_key_held_since_before_it_opened(cx: &mut TestAppCont
     assert!(!key(bar, cx, "k", true));
     assert!(key(bar, cx, "k", false), "a new press types");
     assert!(key(bar, cx, "k", true), "and so do its repeats");
+}
+
+#[gpui::test]
+fn a_held_character_that_shares_the_shortcuts_keys_keeps_typing(cx: &mut TestAppContext) {
+    let browser = Browser::open_on(cx, Platform::Windows);
+    rebound(&browser, cx, &[("searchWithLittleArdia", Some("⌥⌘Q"))]);
+    browser.run(cx, "focusCommandBar");
+    browser.redraw(cx);
+    toggles(&browser);
+    for is_held in [false, true, true] {
+        let typed = KeyDownEvent {
+            keystroke: Keystroke::parse("ctrl-alt-q->@").expect("keys"),
+            is_held,
+            prefer_character_input: true,
+        };
+        assert!(press(browser.handle.into(), cx, typed), "held {is_held}");
+    }
+    assert_eq!(toggles(&browser), 0);
 }

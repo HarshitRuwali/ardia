@@ -771,6 +771,7 @@ impl X11Client {
         loop {
             let mut events = Vec::new();
             let mut windows_to_refresh = HashSet::new();
+            self.0.borrow_mut().fast_key_repeats.forget_dispatched();
 
             let mut last_key_release = None;
 

@@ -1,5 +1,5 @@
 use ardia_state::commands::Command;
-use gpui::{AnyWindowHandle, App, Subscription};
+use gpui::{AnyWindowHandle, App, InputPreference, Subscription};
 
 use crate::keybindings::RunCommand;
 
@@ -9,7 +9,7 @@ pub fn runs_once_per_press(id: &str) -> bool {
 
 pub fn ignore_repeats_of_toggles(cx: &mut App) {
     cx.intercept_keystrokes(|event, _, cx| {
-        if !event.is_held {
+        if !event.is_held || event.input_preference == InputPreference::CharacterInput {
             return;
         }
         let pressed = std::slice::from_ref(&event.keystroke);

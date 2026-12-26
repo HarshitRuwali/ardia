@@ -182,8 +182,13 @@ fn take(connection: &RustConnection, root: Window, (keycode, mods): (Keycode, u1
             return false;
         }
     }
-    PAGE_PRESSES.key_is_up();
     true
+}
+
+fn note_key_up(role: HotKeyRole) {
+    if role == HotKeyRole::Search {
+        PAGE_PRESSES.key_is_up();
+    }
 }
 
 fn is_down(connection: &RustConnection, keycode: Keycode) -> bool {
@@ -210,22 +215,31 @@ fn hear_releases(connection: &RustConnection, root: Window, hear: bool) -> bool 
             .is_some_and(|cookie| cookie.check().is_ok())
 }
 
+enum Handover {
+    Taken,
+    Refused,
+    HeldAgain,
+}
+
 fn take_waiting(
     grabs: &mut Vec<Grab>,
     released: u32,
-    mut take: impl FnMut(Grab) -> bool,
+    mut take: impl FnMut(Grab) -> Handover,
 ) -> Vec<Grab> {
     let mut refused = Vec::new();
     grabs.retain_mut(|grab| {
         if !grab.waits_for_release || u32::from(grab.keycode) != released {
             return true;
         }
-        grab.waits_for_release = false;
-        let taken = take(*grab);
-        if !taken {
-            refused.push(*grab);
+        match take(*grab) {
+            Handover::Taken => grab.waits_for_release = false,
+            Handover::HeldAgain => {}
+            Handover::Refused => {
+                refused.push(*grab);
+                return false;
+            }
         }
-        taken
+        true
     });
     refused
 }
@@ -238,7 +252,14 @@ fn grab_released_keys(
 ) -> Vec<Grab> {
     let mut grabs = grabs.lock().unwrap_or_else(PoisonError::into_inner);
     let refused = take_waiting(&mut grabs, keycode, |grab| {
-        take(connection, root, (grab.keycode, grab.mods))
+        note_key_up(grab.role);
+        if is_down(connection, grab.keycode) {
+            Handover::HeldAgain
+        } else if take(connection, root, (grab.keycode, grab.mods)) {
+            Handover::Taken
+        } else {
+            Handover::Refused
+        }
     });
     if !grabs.iter().any(|grab| grab.waits_for_release) {
         hear_releases(connection, root, false);
@@ -310,8 +331,11 @@ impl GlobalShortcut for X11 {
         let waits_for_release = is_down(&self.connection, keycode)
             && hear_releases(&self.connection, self.root, true)
             && is_down(&self.connection, keycode);
-        if !waits_for_release && !take(&self.connection, self.root, (keycode, mods)) {
-            return None;
+        if !waits_for_release {
+            note_key_up(role);
+            if !take(&self.connection, self.root, (keycode, mods)) {
+                return None;
+            }
         }
         self.next += 1;
         let ticket = self.next;
@@ -390,8 +414,8 @@ fn listen(
 #[cfg(test)]
 mod tests {
     use super::{
-        ALT, CONTROL, Grab, HeldKeys, LOCK, NUM_LOCK, SHIFT, SUPER, find_keycode, grabbed,
-        grabs_on, keyboard_mapping_changed, physically_taken, take_waiting, x_modifiers,
+        ALT, CONTROL, Grab, Handover, HeldKeys, LOCK, NUM_LOCK, SHIFT, SUPER, find_keycode,
+        grabbed, grabs_on, keyboard_mapping_changed, physically_taken, take_waiting, x_modifiers,
     };
     use crate::global_hotkey::search::HotKeyRole;
     use crate::global_hotkey::{MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT};
@@ -622,7 +646,9 @@ mod tests {
                         self.hears_release();
                     }
                     let refused =
-                        take_waiting(&mut self.grabs.lock().unwrap(), u32::from(K), |_| true);
+                        take_waiting(&mut self.grabs.lock().unwrap(), u32::from(K), |_| {
+                            Handover::Taken
+                        });
                     assert!(refused.is_empty());
                 }
                 Step::Repeat if self.key => {
@@ -668,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_released_key_is_grabbed_and_a_refused_one_is_dropped() {
+    fn only_the_released_key_is_grabbed_and_only_while_it_stays_up() {
         let grab = |ticket, keycode, waits_for_release| Grab {
             ticket,
             role: HotKeyRole::Search,
@@ -676,18 +702,21 @@ mod tests {
             mods: CONTROL,
             waits_for_release,
         };
-        let waiting = vec![grab(1, K, true), grab(2, 44, true), grab(3, K, false)];
-        for taken in [true, false] {
-            let mut grabs = waiting.clone();
-            let mut asked = Vec::new();
-            let refused = take_waiting(&mut grabs, u32::from(K), |grab| {
-                asked.push(grab.ticket);
-                taken
+        let others = [grab(2, 44, true), grab(3, K, false)];
+        for (handover, left, refused) in [
+            (Handover::Taken, Some(grab(1, K, false)), 0),
+            (Handover::HeldAgain, Some(grab(1, K, true)), 0),
+            (Handover::Refused, None, 1),
+        ] {
+            let mut grabs = vec![grab(1, K, true), others[0], others[1]];
+            let mut handover = Some(handover);
+            let dropped = take_waiting(&mut grabs, u32::from(K), |asked| {
+                assert_eq!(asked.ticket, 1);
+                handover.take().expect("asked once")
             });
-            assert_eq!(asked, [1]);
-            assert_eq!(refused.len(), usize::from(!taken));
-            assert_eq!(grabs.contains(&grab(1, K, false)), taken);
-            assert!(grabs.contains(&waiting[1]) && grabs.contains(&waiting[2]));
+            assert_eq!(dropped.len(), refused);
+            let expected: Vec<Grab> = left.into_iter().chain(others).collect();
+            assert_eq!(grabs, expected);
         }
     }
 

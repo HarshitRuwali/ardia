@@ -23,13 +23,14 @@ impl KeyRepeats {
 
     pub(crate) fn pressed(&mut self, event: &KeyPressEvent) {
         let press = key_time(event);
-        if self.released.take() != Some(press) {
-            return;
+        if self.released.take() == Some(press) {
+            self.repeats.push_back(press);
         }
-        if self.repeats.len() == REMEMBERED {
-            self.repeats.pop_front();
-        }
-        self.repeats.push_back(press);
+    }
+
+    pub(crate) fn forget_dispatched(&mut self) {
+        let old = self.repeats.len().saturating_sub(REMEMBERED);
+        self.repeats.drain(..old);
     }
 
     pub(crate) fn is_repeat(&self, event: &KeyPressEvent) -> bool {
@@ -136,7 +137,26 @@ mod tests {
             repeats.released(&key(K, time));
             repeats.pressed(&key(K, time));
             assert!(repeats.is_repeat(&key(K, time)));
+            repeats.forget_dispatched();
         }
         assert_eq!(repeats.repeats.len(), REMEMBERED);
+    }
+
+    #[test]
+    fn repeats_that_pile_up_while_nothing_is_dispatched_stay_repeats() {
+        let mut repeats = KeyRepeats::default();
+        let piled_up = 1..=4 * REMEMBERED as Timestamp;
+        for time in piled_up.clone() {
+            repeats.released(&key(K, time));
+            repeats.pressed(&key(K, time));
+        }
+        assert!(
+            piled_up
+                .clone()
+                .all(|time| repeats.is_repeat(&key(K, time)))
+        );
+        repeats.forget_dispatched();
+        assert!(!repeats.is_repeat(&key(K, 1)));
+        assert!(repeats.is_repeat(&key(K, *piled_up.end())));
     }
 }
