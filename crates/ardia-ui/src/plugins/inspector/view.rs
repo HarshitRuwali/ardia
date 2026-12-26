@@ -3,7 +3,7 @@ use std::time::Duration;
 use ardia_shell::ConsoleLevel;
 use gpui::{
     AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    SharedString, Styled, Task, Window, div, px,
 };
 
 use super::model::{
@@ -25,6 +25,7 @@ pub struct PluginInspectorView {
     hovered: Option<u64>,
     inspection: inspection::Inspection,
     lights: Option<gpui::Point<gpui::Pixels>>,
+    scroll: gpui::ScrollHandle,
     _refresh: Task<()>,
 }
 
@@ -50,6 +51,7 @@ impl PluginInspectorView {
             hovered: None,
             inspection: inspection::state(),
             lights: None,
+            scroll: gpui::ScrollHandle::new(),
             _refresh: refresh,
         };
         view.snapshot = collect(cx);
@@ -417,15 +419,15 @@ fn plugin_card(
 impl Render for PluginInspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.place_lights(window);
-        let p = &crate::alert::default_palette(window.appearance());
+        let look = crate::look::Look::new(
+            &ardia_state::BrowserState::default(),
+            "",
+            window.appearance(),
+        );
+        let p = &look.p;
         let banner = self.snapshot.safe_mode.clone();
         let latched = self.snapshot.latched || banner.is_some();
         let header = div()
-            .debug_selector(|| "inspector-titlebar".into())
-            .flex_none()
-            .h(crate::scale::px(crate::settings::TITLEBAR))
-            .pl(title_inset())
-            .pr(px(space::XL))
             .flex()
             .flex_row()
             .items_center()
@@ -434,8 +436,6 @@ impl Render for PluginInspectorView {
                 div()
                     .debug_selector(|| "inspector-title".into())
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
                     .text_size(px(crate::primitives::tokens::type_size::title()))
                     .text_color(p.text)
                     .child(crate::i18n::t("Plugin Inspector")),
@@ -490,16 +490,10 @@ impl Render for PluginInspectorView {
             .collect();
         let empty = cards.is_empty();
         let body = div()
-            .id("plugin-inspector")
-            .debug_selector(|| "inspector-body".into())
-            .flex_1()
-            .min_h_0()
             .flex()
             .flex_col()
             .gap(px(space::ML))
-            .px(px(space::XL))
-            .pb(px(space::XL))
-            .overflow_y_scroll()
+            .child(header)
             .children(self.inspection.picking.then(|| {
                 line(
                     "Click a control in a regular browser window to inspect its slot.",
@@ -576,26 +570,15 @@ impl Render for PluginInspectorView {
             }))
             .children(empty.then(|| line("No Plugins v3 plugins are installed.", p.text_secondary)))
             .children(cards);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(p.panel)
-            .child(header)
-            .child(body)
-    }
-}
-
-pub fn title_inset() -> gpui::Pixels {
-    match crate::window::caption_buttons::platform() {
-        ardia_state::shortcuts::Platform::Mac => {
-            crate::scale::px(crate::primitives::theme_bridge::mac_traffic_lights_end(
-                ardia_theme::layout::lights::SETTINGS_CENTER[0],
-                space::L,
-            ))
-        }
-        ardia_state::shortcuts::Platform::Linux | ardia_state::shortcuts::Platform::Windows => {
-            px(space::XL)
-        }
+        div().size_full().flex().flex_col().bg(p.panel).child(
+            crate::primitives::sheets::window_scroll_body(
+                "plugin-inspector",
+                space::XL,
+                &self.scroll,
+                p.panel,
+                look.high_contrast,
+                body,
+            ),
+        )
     }
 }

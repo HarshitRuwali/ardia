@@ -250,63 +250,64 @@ fn the_inspector_window_closes_without_leaving_a_highlight_behind(cx: &mut TestA
 
 const INTERFACE_SCALES: [f32; 3] = [0.8, 1.0, 1.5];
 
+fn lights_bottom() -> Pixels {
+    use crate::primitives::theme_bridge::{TRAFFIC_LIGHT_BUTTON, traffic_light_origin};
+    traffic_light_origin(ardia_theme::layout::lights::SETTINGS_CENTER).y
+        + gpui::px(TRAFFIC_LIGHT_BUTTON)
+}
+
 fn title_layout(
     cx: &mut TestAppContext,
     platform: ardia_state::shortcuts::Platform,
     scale: f32,
-) -> (Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>) {
+) -> (Bounds<Pixels>, Bounds<Pixels>, Pixels) {
     crate::window::caption_buttons::draw_as(Some(platform));
     crate::scale::set(scale);
     let (_fake, _view, mut visual, handle) = open(cx);
     let title = bounds(&mut visual, "inspector-title");
-    let titlebar = bounds(&mut visual, "inspector-titlebar");
-    let body = bounds(&mut visual, "inspector-body");
+    let body = bounds(&mut visual, "plugin-inspector");
+    let lights = lights_bottom();
     cx.update(|cx| assert!(handle.dispose(cx)));
     crate::scale::set(1.0);
     crate::window::caption_buttons::draw_as(None);
-    (title, titlebar, body)
+    (title, body, lights)
 }
 
 #[gpui::test]
-fn on_mac_the_title_clears_the_traffic_lights_and_shares_their_row(cx: &mut TestAppContext) {
-    use crate::primitives::theme_bridge::{TRAFFIC_LIGHT_BUTTON, traffic_light_origin};
-    use crate::window::caption_buttons::LIGHT_PITCH;
-    use ardia_theme::layout::lights::SETTINGS_CENTER;
-
+fn on_mac_the_title_and_the_scrolling_body_start_below_the_traffic_lights(cx: &mut TestAppContext) {
     for scale in INTERFACE_SCALES {
-        let (title, titlebar, body) =
-            title_layout(cx, ardia_state::shortcuts::Platform::Mac, scale);
-        crate::scale::set(scale);
-        let lights = traffic_light_origin(SETTINGS_CENTER);
-        crate::scale::set(1.0);
-        let lights_right = lights.x + gpui::px(2.0 * LIGHT_PITCH + TRAFFIC_LIGHT_BUTTON);
-        let lights_middle = lights.y + gpui::px(TRAFFIC_LIGHT_BUTTON / 2.0);
+        let (title, body, lights) = title_layout(cx, ardia_state::shortcuts::Platform::Mac, scale);
         assert!(
-            title.left() > lights_right,
-            "at {scale}x the title starts at {:?}, lights end at {lights_right:?}",
-            title.left()
+            title.top() >= lights,
+            "at {scale}x the title starts at {:?}, lights end at {lights:?}",
+            title.top()
         );
         assert!(
-            (titlebar.center().y - lights_middle).abs() <= gpui::px(1.0),
-            "at {scale}x the titlebar row is centered at {:?}, lights at {lights_middle:?}",
-            titlebar.center().y
+            body.top() >= lights,
+            "at {scale}x the scrolling body starts at {:?}, lights end at {lights:?}",
+            body.top()
         );
-        assert!(body.top() >= titlebar.bottom(), "{scale}x");
     }
 }
 
 #[gpui::test]
-fn without_traffic_lights_the_title_keeps_the_content_margin(cx: &mut TestAppContext) {
+fn on_every_platform_the_title_keeps_the_scaled_content_margin(cx: &mut TestAppContext) {
     use crate::primitives::tokens::space;
 
     for platform in [
+        ardia_state::shortcuts::Platform::Mac,
         ardia_state::shortcuts::Platform::Linux,
         ardia_state::shortcuts::Platform::Windows,
     ] {
         for scale in INTERFACE_SCALES {
-            let (title, titlebar, body) = title_layout(cx, platform, scale);
-            assert_eq!(title.left(), gpui::px(space::XL), "{platform:?} {scale}x");
-            assert!(body.top() >= titlebar.bottom(), "{platform:?} {scale}x");
+            let (title, body, _) = title_layout(cx, platform, scale);
+            let margin = gpui::px(space::XL * scale);
+            assert!(
+                (title.left() - margin).abs() <= gpui::px(0.5),
+                "{platform:?} {scale}x: the title starts at {:?}, the margin is {margin:?}",
+                title.left()
+            );
+            assert!(title.top() >= body.top(), "{platform:?} {scale}x");
         }
     }
 }
@@ -323,16 +324,19 @@ fn the_traffic_lights_follow_an_interface_scale_change_in_the_open_window(cx: &m
 
     crate::scale::set(1.5);
     let at_one_and_a_half = traffic_light_origin(SETTINGS_CENTER);
+    let lights = lights_bottom();
     visual.update(|window, _| window.refresh());
     visual.run_until_parked();
     let placed = visual.read(|cx| view.read(cx).lights());
-    let titlebar = bounds(&mut visual, "inspector-titlebar");
+    let body = bounds(&mut visual, "plugin-inspector");
     crate::scale::set(1.0);
     cx.update(|cx| assert!(handle.dispose(cx)));
 
     assert_ne!(at_one, at_one_and_a_half);
     assert_eq!(placed, Some(at_one_and_a_half));
-    let lights_middle =
-        at_one_and_a_half.y + gpui::px(crate::primitives::theme_bridge::TRAFFIC_LIGHT_BUTTON / 2.0);
-    assert!((titlebar.center().y - lights_middle).abs() <= gpui::px(1.0));
+    assert!(
+        body.top() >= lights,
+        "body at {:?}, lights end at {lights:?}",
+        body.top()
+    );
 }
