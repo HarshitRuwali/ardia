@@ -1,5 +1,6 @@
 pub mod add_extension;
 pub mod automations;
+pub(crate) mod close_key;
 mod confirmations;
 pub mod containers;
 pub mod data;
@@ -193,6 +194,8 @@ pub struct SettingsWindowView {
     pub(crate) sections: section_telemetry::SectionsSeen,
     reported_pane: Option<&'static str>,
     pub(crate) recording: Option<SharedString>,
+    held_key: Option<close_key::HeldKey>,
+    other_keys_down: std::collections::HashSet<String>,
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
     pub(crate) scale_menu: bool,
@@ -362,6 +365,7 @@ impl SettingsWindowView {
                 }
                 this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
+                    this.forget_held_keys();
                     this.stop_recording(cx);
                     this.close_menus_left_open(window, cx);
                 } else {
@@ -423,6 +427,8 @@ impl SettingsWindowView {
             sections: section_telemetry::SectionsSeen::new(section_telemetry::claim_open_asked()),
             reported_pane: None,
             recording: None,
+            held_key: None,
+            other_keys_down: Default::default(),
             sync_status,
             sync: sync_sheets::SyncUi::default(),
             scale_menu: false,
@@ -1746,6 +1752,7 @@ impl SettingsWindowView {
                     });
                     view.recording = None;
                     view.interceptor = None;
+                    view.hold_recorded_key(cx);
                     view.state = crate::store_link::utility_snapshot(view.host.store());
                     if let Some(before) = before
                         && before != view.hide_tabs_keys_here(&id).flatten()
@@ -1794,6 +1801,7 @@ impl SettingsWindowView {
             let _ = view.update(cx, |view, cx| {
                 view.key_searching = false;
                 view.interceptor = None;
+                view.hold_recorded_key(cx);
                 view.shortcut_query = keys.clone();
                 view.keyword_settle = None;
                 view.shortcut_search
@@ -2705,6 +2713,7 @@ impl SettingsWindowView {
                 view.away = false;
             }))
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, _| {
+                view.note_key_down(event);
                 let held = event.keystroke.modifiers;
                 if !(held.platform || held.control) {
                     view.away = false;
@@ -2720,6 +2729,8 @@ impl SettingsWindowView {
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
             .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(Self::close_when_released))
+            .capture_key_up(cx.listener(Self::key_released))
             .when(self.recording.is_some(), |this| {
                 this.capture_any_mouse_down(cx.listener(
                     |view, event: &gpui::MouseDownEvent, _, cx| {

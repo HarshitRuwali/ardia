@@ -430,6 +430,7 @@ mod linux_host {
         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
         a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
+        a_held_key_comes_up_once(&host, &platform, &engine);
         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
             assert!(
@@ -2745,6 +2746,39 @@ mod linux_host {
             .unwrap()
             .value32()
             .and_then(|mut values| values.next())
+    }
+
+    fn a_held_key_comes_up_once(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        const A: u8 = 38;
+        let (window, xid) = open_window(platform, 49);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let downs = Rc::new(Cell::new(0));
+        let ups = Rc::new(Cell::new(0));
+        window.on_input(Box::new({
+            let (downs, ups) = (downs.clone(), ups.clone());
+            move |input| {
+                match input {
+                    PlatformInput::KeyDown(_) => downs.set(downs.get() + 1),
+                    PlatformInput::KeyUp(_) => ups.set(ups.get() + 1),
+                    _ => {}
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        focus_window(host, engine, xid);
+        fake_pointer(engine, xproto::KEY_PRESS_EVENT, A, None);
+        host.pump_until(|| downs.get() > 30, "a held key to repeat");
+        assert_eq!(ups.get(), 0, "a held key's repeats are not releases");
+        fake_pointer(engine, xproto::KEY_RELEASE_EVENT, A, None);
+        host.pump_until(|| ups.get() > 0, "the key to come up");
+        host.pump_for(Duration::from_millis(100));
+        assert_eq!(ups.get(), 1);
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
     }
 
     fn focus_window(host: &PollLoop, engine: &RustConnection, xid: xproto::Window) {

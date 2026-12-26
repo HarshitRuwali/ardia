@@ -1,0 +1,696 @@
+diff --git a/crates/ardia-ui/src/keybindings.rs b/crates/ardia-ui/src/keybindings.rs
+index 592fca325b..703c4d258b 100644
+--- a/crates/ardia-ui/src/keybindings.rs
++++ b/crates/ardia-ui/src/keybindings.rs
+@@ -27,7 +27,7 @@ pub struct RunReservedCommand {
+     pub id: SharedString,
+ }
+ 
+-actions!(ardia_ui, [Dismiss]);
++actions!(ardia_ui, [Dismiss, CloseWhenReleased]);
+ 
+ pub const APP_CONTEXT: &str = "ArdiaWindow";
+ pub const BROWSER_CONTEXT: &str = "BrowserWindow";
+@@ -539,15 +539,24 @@ fn contexts_for(id: &str) -> &'static [&'static str] {
+     }
+ }
+ 
++fn closes_settings_on(platform: Platform, id: &str) -> bool {
++    !platform.is_mac() && id == Command::CloseTab.id()
++}
++
+ fn predicates() -> Vec<(&'static str, Rc<KeyBindingContextPredicate>)> {
+-    [APP_CONTEXT, BROWSER_CONTEXT, LITTLE_CONTEXT]
+-        .into_iter()
+-        .filter_map(|name| {
+-            KeyBindingContextPredicate::parse(name)
+-                .ok()
+-                .map(|predicate| (name, Rc::new(predicate)))
+-        })
+-        .collect()
++    [
++        APP_CONTEXT,
++        BROWSER_CONTEXT,
++        LITTLE_CONTEXT,
++        SETTINGS_CONTEXT,
++    ]
++    .into_iter()
++    .filter_map(|name| {
++        KeyBindingContextPredicate::parse(name)
++            .ok()
++            .map(|predicate| (name, Rc::new(predicate)))
++    })
++    .collect()
+ }
+ 
+ pub fn command_bindings(
+@@ -572,11 +581,12 @@ fn command_bindings_on(
+         if handled_by_platform_on(platform, &source.id) {
+             continue;
+         }
+-        for name in contexts_for(&source.id) {
++        let in_settings = closes_settings_on(platform, &source.id).then_some(&SETTINGS_CONTEXT);
++        for name in contexts_for(&source.id).iter().chain(in_settings) {
+             let Some((_, predicate)) = predicates.iter().find(|(known, _)| known == name) else {
+                 continue;
+             };
+-            let page_scoped = *name != APP_CONTEXT;
++            let page_scoped = !matches!(*name, APP_CONTEXT | SETTINGS_CONTEXT);
+             let switcher = matches!(source.id.as_str(), SWITCHER_FORWARD | SWITCHER_BACKWARD);
+             let over_full_page = RESERVED_OVER_A_FULL_SCREEN_PAGE.contains(&source.id.as_str());
+             let mut bound: Vec<String> = Vec::new();
+@@ -630,11 +640,12 @@ fn command_bindings_on(
+                         load(Box::new(RunCommand::new(source.id.clone())), full, &mut out);
+                     }
+                 } else {
+-                    load(
+-                        action_for_on(platform, &source.id),
+-                        Rc::clone(predicate),
+-                        &mut out,
+-                    );
++                    let action = if *name == SETTINGS_CONTEXT {
++                        Box::new(CloseWhenReleased)
++                    } else {
++                        action_for_on(platform, &source.id)
++                    };
++                    load(action, Rc::clone(predicate), &mut out);
+                     if page_scoped
+                         && over_full_page
+                         && let Some(full) = scoped(name, true)
+@@ -1084,6 +1095,45 @@ mod tests {
+         );
+     }
+ 
++    #[gpui::test]
++    fn only_close_tab_joins_settings_and_the_mac_menu_keeps_it(cx: &mut gpui::TestAppContext) {
++        let settings = gpui::KeyContext::parse(&format!("{APP_CONTEXT} {SETTINGS_CONTEXT}"))
++            .expect("the Settings context");
++        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
++            cx.update(|cx| bind_for(platform, cx));
++            let sources = default_sources(platform, &[]);
++            let map =
++                resolve_bindings_on(&sources, std::iter::empty(), &default_shift_layer(platform));
++            for source in &sources {
++                for shortcut in map.bindings(&source.id) {
++                    let Some(keys) = keystroke_on(platform, shortcut) else {
++                        continue;
++                    };
++                    let keystroke =
++                        gpui::Keystroke::parse_with_os(&keys, cx.read(|cx| cx.platform_info().os))
++                            .expect("a keystroke");
++                    let closes = cx.update(|cx| {
++                        let bound = cx.key_bindings();
++                        let bound = bound.borrow();
++                        let (found, _) = bound.bindings_for_input(
++                            std::slice::from_ref(&keystroke),
++                            std::slice::from_ref(&settings),
++                        );
++                        found.first().is_some_and(|binding| {
++                            binding.action().as_any().is::<CloseWhenReleased>()
++                        })
++                    });
++                    assert_eq!(
++                        closes,
++                        !platform.is_mac() && source.id == "closeTab",
++                        "{platform:?} {keys} for {}",
++                        source.id
++                    );
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn a_focused_linux_page_hands_ardia_its_reserved_shortcuts_only() {
+         let us = ShiftLayer::from_keys([('=', '+'), (',', '<'), ('[', '{'), (']', '}')]);
+diff --git a/crates/ardia-ui/src/settings/close_key.rs b/crates/ardia-ui/src/settings/close_key.rs
+new file mode 100644
+index 0000000000..8bfce2f194
+--- /dev/null
++++ b/crates/ardia-ui/src/settings/close_key.rs
+@@ -0,0 +1,81 @@
++use std::time::Duration;
++
++use gpui::{Context, KeyDownEvent, KeyUpEvent, Subscription, Task, Window};
++
++use super::SettingsWindowView;
++use crate::keybindings::CloseWhenReleased;
++
++pub(crate) const LONGEST_REPEAT_DELAY: Duration = Duration::from_millis(2500);
++
++pub(super) struct HeldKey {
++    closing: Option<Subscription>,
++    _release_never_came: Task<()>,
++}
++
++impl SettingsWindowView {
++    pub(super) fn close_when_released(
++        &mut self,
++        _: &CloseWhenReleased,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        if self.held_key.is_some() {
++            self.key_repeated(cx);
++            return;
++        }
++        let own = window.window_handle().window_id();
++        let view = cx.weak_entity();
++        let swallow_repeats = cx.intercept_keystrokes(move |_, window, cx| {
++            if window.window_handle().window_id() == own {
++                cx.stop_propagation();
++                let _ = view.update(cx, |view, cx| view.key_repeated(cx));
++            }
++        });
++        self.hold_key(Some(swallow_repeats), cx);
++    }
++
++    pub(super) fn hold_recorded_key(&mut self, cx: &mut Context<Self>) {
++        self.hold_key(None, cx);
++    }
++
++    pub(super) fn note_key_down(&mut self, event: &KeyDownEvent) {
++        self.other_keys_down.insert(event.keystroke.key.clone());
++    }
++
++    pub(super) fn key_released(
++        &mut self,
++        event: &KeyUpEvent,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        if self.other_keys_down.remove(&event.keystroke.key) {
++            return;
++        }
++        if let Some(held) = self.held_key.take()
++            && held.closing.is_some()
++        {
++            self.run_command("closeTab", window, cx);
++        }
++    }
++
++    pub(super) fn forget_held_keys(&mut self) {
++        self.held_key = None;
++        self.other_keys_down.clear();
++    }
++
++    fn key_repeated(&mut self, cx: &mut Context<Self>) {
++        if let Some(held) = self.held_key.take() {
++            self.hold_key(held.closing, cx);
++        }
++    }
++
++    fn hold_key(&mut self, closing: Option<Subscription>, cx: &mut Context<Self>) {
++        self.held_key = Some(HeldKey {
++            closing,
++            _release_never_came: cx.spawn(async move |view, cx| {
++                cx.background_executor().timer(LONGEST_REPEAT_DELAY).await;
++                let _ = view.update(cx, |view, _| view.forget_held_keys());
++            }),
++        });
++    }
++}
+diff --git a/crates/ardia-ui/src/settings/mod.rs b/crates/ardia-ui/src/settings/mod.rs
+index ec17ae6fce..b66ef006d3 100644
+--- a/crates/ardia-ui/src/settings/mod.rs
++++ b/crates/ardia-ui/src/settings/mod.rs
+@@ -1,5 +1,6 @@
+ pub mod add_extension;
+ pub mod automations;
++pub(crate) mod close_key;
+ mod confirmations;
+ pub mod containers;
+ pub mod data;
+@@ -193,6 +194,8 @@ pub struct SettingsWindowView {
+     pub(crate) sections: section_telemetry::SectionsSeen,
+     reported_pane: Option<&'static str>,
+     pub(crate) recording: Option<SharedString>,
++    held_key: Option<close_key::HeldKey>,
++    other_keys_down: std::collections::HashSet<String>,
+     pub(crate) sync_status: SyncStatus,
+     pub(crate) sync: sync_sheets::SyncUi,
+     pub(crate) scale_menu: bool,
+@@ -362,6 +365,7 @@ impl SettingsWindowView {
+                 }
+                 this.sync_theme_key_look(cx);
+                 if !window.is_window_active() {
++                    this.forget_held_keys();
+                     this.stop_recording(cx);
+                     this.close_menus_left_open(window, cx);
+                 } else {
+@@ -423,6 +427,8 @@ impl SettingsWindowView {
+             sections: section_telemetry::SectionsSeen::new(section_telemetry::claim_open_asked()),
+             reported_pane: None,
+             recording: None,
++            held_key: None,
++            other_keys_down: Default::default(),
+             sync_status,
+             sync: sync_sheets::SyncUi::default(),
+             scale_menu: false,
+@@ -1746,6 +1752,7 @@ impl SettingsWindowView {
+                     });
+                     view.recording = None;
+                     view.interceptor = None;
++                    view.hold_recorded_key(cx);
+                     view.state = crate::store_link::utility_snapshot(view.host.store());
+                     if let Some(before) = before
+                         && before != view.hide_tabs_keys_here(&id).flatten()
+@@ -1794,6 +1801,7 @@ impl SettingsWindowView {
+             let _ = view.update(cx, |view, cx| {
+                 view.key_searching = false;
+                 view.interceptor = None;
++                view.hold_recorded_key(cx);
+                 view.shortcut_query = keys.clone();
+                 view.keyword_settle = None;
+                 view.shortcut_search
+@@ -2705,6 +2713,7 @@ impl SettingsWindowView {
+                 view.away = false;
+             }))
+             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, _| {
++                view.note_key_down(event);
+                 let held = event.keystroke.modifiers;
+                 if !(held.platform || held.control) {
+                     view.away = false;
+@@ -2720,6 +2729,8 @@ impl SettingsWindowView {
+             .on_action(cx.listener(Self::on_run_command))
+             .on_action(cx.listener(Self::on_reserved_command))
+             .on_action(cx.listener(Self::on_dismiss))
++            .on_action(cx.listener(Self::close_when_released))
++            .capture_key_up(cx.listener(Self::key_released))
+             .when(self.recording.is_some(), |this| {
+                 this.capture_any_mouse_down(cx.listener(
+                     |view, event: &gpui::MouseDownEvent, _, cx| {
+diff --git a/crates/ardia-ui/src/tests/mod.rs b/crates/ardia-ui/src/tests/mod.rs
+index 7a5358c511..fde7d1b2b9 100644
+--- a/crates/ardia-ui/src/tests/mod.rs
++++ b/crates/ardia-ui/src/tests/mod.rs
+@@ -148,6 +148,8 @@ mod selected_glow;
+ mod settings_app_icon_preview;
+ mod settings_card_press;
+ mod settings_chinese;
++#[cfg(not(target_os = "macos"))]
++mod settings_close_key;
+ mod settings_containers;
+ mod settings_destinations;
+ mod settings_engines;
+diff --git a/crates/ardia-ui/src/tests/settings_close_key.rs b/crates/ardia-ui/src/tests/settings_close_key.rs
+new file mode 100644
+index 0000000000..a3c4362ad9
+--- /dev/null
++++ b/crates/ardia-ui/src/tests/settings_close_key.rs
+@@ -0,0 +1,320 @@
++use std::sync::Arc;
++
++use ardia_state::settings::SettingsPatch;
++use gpui::{KeyUpEvent, Keystroke, SharedString, TestAppContext, VisualTestContext, WindowHandle};
++
++use super::support::{OpenWindow, open_settings, send_settings_command as send};
++use crate::mock::MockUiHost;
++use crate::msg::Msg;
++use crate::settings::SettingsWindowView;
++use crate::settings::close_key::LONGEST_REPEAT_DELAY;
++use crate::{UiHost, keybindings};
++
++struct Desk<'a> {
++    cx: &'a mut TestAppContext,
++    host: Arc<MockUiHost>,
++    settings: WindowHandle<SettingsWindowView>,
++}
++
++impl<'a> Desk<'a> {
++    fn new(cx: &'a mut TestAppContext) -> Self {
++        let (host, settings) = open_settings(cx);
++        let mut desk = Desk { cx, host, settings };
++        desk.enter();
++        desk
++    }
++
++    fn visual(&mut self, act: impl FnOnce(&mut VisualTestContext)) {
++        let mut visual = VisualTestContext::from_window(self.settings.into(), self.cx);
++        act(&mut visual);
++        visual.run_until_parked();
++    }
++
++    fn down(&mut self, keys: &str) {
++        if self.is_open() {
++            self.cx.simulate_keystrokes(self.settings.into(), keys);
++        }
++    }
++
++    fn up(&mut self, key: &'static str) {
++        let keystroke = Keystroke::parse(key).expect("a key");
++        if self.is_open() {
++            self.visual(|cx| cx.simulate_event(KeyUpEvent { keystroke }));
++        }
++    }
++
++    fn enter(&mut self) {
++        self.visual(|cx| cx.update(|window, _| window.activate_window()));
++    }
++
++    fn leave(&mut self) {
++        if self.is_open() {
++            self.visual(VisualTestContext::deactivate_window);
++        }
++    }
++
++    fn wait(&mut self) {
++        self.cx.executor().advance_clock(LONGEST_REPEAT_DELAY);
++        self.cx.run_until_parked();
++    }
++
++    fn record(&mut self, id: &str) {
++        let id = SharedString::from(id.to_owned());
++        self.settings.with_view(self.cx, |view, window, cx| {
++            view.handle(Msg::Recording(Some(id)), window, cx)
++        });
++        self.cx.run_until_parked();
++    }
++
++    fn set_close_tab(&mut self, keys: &[&str]) {
++        self.host.dispatch(crate::settings::panes::update_settings(
++            SettingsPatch::new().set("shortcuts", serde_json::json!({ "closeTab": keys })),
++        ));
++        let state = self.host.store().snapshot();
++        self.cx.update(|cx| keybindings::sync(&state, cx));
++        self.cx.run_until_parked();
++    }
++
++    fn is_open(&mut self) -> bool {
++        let settings = self.settings.into();
++        self.cx.windows().contains(&settings)
++    }
++
++    fn tabs(&self) -> usize {
++        self.host.store().snapshot().tabs.len()
++    }
++
++    fn query(&mut self) -> String {
++        self.settings
++            .read_view(self.cx, |view, _| view.query.clone())
++    }
++}
++
++#[gpui::test]
++fn ctrl_w_closes_settings_when_the_key_comes_up_and_no_tab(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    let tabs = desk.tabs();
++    desk.down("ctrl-w");
++    for _ in 0..40 {
++        desk.down("ctrl-w");
++        assert!(desk.is_open(), "a held key's repeats stay in Settings");
++    }
++    desk.up("ctrl-w");
++    assert!(!desk.is_open());
++    assert_eq!(desk.tabs(), tabs);
++}
++
++#[gpui::test]
++fn ctrl_let_go_first_types_nothing_and_still_closes(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    send(desk.cx, desk.settings, "findInPage");
++    desk.down("d o");
++    desk.up("o");
++    assert_eq!(desk.query(), "do", "the search field has the keyboard");
++    desk.down("ctrl-w w w w");
++    assert_eq!(desk.query(), "do");
++    assert!(desk.is_open());
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn another_key_let_go_leaves_settings_open_while_ctrl_w_is_down(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.down("a ctrl-w");
++    desk.up("a");
++    assert!(desk.is_open());
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn settings_left_with_the_key_down_stays_and_the_next_press_closes_it(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.leave();
++    assert!(desk.is_open(), "leaving alone closes nothing");
++    desk.enter();
++    desk.down("ctrl-w");
++    desk.leave();
++    desk.enter();
++    desk.up("w");
++    assert!(desk.is_open());
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn a_release_that_never_arrives_neither_strands_settings_nor_the_shortcut(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.record("closeTab");
++    desk.down("ctrl-w");
++    desk.wait();
++    desk.down("ctrl-w");
++    for _ in 0..3 {
++        desk.cx.executor().advance_clock(LONGEST_REPEAT_DELAY / 2);
++        desk.down("ctrl-w");
++        assert!(desk.is_open(), "each repeat shows the key is still down");
++    }
++    desk.wait();
++    assert!(desk.is_open(), "a lost release closes nothing later");
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn a_letter_named_differently_without_ctrl_still_closes(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.down("ctrl-w");
++    desk.up("ц");
++    assert!(!desk.is_open());
++}
++
++#[gpui::test]
++fn a_shortcut_recorded_as_ctrl_w_leaves_settings_open_while_held(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.record("closeTab");
++    desk.down("ctrl-w ctrl-w ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open());
++    desk.settings.read_view(desk.cx, |view, _| {
++        assert!(view.recording().is_none());
++    });
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(!desk.is_open(), "the next press closes Settings");
++}
++
++#[gpui::test]
++fn searching_shortcuts_by_ctrl_w_leaves_settings_open_while_held(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    send(desk.cx, desk.settings, "keyboardShortcuts");
++    super::support::click_selector(desk.cx, desk.settings.into(), "shortcuts-key-search");
++    desk.down("ctrl-w ctrl-w ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open());
++    let found = desk
++        .settings
++        .read_view(desk.cx, |view, _| view.shortcut_query.clone());
++    assert_eq!(found, "Ctrl+W");
++}
++
++#[gpui::test]
++fn a_changed_or_removed_close_tab_shortcut_counts_in_settings(cx: &mut TestAppContext) {
++    let mut desk = Desk::new(cx);
++    desk.set_close_tab(&[]);
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open(), "removed");
++    desk.set_close_tab(&["cmd+shift+y"]);
++    desk.down("ctrl-w");
++    desk.up("w");
++    assert!(desk.is_open(), "the old key");
++    desk.down("ctrl-shift-y");
++    desk.up("y");
++    assert!(!desk.is_open(), "the new key");
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Step {
++    CloseKey,
++    OtherKey,
++    OtherKeyUp,
++    KeyUp,
++    Leave,
++    Wait,
++    Record,
++}
++
++const STEPS: [Step; 7] = [
++    Step::CloseKey,
++    Step::OtherKey,
++    Step::OtherKeyUp,
++    Step::KeyUp,
++    Step::Leave,
++    Step::Wait,
++    Step::Record,
++];
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++enum Held {
++    #[default]
++    Nothing,
++    Recorded,
++    Closing,
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++struct Expected {
++    held: Held,
++    recording: bool,
++    other_key_down: bool,
++    closed: bool,
++}
++
++impl Expected {
++    fn follow(&mut self, step: Step) {
++        match step {
++            Step::CloseKey if self.recording => {
++                self.recording = false;
++                self.held = Held::Recorded;
++            }
++            Step::CloseKey if self.held == Held::Nothing => self.held = Held::Closing,
++            Step::CloseKey => {}
++            Step::OtherKey => self.other_key_down |= self.held != Held::Closing,
++            Step::OtherKeyUp if self.other_key_down => self.other_key_down = false,
++            Step::OtherKeyUp | Step::KeyUp => {
++                self.closed = std::mem::take(&mut self.held) == Held::Closing;
++            }
++            Step::Leave => *self = Expected::default(),
++            Step::Wait if self.held != Held::Nothing => {
++                self.held = Held::Nothing;
++                self.other_key_down = false;
++            }
++            Step::Wait => {}
++            Step::Record => self.recording = true,
++        }
++    }
++}
++
++#[gpui::test]
++fn every_order_of_keys_recording_and_leaving_closes_settings_at_the_right_step(
++    cx: &mut TestAppContext,
++) {
++    const LENGTH: u32 = 4;
++    let mut desk = Desk::new(cx);
++    let tabs = desk.tabs();
++    for case in 0..STEPS.len().pow(LENGTH) {
++        desk.leave();
++        if !desk.is_open() {
++            let shared: Arc<dyn UiHost> = desk.host.clone();
++            desk.settings = super::support::settings_window(desk.cx, shared);
++        }
++        desk.enter();
++        let mut expected = Expected::default();
++        let mut taken = Vec::new();
++        for place in 0..LENGTH {
++            let step = STEPS[case / STEPS.len().pow(place) % STEPS.len()];
++            if expected.closed || (step == Step::Record && expected.held == Held::Closing) {
++                break;
++            }
++            match step {
++                Step::CloseKey => desk.down("ctrl-w"),
++                Step::OtherKey => desk.down("a"),
++                Step::OtherKeyUp => desk.up("a"),
++                Step::KeyUp => desk.up("w"),
++                Step::Leave => {
++                    desk.leave();
++                    desk.enter();
++                }
++                Step::Wait => desk.wait(),
++                Step::Record => desk.record("closeTab"),
++            }
++            expected.follow(step);
++            taken.push(step);
++            assert_eq!(desk.is_open(), !expected.closed, "{taken:?} {expected:?}");
++        }
++        assert_eq!(desk.tabs(), tabs, "{taken:?}");
++    }
++}
+diff --git a/third_party/gpui/gpui_linux/src/linux/x11/client.rs b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
+index 3a8dbe3547..3cdbf9ff7e 100644
+--- a/third_party/gpui/gpui_linux/src/linux/x11/client.rs
++++ b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
+@@ -539,6 +539,18 @@ impl X11Connection {
+                 &xkb::SelectEventsAux::new(),
+             ),
+         )?;
++        get_reply(
++            || "Failed to ask the X server for a release only when a key comes up",
++            xcb_connection.xkb_per_client_flags(
++                xkb::ID::USE_CORE_KBD.into(),
++                xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
++                xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
++                xkb::BoolCtrl::default(),
++                xkb::BoolCtrl::default(),
++                xkb::BoolCtrl::default(),
++            ),
++        )
++        .log_err();
+ 
+         let xkb_context = new_xkb_context()?;
+         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
+diff --git a/third_party/gpui/gpui_platform/tests/attached_linux.rs b/third_party/gpui/gpui_platform/tests/attached_linux.rs
+index 21b59c890d..c3aadcc7b0 100644
+--- a/third_party/gpui/gpui_platform/tests/attached_linux.rs
++++ b/third_party/gpui/gpui_platform/tests/attached_linux.rs
+@@ -430,6 +430,7 @@ mod linux_host {
+         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
+         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
+         a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
++        a_held_key_comes_up_once(&host, &platform, &engine);
+         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
+         if window_manager_runs(&engine) {
+             assert!(
+@@ -2747,6 +2748,39 @@ mod linux_host {
+             .and_then(|mut values| values.next())
+     }
+ 
++    fn a_held_key_comes_up_once(
++        host: &PollLoop,
++        platform: &Rc<dyn Platform>,
++        engine: &RustConnection,
++    ) {
++        const A: u8 = 38;
++        let (window, xid) = open_window(platform, 49);
++        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
++        let downs = Rc::new(Cell::new(0));
++        let ups = Rc::new(Cell::new(0));
++        window.on_input(Box::new({
++            let (downs, ups) = (downs.clone(), ups.clone());
++            move |input| {
++                match input {
++                    PlatformInput::KeyDown(_) => downs.set(downs.get() + 1),
++                    PlatformInput::KeyUp(_) => ups.set(ups.get() + 1),
++                    _ => {}
++                }
++                DispatchEventResult::default()
++            }
++        }));
++        focus_window(host, engine, xid);
++        fake_pointer(engine, xproto::KEY_PRESS_EVENT, A, None);
++        host.pump_until(|| downs.get() > 30, "a held key to repeat");
++        assert_eq!(ups.get(), 0, "a held key's repeats are not releases");
++        fake_pointer(engine, xproto::KEY_RELEASE_EVENT, A, None);
++        host.pump_until(|| ups.get() > 0, "the key to come up");
++        host.pump_for(Duration::from_millis(100));
++        assert_eq!(ups.get(), 1);
++        drop(window);
++        host.pump_for(Duration::from_millis(50));
++    }
++
+     fn focus_window(host: &PollLoop, engine: &RustConnection, xid: xproto::Window) {
+         engine
+             .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
