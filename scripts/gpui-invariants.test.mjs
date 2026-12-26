@@ -1943,6 +1943,18 @@ test("every Stop on a WebKit page is kept until the load starts or goes through 
     "refuse a stopped load first of all, forget its address, so the page can't use it to skip the content rules, and stop an older load that is still running");
 });
 
+test("Back and Forward over a running load keep a WebKit tab's place in history (#17284)", () => {
+  const page = (file) => maskLiterals(production(read(`crates/ardia-webkit/src/page/macos/${file}`)));
+  const [gate, delegate, navigation] = ["gate.rs", "delegate.rs", "navigation.rs"].map(page);
+  assert.match(functionBody(gate, "step"), /\bunshown\(\) \{\s*stop_load\([^]*\bgoBack\(\)/, "stop a load that hasn't shown before stepping");
+  assert.match(delegate, /fn heading_for\([^{]*\{[^}]*\bhistory_step\b[^;]*\.heading_for\(/, "swipes and pages step without Ardia: WebKit names the entry");
+  assert.match(functionBody(navigation, "decide_navigation"), /\bnote_history_step\(delegate, action\)/);
+  assert.match(functionBody(delegate, "committed"), /\bcompare_with_history\([^]*\bself\.on_commit\([^]*\bfinish_history_step\(self\)/, "compare the page with the list before reporting its address, and repair the list after");
+  assert.match(functionBody(navigation, "committed_address"), /!load_dropped\(web\) && !list_lags\(web\)/, "a list that lags names the wrong page");
+  assert.match(functionBody(delegate, "terminated"), /\bhistory_step\.take\(\)/);
+  assert.match(functionBody(gate, "finish_history_step"), /\bif missed && !delegate\.ivars\(\)\.first_load\.waiting\(\) \{[^}]*queue_delegate_step\(/, "a repair never overtakes a newer request");
+});
+
 test("a new WebKit page sends its first request, restored or not, only through the content-rules gate", () => {
   const source = maskLiterals(withoutComments(read("crates/ardia-webkit/src/page/macos/lifecycle.rs")));
   const open = functionBody(source, "open");
@@ -2078,7 +2090,7 @@ test("a Stop on a WebKit tab whose restored load hasn't started waits for that s
     return [...code.matchAll(call)].map((found) => innermost(fns, found.index)?.name);
   }).sort();
   assert.deepEqual(callers(/\bstopLoading\b/g), ["retire", "stop_load"], "stop a load through stop_load");
-  assert.deepEqual(callers(/(?<!\bfn )\bstop_load\(/g), ["decide_navigation", "flush", "pass_on_held_stop", "stop"],
+  assert.deepEqual(callers(/(?<!\bfn )\bstop_load\(/g), ["decide_navigation", "flush", "pass_on_held_stop", "step", "stop"],
     "WebKit ignores stopLoading before a load starts: stop a tab through commands::stop");
   const body = (file, name) => functionBody(maskLiterals(production(read(`${folder}/${file}`))), name);
   assert.match(body("commands.rs", "stop"), /if\s*!hold_stop_until_start\([^)]*\)\s*\{\s*stop_load\(/,
@@ -6737,7 +6749,8 @@ test("WebKit parses content rule lists in the helper process, never on the app's
     const loading = text(`${folder}/content_rules/mac.rs`);
     if (!/fn finish_loading\([^{]*\{\s*if made\.is_some\(\) \{\s*rules_loaded\(&wanted\);\s*\}/.test(loading) || [...(loading + compiling).matchAll(/\brules_loaded\(/g)].length !== 2) found.push("rules that loaded, compiled or cached, clear a marker from an earlier start, and nothing else does");
     if (!/\nfn compile\(rulesets: Vec<String>, wanted: String\) \{\s*if with\(\|b\| b\.desired_key != wanted\) \{\s*with\(\|b\| b\.loading_key = None\);\s*reselect\(\);\s*return;/.test(loading)) found.push("rules compile only under the key of the filters in use");
-    if (!/let requests = until_the_end_of\(io::stdin\(\), move \|\| end\(0\)\)\.ok\(\);\s*let compile = args/.test(text(`${folder}/content_rules/mac/helper.rs`))) found.push("the helper watches for the end of Ardia before it opens the store");
+    if (!/let Ok\(requests\) = until_the_end_of\(io::stdin\(\), move \|\| end\(0\)\) else \{\s*std::process::exit\(126\);\s*\};\s*let served = args/.test(text(`${folder}/content_rules/mac/helper.rs`))) found.push("the helper watches for the end of Ardia before it opens the store");
+    if (!/self\.wait\(libc::POLLOUT\)\?;\s*if self\.over\(\) \{\s*return Err\(ErrorKind::TimedOut\.into\(\)\);\s*\}\s*self\.pipe\.write\(/.test(text(`${folder}/content_rules/mac/helper.rs`))) found.push("the clock is read right before each write, so nothing is sent after the limit");
     const main = text("crates/ardia-app/src/main.rs");
     if (!/fn main\(\) \{\s*ardia_app::enter_pty_if_requested\(\);\s*ardia_app::enter_content_rules_if_requested\(\);\s*let code = ardia_app::run\(/.test(main)) found.push("the helper starts before Ardia does");
     return found;
