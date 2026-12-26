@@ -5465,6 +5465,10 @@ mod tests {
         fn install_questions(&self, questions: ardia_engine::desktop::Questions) {
             *self.0.questions.lock() = Some(questions);
         }
+        fn detach_surface(&self, window: u64) {
+            self.0.calls.lock().push(("detach".into(), json!({})));
+            self.0.call_windows.lock().push(window);
+        }
         fn abandon_host_calls(&self) {}
         fn cancel_service_calls(&self) {}
     }
@@ -8250,14 +8254,20 @@ mod tests {
         h.app.detach_app_windows();
         let calls = h.transport.calls.lock();
         let windows = h.transport.call_windows.lock();
-        let mut closing: Vec<u64> = calls
-            .iter()
-            .zip(windows.iter())
-            .filter(|((_, args), _)| args["op"] == "extensionWindowClosing")
-            .map(|(_, window)| *window)
-            .collect();
-        closing.sort_unstable();
-        assert_eq!(closing, vec![1, 0x80]);
+        for window in [1, 0x80] {
+            let said: Vec<&str> = calls
+                .iter()
+                .zip(windows.iter())
+                .filter(|(_, to)| **to == window)
+                .filter_map(|((verb, args), _)| match verb.as_str() {
+                    "detach" => Some("detached"),
+                    _ => args["op"]
+                        .as_str()
+                        .filter(|op| *op == "extensionWindowClosing"),
+                })
+                .collect();
+            assert_eq!(said, ["extensionWindowClosing", "detached"]);
+        }
     }
 
     #[test]
