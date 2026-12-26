@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import hashlib
 import json
@@ -18,6 +17,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import glibc_baseline
+import interruptible
 import linux_formats
 import runtime_files
 
@@ -382,13 +382,18 @@ def pack_staged(root, destination=None, version=None, deb=None, appimage=None, r
         tasks.append(('Flatpak', partial(linux_formats.build_flatpak_from_dir, cpu=cpu), (root, flatpak, version)))
     if flatpak_repo is not None:
         tasks.append(('Flatpak repo', partial(linux_formats.export_flatpak_repo_from_dir, cpu=cpu, fast=fast), (root, flatpak_repo, version)))
-    if len(tasks) == 1:
-        timed(*tasks[0], ready_dir=ready_dir)
-    else:
-        with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
-            futures = [pool.submit(timed, *task, ready_dir=ready_dir) for task in tasks]
-            for future in futures:
-                future.result()
+    futures = {}
+    try:
+        with interruptible.Pool(len(tasks), stop=interruptible.stop_children) as pool:
+            for path, task in zip(outputs, tasks):
+                futures[path] = pool.submit(timed, *task, ready_dir=ready_dir)
+            for future in futures.values():
+                interruptible.result_of(future)
+    except KeyboardInterrupt:
+        for path in outputs:
+            if path not in futures or not finished(futures[path]):
+                discard(path)
+        raise
     return destination or outputs[0]
 
 
@@ -396,6 +401,17 @@ def package(output, app_lib, destination=None, content_blocker=None, version=Non
     with tempfile.TemporaryDirectory(prefix='ardia-package-') as scratch:
         root = stage_runtime(output, app_lib, pathlib.Path(scratch) / 'ardia', content_blocker, version, cli, update_verify, cpu=cpu, allow_host_glibc=allow_host_glibc, ubo_seed=ubo_seed)
         return pack_staged(root, destination, version, deb, appimage, rpm, flatpak, xz_level, fast, flatpak_repo, cpu=cpu)
+
+
+def finished(future):
+    return future.done() and not future.cancelled() and future.exception() is None
+
+
+def discard(path):
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def timed(label, build, build_args, ready_dir=None):
@@ -498,4 +514,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    interruptible.run(main)

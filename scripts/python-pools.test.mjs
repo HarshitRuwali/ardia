@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { PYTHON_SCRIPT_PATTERN } from "./ci/select-root-tests.mjs";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+const LEFT = new Set([
+  "apps/dashboard/pipeline/ch_sync.py",
+  "scripts/agent/film-gnome",
+  "scripts/ci/gpui-tests.py",
+  "scripts/engine/ci/artifact_store.py",
+  "scripts/engine/ci/mtime_rescue.py",
+  "scripts/engine/ci/snapshot_index.py",
+  "scripts/engine/ci/sync_tree_win.py",
+  "scripts/engine/ci/tripwire.py",
+  "scripts/engine/fetch_ranges.py",
+  "scripts/linux/interruptible.py",
+  "scripts/linux/linux_formats.py",
+  "scripts/linux/publish_engine.py",
+  "scripts/release/official-plugins.py",
+  "scripts/release/swift-shims.py",
+]);
+
+const missesInterrupts = (source) => source.split("\n").some((line) => /PoolExecutor\(/.test(line) || (/\bflock\(/.test(line) && /\bLOCK_(?:EX|SH)\b/.test(line) && !/\bLOCK_NB\b/.test(line)));
+
+test("no new Python script waits for a thread pool or a file lock that Ctrl-C can't end", () => {
+  for (const [line, misses] of [
+    ["with ThreadPoolExecutor(max_workers=2) as pool:", true],
+    ["with concurrent.futures.ProcessPoolExecutor() as pool:", true],
+    ["with interruptible.Pool(2) as pool:", false],
+    ["fcntl.flock(lock, fcntl.LOCK_EX)", true],
+    ["fcntl.flock(lock.fileno(), fcntl.LOCK_SH)", true],
+    ["fcntl.flock(lock, fcntl.LOCK_NB | fcntl.LOCK_EX)", false],
+    ["fcntl.flock(lock, fcntl.LOCK_UN)", false],
+  ]) assert.equal(missesInterrupts(`import os\n${line}\n`), misses, line);
+  const listed = spawnSync("git", ["ls-files", "-z", "--", ":!third_party"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 });
+  assert.equal(listed.status, 0, listed.stderr);
+  const scripts = listed.stdout.split("\0").filter((file) => PYTHON_SCRIPT_PATTERN.test(file) && !/(^|\/)(tests\/|test_)|[._]test\.py$/.test(file) && statSync(join(root, file), { throwIfNoEntry: false })?.isFile());
+  const missing = scripts.filter((file) => {
+    if (LEFT.has(file)) return false;
+    const source = readFileSync(join(root, file), "utf8");
+    return (file.endsWith(".py") || /^#!.*python/.test(source)) && missesInterrupts(source);
+  });
+  assert.ok(scripts.includes("scripts/linux/package.py"));
+  assert.deepEqual(missing, [], "run pool work in scripts/linux/interruptible.py's Pool, and poll for a file lock with LOCK_NB");
+});

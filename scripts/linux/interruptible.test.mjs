@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const skip = process.platform === "win32";
+
+const RUNNER = `
+import importlib.machinery, importlib.util, os, pathlib, signal, subprocess, sys, threading, time
+root, tmp, busy_when = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(root / "scripts/linux"))
+import interruptible
+
+busy = tmp / "busy"
+busy.mkdir()
+
+
+def load(path):
+    path = root / path
+    sys.path.insert(0, str(path.parent))
+    loader = importlib.machinery.SourceFileLoader("script", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("script", loader))
+    sys.modules["script"] = module
+    loader.exec_module(module)
+    return module
+
+
+def child(*_, half=None, **__):
+    if half:
+        half.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["sh", "-c", 'if [ -n "$2" ]; then echo half > "$2"; fi; echo $$ > "$1/$$"; exec sleep 40', "sh", str(busy), str(half or "")], check=True)
+
+
+def slow(*_, **__):
+    (busy / f"job-{threading.get_ident()}").touch()
+    time.sleep(40)
+
+
+def interrupt():
+    while len(list(busy.iterdir())) < busy_when:
+        time.sleep(0.01)
+    time.sleep(0.3)
+    signal.raise_signal(signal.SIGINT)
+
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+threading.Thread(target=interrupt, daemon=True).start()
+`;
+
+async function interrupted(t, body, { jobs = 1, env = {}, prepare = () => {} } = {}) {
+  const tmp = mkdtempSync(join(tmpdir(), "interruptible-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
+  prepare(tmp);
+  const script = join(tmp, "case.py");
+  writeFileSync(script, `${RUNNER}\ndef case():\n${body.trim().split("\n").map((line) => `    ${line}`).join("\n")}\n\n\ninterruptible.run(case)\nprint("not interrupted")\n`);
+  const run = spawn("python3", [script, root, tmp, String(jobs)], { env: { ...process.env, ...env, PATH: `${join(tmp, "bin")}:${process.env.PATH}` }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  for (const stream of [run.stdout, run.stderr]) stream.on("data", (data) => { output += data; });
+  const late = setTimeout(() => { output += "\nstill running after 20 s"; try { process.kill(-run.pid, "SIGKILL"); } catch { output += ""; } }, 20_000);
+  const signal = await new Promise((done) => run.on("exit", (_, by) => done(by)));
+  clearTimeout(late);
+  assert.equal(signal, "SIGINT", output);
+  const alive = readdirSync(join(tmp, "busy")).filter((name) => /^\d+$/.test(name)).filter((pid) => {
+    try { return process.kill(Number(pid), 0); } catch { return false; }
+  });
+  assert.deepEqual(alive, [], `children left running: ${output}`);
+  return { tmp, output };
+}
+
+const program = (tmp, name, body) => {
+  mkdirSync(join(tmp, "bin"), { recursive: true });
+  writeFileSync(join(tmp, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+};
+const slowXz = (tmp) => program(tmp, "xz", `echo half; echo $$ > "${tmp}/busy/$$"; exec sleep 40`);
+
+const STAGED = `
+script = load("scripts/linux/package.py")
+staged = tmp / "staged"
+(staged / "lib/ardia").mkdir(parents=True)
+(staged / "lib/ardia/VERSION").write_text("1.0.0\\n")
+script.linux_formats.build_deb = lambda root, path, *_: child(half=path)
+script.linux_formats.build_appimage = lambda root, path, *_: path.write_text("whole")
+script.linux_formats.export_flatpak_repo_from_dir = lambda root, path, *_, **__: child(half=path / "objects")
+out = tmp / "out"
+`;
+
+test("Ctrl-C while packages are built stops the builders and leaves only finished packages", { skip }, async (t) => {
+  const { tmp } = await interrupted(t, `${STAGED}
+script.pack_staged(staged, out / "a.tar.xz", "1.0.0", deb=out / "a.deb", appimage=out / "a.AppImage", flatpak_repo=out / "repo")`, { jobs: 3, prepare: slowXz });
+  assert.deepEqual(readdirSync(join(tmp, "out")), ["a.AppImage"]);
+});
+
+test("Ctrl-C while the only package is built stops it and leaves nothing", { skip }, async (t) => {
+  const { tmp } = await interrupted(t, `${STAGED}
+script.pack_staged(staged, version="1.0.0", deb=out / "a.deb")`);
+  assert.deepEqual(readdirSync(join(tmp, "out")), []);
+});
+
+const WORK_IN_PYTHON = {
+  "audit.py asks GitHub": `
+script = load(".agents/skills/optimize-ci/scripts/audit.py")
+script.gh_api = slow
+script.daily_run_counts(1)`,
+  "a pool whose job failed waits for the others": `
+with interruptible.Pool(2, stop=interruptible.stop_children) as pool:
+    pool.submit(child)
+    raise ValueError("a job failed")`,
+};
+
+for (const [name, body] of Object.entries(WORK_IN_PYTHON))
+  test(`Ctrl-C ends the script while ${name}`, { skip }, async (t) => {
+    await interrupted(t, body);
+  });
+
+test("a pool keeps order, passes errors on, cancels what a failed map left and keeps no finished result", { skip }, async (t) => {
+  const { output } = await interrupted(t, `
+ran = []
+def work(n):
+    ran.append(n)
+    if n == 3:
+        raise TimeoutError("three")
+    time.sleep(0.01 * (3 - n % 3))
+    return n
+with interruptible.Pool(4) as pool:
+    print(list(pool.map(work, [0, 1, 2])), len(pool.running))
+    late = pool.submit(work, 5)
+    print([future.result() for future in interruptible.completed([late])])
+try:
+    with interruptible.Pool(1) as pool:
+        for _ in pool.map(work, range(3, 60)):
+            pass
+except TimeoutError as error:
+    print("raised", error, len(ran) < 60)
+interruptible.result_of(interruptible.Pool(1).submit(slow))`);
+  assert.equal(output, "[0, 1, 2] 0\n[5]\nraised three True\n");
+});
