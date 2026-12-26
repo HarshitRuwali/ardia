@@ -1,0 +1,49 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  PKGS: xvfb xauth x11-utils libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libasound2-dev libssl-dev dbus pkg-config lld clang
+jobs:
+  crates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [suite-1, tests, lint, clippy, release]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS >/dev/null
+      - shell: bash
+        run: |
+          K=crates/ardia-ui/src/settings/close_key.rs; M=crates/ardia-ui/src/settings/mod.rs; B=crates/ardia-ui/src/keybindings.rs; H=crates/ardia-ui/src/held_keys.rs; C=crates/ardia-ui/src/keybindings/close_settings.rs; P=crates/ardia-state/src/platform.rs
+          t() { timeout 1800 cargo test --locked -p ardia-ui --lib "$@" >t.log 2>&1; }
+          own() { t -- settings_close_key keybindings; }
+          m() { n=$1; f=$2; shift 2; cp $f /tmp/f.rs; perl -0pi -e "$1" $f; if cmp -s $f /tmp/f.rs; then echo "RESULT $n NO-OP"; bad=1; else touch $f; if own; then echo "RESULT $n SURVIVED"; bad=1; elif grep -q panicked t.log; then echo "RESULT $n KILLED $(grep '^test .*FAILED' t.log | sed 's/.*:://;s/ .*//' | tr '\n' ' ')"; else grep -E '^error' -A6 t.log | head -20; echo "RESULT $n NO BUILD"; bad=1; fi; fi; cp /tmp/f.rs $f; touch $f; }
+          bad=0
+          case "${{ matrix.v }}" in
+            tests) cargo fmt --check -p ardia-ui -p ardia-state && echo "RESULT fmt ok" || { cargo fmt -p ardia-ui -p ardia-state; git diff; echo "RESULT fmt FAIL"; }
+              own && echo "RESULT tests PASS $(grep 'test result' t.log)" || { grep -vE '\.\.\. ok$' t.log | tail -80; echo "RESULT tests FAIL"; exit 1; }
+              C=crates/ardia-ui/src/keybindings/contexts.rs; P=crates/ardia-state/src/platform.rs
+              m fix-reverted $C 's/&\[BROWSER_CONTEXT, LITTLE_CONTEXT, SETTINGS_CONTEXT\]/&[BROWSER_CONTEXT, LITTLE_CONTEXT]/'
+              m repeats-close-too crates/ardia-ui/src/settings/mod.rs 's/\s+"closeTab" if gpui::key_repeats\(\) => \{\}//'
+              m mac-bound-too $P 's/(fn shortcut_closes_settings\(self\) -> bool \{\s+)!self\.0\.is_mac\(\)/$1true/'
+              m every-command-bound $C 's/id == Command::CloseTab\.id\(\)\s+&& //' ;;
+            suite*) [ ${{ matrix.v }} = suite-base ] && git apply -R .probe/own.patch; [ ${{ matrix.v }} != suite-base ] || git diff --stat | tail -1
+              t --no-fail-fast || true; grep -E '^test .*FAILED|test result|^error' t.log | sort -u | sed 's/^/RESULT ${{ matrix.v }} /'; grep -A6 'panicked at' t.log | head -60 ;;
+            lint) npm i -g --silent @ast-grep/cli >/dev/null 2>&1; ast-grep --version; scripts/lint-patterns.sh >l.log 2>&1 && echo "RESULT lint PASS" || { grep -A3 '^error' l.log | head -40; echo "RESULT lint FAIL"; } ;;
+            clippy) c() { cargo clippy --locked --no-deps -p ardia-ui --all-targets --message-format=short 2>&1 | grep -E '(warning|error)(\[|:)' | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort; }; c >fix.txt; git apply -R .probe/fix.patch; c >base.txt; wc -l fix.txt base.txt; diff base.txt fix.txt && echo "RESULT clippy same as base" ;;
+            release*) [ ${{ matrix.v }} = release-base ] && git apply -R .probe/fix.patch; CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --locked --release -p ardia-app-host && mkdir lib && cp target/release/libardia_app_host.so lib/libardia_app.so && echo "RESULT ${{ matrix.v }} built" ;;
+          esac
+      - if: startsWith(matrix.v, 'release')
+        uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.v }}
+          path: lib
