@@ -1,0 +1,154 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  PKGS: xvfb xauth x11-utils libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libasound2-dev libssl-dev dbus pkg-config lld clang x11-xserver-utils
+jobs:
+  crates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [gpui, mutants, clippy, release, release-base]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS >/dev/null
+      - shell: bash
+        run: |
+          set -o pipefail
+          case "${{ matrix.v }}" in
+            gpui) f() { cargo fmt --check -p gpui_linux -p gpui_platform 2>&1 | grep '^[+-]' | sort || true; }; f >f.txt; git apply -R .probe/fix.patch; f >b.txt; git apply .probe/fix.patch; diff b.txt f.txt && echo "RESULT fmt same as base ($(wc -l <b.txt) lines)" || echo "RESULT fmt BAD"
+              cargo test --locked -p gpui_linux --all-features 2>&1 | grep -v '\.\.\. ok$' | sed 's/^test result/RESULT &/'
+              ;;
+            mutants) F=third_party/gpui/gpui_linux/src/fast/x11_key_repeats.rs; cp $F /tmp/k.rs; bad=0
+              m() { cp /tmp/k.rs $F; python3 - "$F" "$2" "$3" <<'P'
+          import sys
+          f,a,b=sys.argv[1:]; s=open(f).read(); assert s.count(a)==1,(s.count(a),a); open(f,'w').write(s.replace(a,b))
+          P
+              if cargo test --locked -p gpui_linux --all-features -- x11_key_repeats >t.log 2>&1; then echo "RESULT mutant $1 SURVIVED"; bad=1; elif grep -q 'test result: FAILED' t.log; then echo "RESULT mutant $1 KILLED"; else tail -20 t.log; echo "RESULT mutant $1 DIDN'T BUILD"; bad=1; fi; }
+              m never-asks 'if next.is_some() || !a_release_waits {' 'if true {'
+              m always-asks 'if next.is_some() || !a_release_waits {' 'if next.is_some() {'
+              m asks-first 'if next.is_some() || !a_release_waits {' 'if !a_release_waits {'
+              m no-second-look $'    sync_with_server();\n    poll()' $'    sync_with_server();\n    Ok(None)'
+              m no-sync $'    sync_with_server();\n    poll()' $'    let _ = sync_with_server;\n    poll()'
+              m asked-loosely 'press.time == release.time' 'press.time.saturating_sub(release.time) <= 20'
+              m always-strict 'press.time.saturating_sub(release.time) <= 20' 'press.time == release.time'
+              m earlier-too 'press.time == release.time' 'press.time <= release.time'
+              m any-key 'release.detail == press.detail && is_close' 'is_close'
+              exit $bad ;;
+            clippy) c() { cargo clippy --locked --no-deps -p gpui_linux -p gpui_platform --features gpui_linux/x11,gpui_linux/wayland,gpui_platform/x11 --all-targets --message-format=short 2>&1 | grep -E '(warning|error)(\[|:)' | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort; }; set +o pipefail; c >fix.txt; git apply -R .probe/fix.patch; c >base.txt; wc -l fix.txt base.txt; diff base.txt fix.txt && echo "RESULT clippy same as base ($(wc -l <base.txt) lines)" ;;
+            release*) if [ "${{ matrix.v }}" = release-base ]; then git apply -R .probe/src.patch; fi; CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --locked --release -p ardia-app-host && mkdir lib && cp target/release/libardia_app_host.so lib/libardia_app.so ;;
+          esac
+      - if: startsWith(matrix.v, 'release')
+        uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.v }}
+          path: lib
+  bins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS >/dev/null
+      - shell: bash
+        run: |
+          set -eo pipefail; mkdir bins
+          b() { cargo test --locked -p gpui_platform --features x11 --test attached_linux --no-run 2>&1 | tee build.log | tail -3; cp "$(grep -oE 'Executable .*attached_linux.*\((.*)\)' build.log | sed -E 's/.*\((.*)\)/\1/')" bins/$1; }
+          b full; python3 .probe/insert.py; b fix; 
+          C=third_party/gpui/gpui_linux/src/linux/x11/client.rs; cp $C /tmp/c.rs
+          e() { cp /tmp/c.rs $C; python3 -c 'import sys;f,a,b=sys.argv[1:];s=open(f).read();assert s.count(a)==1,(s.count(a),a);open(f,"w").write(s.replace(a,b))' $C "$2" "$3"; b "mut-$1"; }
+          e no-sync 'xcb_connection.sync().log_err();' ''
+          e not-told 'asked_server = true;' 'asked_server = false;'
+          e never-waits 'last_key_release.is_some(),' 'false,'
+          e overwrites $'Event::KeyRelease(_) => {\n                                if let Some(release_event) = last_key_release.take() {' $'Event::KeyRelease(_) => {\n                                if let Some(release_event) = None {'
+          cp /tmp/c.rs $C; git apply -R .probe/src.patch; b base
+      - uses: actions/upload-artifact@v4
+        with: { name: bins, path: bins }
+  xserver:
+    needs: bins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [full, new]
+        n: [1, 2]
+        include:
+          - { v: idle, n: 1, part: holds }
+          - { v: idle, n: 1, part: taps }
+          - { v: idle, n: 1, part: waits }
+          - { v: idle, n: 2, part: holds }
+          - { v: idle, n: 2, part: taps }
+          - { v: idle, n: 2, part: waits }
+          - { v: busy, n: 1, part: holds }
+          - { v: busy, n: 1, part: taps }
+          - { v: busy, n: 1, part: waits }
+          - { v: busy, n: 2, part: holds }
+          - { v: busy, n: 2, part: taps }
+          - { v: busy, n: 2, part: waits }
+          - { v: split, n: 1, part: holds }
+          - { v: split, n: 1, part: taps }
+          - { v: split, n: 1, part: waits }
+          - { v: sway, n: 1, part: holds }
+          - { v: sway, n: 1, part: taps }
+          - { v: sway, n: 1, part: waits }
+          - { v: sway, n: 2, part: holds }
+          - { v: sway, n: 2, part: taps }
+    env:
+      GPUI_ATTACHED_REQUIRE_DISPLAY: 1
+      LIBGL_ALWAYS_SOFTWARE: 1
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: bins }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS sway xwayland >/dev/null; chmod +x bins/*
+      - shell: bash
+        run: |
+          v=${{ matrix.v }}; B=$PWD/bins; P=$PWD/.probe; cd third_party/gpui/gpui_platform; bad=0
+          order="base fix"; [ ${{ matrix.n }} = 2 ] && order="fix base"
+          show() { grep 'RESULT\|panicked' -A1 || true; }
+          x() { xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" "$@"; }
+          case $v in
+            full) for i in 1 2 3; do x timeout 400 $B/full >run.log 2>&1 && echo "RESULT full run $i pass" || { bad=1; echo "RESULT full run $i FAIL $(grep -A4 'panicked at' run.log | tr '\n' ' ' | cut -c1-300)"; }; done; exit $bad ;;
+            new) for i in 1 2 3 4 5 6 7 8 9 10; do for w in $order $(cd $B; ls -d mut-*); do KEYPROBE=$w ONLYNEW=1 x timeout 100 $B/$w >run.log 2>&1 && echo "RESULT new test $w $i pass" || echo "RESULT new test $w $i FAIL $(grep -A4 'panicked at' run.log | tr '\n' ' ' | cut -c1-200)"; done; done ;;
+            idle) for w in $order; do KEYPROBE="idle $w" x timeout 400 $B/$w 2>&1 | show; done ;;
+            busy) for k in 1 2 3 4; do timeout 900 taskset -c 0,1 yes >/dev/null & done; for w in $order; do KEYPROBE="busy $w" timeout 420 taskset -c 0,1 xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" $B/$w 2>&1 | show; done; pkill -x yes || true ;;
+            split) Xvfb :90 -ac -screen 0 1280x1024x24 -noreset & sleep 2; python3 $P/lab/xproxy.py 590 90 4 & sleep 1; for w in $order; do KEYPROBE="split $w" DISPLAY=:590 timeout 420 $B/$w 2>&1 | show; done ;;
+            sway) Xvfb :0 -screen 0 640x480x24 >/dev/null 2>&1 & sleep 1; export XDG_RUNTIME_DIR=$(mktemp -d); chmod 700 $XDG_RUNTIME_DIR; printf 'xwayland force\nfocus_follows_mouse no\nfor_window [all] floating enable\nexec sh -c "echo $DISPLAY > %s/disp"\n' $XDG_RUNTIME_DIR >s.conf; WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c s.conf >sway.log 2>&1 & sleep 5; export DISPLAY=$(cat $XDG_RUNTIME_DIR/disp); echo "RESULT display $DISPLAY"; for w in $order; do KEYPROBE="sway $w" timeout 420 $B/$w 2>&1 | show; done ;;
+          esac
+  lab:
+    needs: crates
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [busy, split, idle]
+        n: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, filter: "blob:none" }
+      - uses: actions/download-artifact@v4
+        with: { name: lib-release-base, path: lib-release-base }
+      - uses: actions/download-artifact@v4
+        with: { name: lib-release, path: lib-release }
+      - shell: bash
+        run: |
+          docker build -q -t lab .probe/lab & (scripts/linux/fetch-engine.sh --nearest | tail -1 >engine.dir) & wait
+          E=$(cat engine.dir); mkdir -m 777 out run; for v in release release-base; do cp -r "$E" run/$v; cp lib-$v/libardia_app.so run/$v/; done; chmod -R a+rX run; chmod +x run/*/chrome*
+          part=${{ matrix.part }}; load=0; e=""; w=hold-button; cpus=0,1; [ $part = busy ] && load=4; [ $part = split ] && { e="-e SPLIT=4"; cpus=0-3; }; [ $part = ime ] && w=hold-button,ime && load=4
+          one() { docker run --rm --init --shm-size 2g --cpuset-cpus $cpus $e --user 1000:1000 -v $PWD/.probe/lab:/lab:ro -v $PWD/run/$1:/run/lab/e:ro -v $PWD/out:/out lab sh -c "for i in \$(seq $load); do timeout 200 yes >/dev/null & done; timeout -k 5 200 python3 /lab/case.py openbox /run/lab/e /out/$1-$2 $((60+$2)) $w" 2>&1 | grep "^control\|FAIL\|Error\|compos" | sed "s/^/RESULT $part $1 /" || true; }
+          order='release-base release'; [ ${{ matrix.n }} = 2 ] && order='release release-base'; k=0; for i in 1; do for v in $order; do k=$((k+1)); one $v $k; done; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-${{ matrix.part }}-${{ matrix.n }}", path: out }
