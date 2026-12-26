@@ -78,7 +78,8 @@ fn ctrl_w_is_recorded_as_a_shortcut_and_searched_for_instead(cx: &mut TestAppCon
         view.handle(Msg::Recording(Some("closeTab".into())), window, cx)
     });
     press(settings.into(), cx, "ctrl-w", false);
-    assert!(is_open(settings, cx));
+    press(settings.into(), cx, "ctrl-w", true);
+    assert!(is_open(settings, cx), "still held after it was recorded");
     settings.read_view(cx, |view, _| assert!(view.recording().is_none()));
 
     send(cx, settings, "keyboardShortcuts");
@@ -101,4 +102,16 @@ fn a_changed_or_removed_close_tab_shortcut_counts_in_settings(cx: &mut TestAppCo
     assert!(is_open(settings, cx), "the old key");
     press(settings.into(), cx, "ctrl-shift-y", false);
     assert!(!is_open(settings, cx), "the new key");
+}
+
+#[gpui::test]
+fn ctrl_w_held_since_a_browser_window_leaves_settings_open(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.run(cx, "duplicateTab");
+    let settings = settings_over(&browser, cx);
+    press(browser.handle.into(), cx, "ctrl-w", false);
+    press(settings.into(), cx, "ctrl-w", true);
+    assert!(is_open(settings, cx));
+    press(settings.into(), cx, "ctrl-w", false);
+    assert!(!is_open(settings, cx), "a new press closes it");
 }
