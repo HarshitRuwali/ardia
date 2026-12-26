@@ -627,9 +627,9 @@ fn sync_both(a: &Mac, b: &Mac) {
     }
 }
 
-#[test]
-fn a_pin_and_a_folder_matched_when_joining_stay_when_their_old_keys_arrive_from_another_computer() {
-    const RENAMED: &str = "https://renamed.example/";
+const RENAMED: &str = "https://renamed.example/";
+
+fn joined_with_old_keys() -> ([Mac; 3], [tempfile::TempDir; 2]) {
     let (first, second) = (tmp(), tmp());
     let (a, b, c) = (mac("pc-a"), mac("pc-b"), mac("pc-c"));
     for m in [&a, &b] {
@@ -663,20 +663,69 @@ fn a_pin_and_a_folder_matched_when_joining_stay_when_their_old_keys_arrive_from_
     b.engine.enter_phrase(&path, &a.words()).unwrap();
     sync_both(&a, &b);
     c.engine.enter_phrase(&path, &a.words()).unwrap();
+    let macs = [a, b, c];
+    sync_all(&macs);
+    (macs, [first, second])
+}
+
+fn sync_all([a, b, c]: &[Mac; 3]) {
     for _ in 0..3 {
-        sync_both(&c, &b);
+        sync_both(c, b);
         a.cycles(1);
     }
-    for (m, name) in [(&a, "a"), (&b, "b"), (&c, "c")] {
-        let area = area(&m.store.snapshot());
-        for home in [TILES[0], RENAMED, MEMBER] {
-            assert!(area.pins.contains_key(home), "{name} lost {home}: {area:?}");
+}
+
+fn unpin(m: &Mac, home: &str) {
+    let s = m.store.snapshot();
+    let mut tabs = s.tabs.values();
+    let tab = tabs.find(|t| t.pin.is_some() && t.pin_home() == home);
+    let tab = tab.unwrap().id.clone();
+    m.store.dispatch(Action::SetPin { tab, pin: None }).unwrap();
+    m.engine.note_pin_choices(&s, &m.store.snapshot());
+}
+
+#[test]
+fn a_pin_and_a_folder_matched_when_joining_stay_when_their_old_keys_arrive_from_another_computer() {
+    let (macs, _folders) = joined_with_old_keys();
+    let areas = macs.each_ref().map(|m| area(&m.store.snapshot()));
+    assert_eq!(areas[0], areas[1]);
+    assert_eq!(areas[1], areas[2]);
+    let count = |of: &BTreeMap<String, BTreeSet<String>>| -> Vec<(String, usize)> {
+        of.iter().map(|(k, v)| (k.clone(), v.len())).collect()
+    };
+    let mut pins = [(TILES[0], 1), (RENAMED, 1), (MEMBER, 2)];
+    pins.sort_unstable();
+    let pins: Vec<_> = pins.iter().map(|(k, n)| ((*k).to_owned(), *n)).collect();
+    assert_eq!(count(&areas[0].pins), pins);
+    let mut folders = [(GROUP.to_owned(), 1), ("Team".to_owned(), 1)];
+    folders.sort_unstable();
+    assert_eq!(count(&areas[0].groups), folders);
+    for m in &macs {
+        let s = m.store.snapshot();
+        for g in s.groups.values().filter(|g| g.pinned) {
+            let homes: Vec<&str> = g.tab_ids.iter().map(|t| s.tabs[t].pin_home()).collect();
+            assert_eq!(homes, [MEMBER], "{}: {}", m.name, g.name);
         }
-        for folder in [GROUP, "Team"] {
-            assert!(
-                area.groups.contains_key(folder),
-                "{name} lost {folder}: {area:?}"
-            );
-        }
+    }
+}
+
+#[test]
+fn pages_left_open_by_pins_that_swapped_keys_never_share_a_key() {
+    let (macs, _folders) = joined_with_old_keys();
+    unpin(&macs[0], TILES[0]);
+    sync_all(&macs);
+    unpin(&macs[1], RENAMED);
+    sync_all(&macs);
+    for m in &macs {
+        let s = m.store.snapshot();
+        let homes = [TILES[0], RENAMED];
+        assert!(
+            !s.tabs
+                .values()
+                .any(|t| t.pin.is_some() && homes.contains(&t.pin_home()))
+        );
+        let keys: Vec<&str> = s.tabs.values().map(|t| t.pin_key()).collect();
+        let distinct: BTreeSet<&str> = keys.iter().copied().collect();
+        assert_eq!(keys.len(), distinct.len(), "{}: {keys:?}", m.name);
     }
 }

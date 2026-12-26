@@ -16,8 +16,8 @@ use super::homes::{member_home, row_home};
 use super::small::arrange_window;
 use super::{
     GROUP_LOOK, PIN_GROUP, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_ORDER, PIN_ROW, PIN_TAB, ROW,
-    anchor_in, home_window, looked_color, marked_tile, new_group_id, new_tab_id, pin_sync,
-    synced_home, tab_mut,
+    anchor_in, free_key, home_window, looked_color, marked_tile, new_group_id, new_tab_id,
+    pin_sync, synced_home, tab_mut,
 };
 use crate::adapters::CycleContext;
 
@@ -741,10 +741,10 @@ pub fn pinned_state(
         .collect();
     remove_quietly(&mut s, &removable);
     for id in &gone_tabs {
+        free_key(&mut s, id, &ids.tab_of_key);
         if let Some(tab) = tab_mut(&mut s, id) {
             tab.pin = None;
             tab.pinned_url = None;
-            tab.pin_key = None;
         }
     }
     for k in changed {
@@ -1036,9 +1036,7 @@ pub fn pinned_state(
                 copy.pinned_url = t.pinned_url.clone();
                 copy.page = TabPage::ASLEEP;
                 Arc::make_mut(&mut s.tabs).insert(copy_id.clone(), Arc::new(copy));
-                if let Some(tab) = tab_mut(&mut s, &id) {
-                    tab.pin_key = None;
-                }
+                free_key(&mut s, &id, &ids.tab_of_key);
                 if let Some(w) = Arc::make_mut(&mut s.windows).get_mut(&window_id) {
                     Arc::make_mut(w).tab_ids.push(copy_id.clone());
                 }
@@ -1160,6 +1158,24 @@ mod tests {
         let keys: HashSet<&str> = pins.map(|t| t.pin_key()).collect();
         assert_eq!(keys, HashSet::from(["moved", id.as_str()]));
         assert_eq!(after.tabs[&id].pin_key(), "moved");
+    }
+
+    #[test]
+    fn a_page_whose_pin_is_gone_never_takes_the_key_of_the_pin_that_uses_its_id() {
+        let (mut s, id) = open_docs();
+        let tab = tab_mut(&mut s, id.as_str()).unwrap();
+        tab.pin = Some(TabPin::Row);
+        tab.pinned_url = Some(DOCS.into());
+        tab.pin_key = Some("moved".into());
+        let back = format!("{PIN_TAB}{id}");
+        let pin = json!({"u": "https://back.example/", "ti": "Back", "pos": "a0"});
+        let gone = format!("{PIN_TAB}moved");
+        let after = apply(&s, [(back, pin)], &gone);
+        let keys: Vec<&str> = after.tabs.values().map(|t| t.pin_key()).collect();
+        let distinct: HashSet<&str> = keys.iter().copied().collect();
+        assert_eq!(keys.len(), distinct.len(), "{keys:?}");
+        assert!(after.tabs[&id].pin.is_none());
+        assert_ne!(after.tabs[&id].pin_key(), id.as_str());
     }
 
     #[test]
