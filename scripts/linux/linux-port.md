@@ -2230,7 +2230,8 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     never listed there and answers once its window leaves the registry. A request the app refuses fails with the
     app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
   - `windows.create` answers once the tabs it opened have an engine tab, so the answer lists them. A tab that never
-    gets one, or a window that never gets focus, holds the answer for 2 s, and then it lists what exists. A window
+    gets one, or a window that never gets the focus or the state asked for, holds the answer for 2 s, and then it lists
+    what exists. A window
     opened without a URL shows a blank New Tab, which has no engine tab yet, so its answer lists no tabs.
   - A window's bounds match stock Chromium: its place on the screen and its size, in DIPs. The host asks the X server
     on X11. Wayland tells no app where its window is, so there it is always at 0,0, and the size comes with the

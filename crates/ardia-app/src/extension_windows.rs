@@ -163,14 +163,7 @@ impl AppCoordinator {
         awaits_focus: bool,
         created: Option<Vec<TabId>>,
     ) {
-        if created.is_some() {
-            self.later_under(
-                "ardia-extension-window",
-                crate::counted::token(),
-                CREATE_WAIT,
-                AppCoordinator::sync_extension_windows_now,
-            );
-        }
+        let creates = created.is_some();
         let mut bridge = self.bridge.lock();
         let from = bridge.extension_windows.looks.get(window).copied();
         bridge
@@ -186,6 +179,15 @@ impl AppCoordinator {
                 created,
                 noted: std::time::Instant::now(),
             });
+        drop(bridge);
+        if creates {
+            self.later_under(
+                "ardia-extension-window",
+                crate::counted::token(),
+                CREATE_WAIT,
+                AppCoordinator::sync_extension_windows_now,
+            );
+        }
     }
 
     #[cfg(test)]
@@ -350,6 +352,7 @@ impl AppCoordinator {
                             .and_then(|tab| bridge.tabs.by_left(&tab.id).copied()),
                         size: sizes.get(id).copied(),
                     };
+                    let described = bridge.extension_windows.sent.contains_key(id);
                     let done: Vec<String> = bridge
                         .extension_windows
                         .done
@@ -358,7 +361,7 @@ impl AppCoordinator {
                         .flatten()
                         .filter(|pending| {
                             let shown = platform_focused.as_ref() == Some(id);
-                            pending.waited_enough(now)
+                            described && pending.waited_enough(now)
                                 || pending.settled_by(wanted.state, shown)
                                     && pending.created.iter().flatten().all(|tab| {
                                         bridge.tabs.by_left(tab).is_some()

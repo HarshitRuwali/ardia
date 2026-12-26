@@ -261,16 +261,16 @@ impl AppCoordinator {
             None
         };
         let torn = self.torn_off_group(&tabs, kind);
+        let mut opened = Vec::new();
         let window = if torn.is_empty() {
-            let window = self
-                .act_for_extension(Action::OpenWindow {
-                    kind,
-                    profile,
-                    url: first_url,
-                    frame: None,
-                })?
-                .window
-                .ok_or("no window opened")?;
+            let made = self.act_for_extension(Action::OpenWindow {
+                kind,
+                profile,
+                url: first_url,
+                frame: None,
+            })?;
+            let window = made.window.ok_or("no window opened")?;
+            opened.extend(made.tab);
             if kind == WindowKind::LittleArdia {
                 let open = self.store().snapshot();
                 let mut bridge = self.bridge.lock();
@@ -299,7 +299,7 @@ impl AppCoordinator {
         };
         let more = if tabs.is_empty() { 1 } else { 0 };
         for url in wanted.urls.iter().skip(more) {
-            self.act_for_extension(Action::NewTab {
+            let made = self.act_for_extension(Action::NewTab {
                 window: window.clone(),
                 tab: NewTab {
                     url: Some(url.clone()),
@@ -307,6 +307,7 @@ impl AppCoordinator {
                     ..NewTab::default()
                 },
             })?;
+            opened.extend(made.tab);
         }
         let still_open = self.store().snapshot();
         let keep_focus = focused_before.filter(|previous| {
@@ -327,12 +328,6 @@ impl AppCoordinator {
             self.want_window_look(&window, look);
         }
         let awaits = awaits.filter(|look| *look != ExtensionWindowState::Minimized);
-        let opened = still_open
-            .window(window.as_str())
-            .map_or_else(Vec::new, |made| {
-                let new = made.tab_ids.iter().filter(|tab| !tabs.contains(tab));
-                new.cloned().collect()
-            });
         self.note_extension_request_done(&window, request, awaits, wanted.focused, Some(opened));
         Ok(())
     }

@@ -8332,6 +8332,39 @@ mod tests {
     }
 
     #[test]
+    fn a_created_window_does_not_wait_for_the_pins_it_shares() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.app
+            .dispatch_action(Action::PinTabs {
+                tabs: vec![h.tab.clone()],
+                pin: Some(ardia_state::model::TabPin::Row),
+            })
+            .unwrap();
+        h.pump_all();
+        let made = create_for_extension(&h, &["https://a.test/"], false);
+        let state = h.app.store().snapshot();
+        assert_eq!(state.window(made.as_str()).unwrap().tab_ids.len(), 2);
+        attach_window(&h, &made, 0x80);
+        h.pump_all();
+        assert_eq!(create_answers(&h), vec![1]);
+    }
+
+    #[test]
+    fn a_window_that_attaches_late_still_answers_with_its_tabs() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let made = create_for_extension(&h, &["https://a.test/"], false);
+        h.app.let_extension_creates_wait_enough();
+        attach_window(&h, &made, 0x80);
+        h.pump_all();
+        assert_eq!(create_answers(&h), vec![1]);
+    }
+
+    #[test]
     fn a_create_that_never_gets_focus_still_answers() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let h = SlotApp::build(EngineBackend::Linux, false);
