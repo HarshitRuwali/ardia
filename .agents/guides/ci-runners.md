@@ -100,6 +100,14 @@ don't see those entries. `release-rpm-install` saves none of its own, so it down
 8 vCPUs: 16 built the same commit in 82 seconds against 72. `Linux GPUI scripts` stays on `ubuntu-24.04` because it runs
 beside the build and ends before verification does.
 
+`gpui-verify-arm64` starts with `gpui-arm64` instead of after it: it installs packages and fetches the engine while the app
+compiles, then waits for that build's upload. The arm64 build runs only when its engine table changes, so its verify caches are
+usually cold and the overlap hides them. `gpui-verify` (x64) runs far more often and still starts after its build, because two
+idle 8-vCPU runners would cost more than they save there. The fast arm64 build also runs the compiler frontend
+on 8 threads (`scripts/linux/rustc-threads.sh`): `ardia-ui` and `ardia-app` compile one after the other and each spent about 55
+seconds there on one thread, so more vCPUs alone didn't help. The wrapper sets `RUSTC_BOOTSTRAP` itself, because exporting it
+recompiles every dependency. Releases and x64 keep the stable single-threaded frontend.
+
 `deploy.yml` builds the docs and dashboard on the runner, in the same pinned Alpine image production uses, and sends
 Hexclave a Dockerfile and one `app.tar` (#16292). Hexclave's own builder has one worker and a slow disk: there the docs' npm installs
 and Next.js build took 190–420 seconds and copying the dashboard's 48,000 `node_modules` files took 35. Keep `RUN` out
@@ -117,6 +125,18 @@ installers smoke tests the x64 app inside `Windows GPUI (x64 build)`, so `Window
 `Linux GPUI (x64)`, `Windows GPUI (x64)` and `Windows GPUI (arm64)` as skipped, while `GPUI lint`, `GPUI Linux` and `GPUI lint (Windows)`
 build and test what it changed. A job is skipped only when `identity` clearly answers `false`, and never in a release: without a
 clear answer it runs and fails.
+
+Adding `land` or `full-ci` starts `windows.yml` again, and `scripts/ci/windows-reuse.mjs` skips each job whose newest run on
+the same head passed with the same scope. Every pull request run records that scope as a hash per job in a `Windows job scopes`
+notice on `identity`. The build number isn't part of it, since it changes with every commit on main. A build runs again whenever
+a job that waits for its binaries does, and a job counts as passed only if its build passed in the same run. Runs over 24 hours
+old, from before a base change or without a readable notice don't count, and a failed lookup or "Re-run all jobs" runs
+everything. A job that reads a new `needs.identity.outputs` value needs it in `JOBS` in that script
+(`windows-reuse.test.mjs` checks). `vouch.cjs` tells a fork's fully reused run from one its gate held back by `identity`,
+which succeeds only in the first, so keep that job running.
+
+A manual `windows.yml` run without a version on a branch other than main cancels the one before it on that branch. Start one
+with `build=everything` if you need both the x64 and arm64 apps.
 
 `installer-check.ps1` waits out the installer's own 30-second limit three times, so its checks have six shards: `1` is
 the installed copy's update settings and an update while a scanner reads `Ardia.exe`, `2`, `3` and `4` are the updates
@@ -167,6 +187,8 @@ execution environment.
   GitHub's runners `pnpm typecheck` and the turbo test tasks run in full.
 - The Android job in `mobile-core.yml` runs Gradle with `--build-cache`. Successful pushes to `main` save dependencies
   and the wrapper once per build file hash, excluding local build outputs. Pull requests restore read-only.
+- Give Xcode's `COMPILATION_CACHE_LIMIT_SIZE` a unit, such as `3G`. A bare number is bytes, so `512` kept clearing the
+  cache while the app and the simulator tests in `mobile-core.yml` were reading it (#17241).
 - `core-rs` keeps its Cargo registry and `target` in the Actions cache, keyed by the toolchain and lockfiles.
 - The GPUI jobs keep their Cargo registry and `target` through `.github/actions/rust-env` and `rust-cache-save`, keyed
   `<prefix>-rust-<toolchain>-{main-<lockfiles hash>-<UTC window or source tree> | pr-<N>-<lockfiles hash>}`.
