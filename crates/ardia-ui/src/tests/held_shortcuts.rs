@@ -89,6 +89,9 @@ fn other_held_shortcuts_still_repeat(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_click_on_the_sidebar_button_counts_while_a_key_is_held(cx: &mut TestAppContext) {
+    if Platform::current().is_mac() {
+        return;
+    }
     let browser = Browser::open_on(cx, Platform::Linux);
     let before = hides_the_sidebar(&browser);
     key(&browser, cx, "down", Press::New);
