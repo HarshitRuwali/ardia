@@ -508,6 +508,7 @@ pub(crate) struct X11NativeViews {
     moved_to: Cell<Option<xproto::Window>>,
     shapes: bool,
     damage: Cell<Option<bool>>,
+    change_began_at: Cell<u16>,
     window_shape: Cell<Option<WindowShape>>,
     scale: Cell<f32>,
     views: RefCell<Vec<AttachedView>>,
@@ -568,6 +569,7 @@ impl X11NativeViews {
             moved_to: Cell::new(None),
             shapes,
             damage: Cell::new(None),
+            change_began_at: Cell::new(0),
             window_shape: Cell::default(),
             scale: Cell::new(1.),
             views: RefCell::default(),
@@ -787,6 +789,7 @@ impl X11NativeViews {
             return;
         };
         attached.view_shaped = shaped;
+        self.change_begins();
         self.apply_container_shape(attached, true);
         self.settle_background(attached);
         self.first_frame_changes(attached, Change::Reshaped);
@@ -802,6 +805,7 @@ impl X11NativeViews {
             return;
         }
         attached.radii = radii;
+        self.change_begins();
         if self.apply_container_shape(attached, false) {
             self.first_frame_changes(attached, Change::Reshaped);
             self.xcb.flush().log_err();
@@ -1339,6 +1343,7 @@ impl X11NativeViews {
                 placements.push((native_view.id, placement, native_view.background));
             }
         }
+        self.change_begins();
         let mut placed = Vec::new();
         let mut changed = false;
         let mut repainted = false;

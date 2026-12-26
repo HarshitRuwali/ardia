@@ -261,7 +261,8 @@ package job red after almost every merge.
   that `engine/engine-key.sh --platform linux --paths` reads from the working tree.
   The weekly AlmaLinux and Fedora RPM caches keep distribution repository metadata alongside the RPMs
   when both fit in 250 MiB. On an exact hit DNF tries the cached tools and dependencies first, then refreshes
-  from mirrors if needed. The signed Ardia repository always refreshes for each test scenario.
+  from mirrors if needed, retrying failed downloads for a bounded time (`scripts/linux/rpm-install-test.sh --help`).
+  The signed Ardia repository always refreshes for each test scenario.
   The Flatpak jobs use `package.py --fast --flatpak-repo` to export `dev.ardia.Ardia//stable` to a local
   `bare-user-only` OSTree repository. This skips archive compression, debug extension generation and the bundle's
   LZMA compression. Releases keep the default export format, including when `release.sh` defers bundling.

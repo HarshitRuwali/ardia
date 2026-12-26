@@ -17,12 +17,19 @@ pub(super) struct FrameWatch {
     damage: damage::Damage,
     created_at: u16,
     armed_at: u16,
+    replaced_at: Option<u16>,
 }
 
 impl FrameWatch {
     fn hears(self, event: &damage::NotifyEvent) -> bool {
         let since_created = |sequence: u16| sequence.wrapping_sub(self.created_at);
-        self.damage == event.damage && since_created(event.sequence) >= since_created(self.armed_at)
+        let whole_page =
+            event.area.width >= event.geometry.width && event.area.height >= event.geometry.height;
+        self.damage == event.damage
+            && since_created(event.sequence) >= since_created(self.armed_at)
+            && self.replaced_at.is_none_or(|replaced| {
+                whole_page && since_created(event.sequence) <= since_created(replaced)
+            })
     }
 }
 
@@ -32,6 +39,7 @@ pub(super) enum FirstFrame {
     Hidden,
     Awaited {
         watch: Option<FrameWatch>,
+        earlier: Option<FrameWatch>,
         keeps_page_below: bool,
     },
     Drawn,
@@ -73,6 +81,16 @@ impl FirstFrame {
         }
     }
 
+    fn hears(self, event: &damage::NotifyEvent) -> bool {
+        match self {
+            Self::Awaited { watch, earlier, .. } => [watch, earlier]
+                .into_iter()
+                .flatten()
+                .any(|watch| watch.hears(event)),
+            Self::Hidden | Self::Drawn => false,
+        }
+    }
+
     fn after(self, change: Change) -> (Self, Steps) {
         let kept = self.keeps_page_below();
         let ended = Steps {
@@ -83,6 +101,7 @@ impl FirstFrame {
             (_, Change::Shown { covers_a_page }) => (
                 Self::Awaited {
                     watch: None,
+                    earlier: None,
                     keeps_page_below: covers_a_page,
                 },
                 ended,
@@ -90,6 +109,7 @@ impl FirstFrame {
             (Self::Awaited { .. }, Change::Placed | Change::Reshaped) => (
                 Self::Awaited {
                     watch: None,
+                    earlier: self.watch(),
                     keeps_page_below: kept,
                 },
                 Steps {
@@ -102,12 +122,14 @@ impl FirstFrame {
             (
                 Self::Awaited {
                     watch,
+                    earlier,
                     keeps_page_below: true,
                 },
                 Change::Uncovered,
             ) => (
                 Self::Awaited {
                     watch,
+                    earlier,
                     keeps_page_below: false,
                 },
                 Steps {
@@ -221,8 +243,11 @@ impl X11NativeViews {
             self.cover_kept_picture(attached);
         }
         if steps.watch
-            && let FirstFrame::Awaited { watch, .. } = &mut attached.first_frame
+            && let FirstFrame::Awaited { watch, earlier, .. } = &mut attached.first_frame
         {
+            if let Some(earlier) = earlier {
+                earlier.replaced_at = Some(self.change_began_at.get());
+            }
             *watch = self.arm_frame_watch(attached.view).log_err();
             self.ask_for_a_frame(attached);
         }
@@ -248,6 +273,12 @@ impl X11NativeViews {
             .log_err();
     }
 
+    pub(super) fn change_begins(&self) {
+        if let Some(mark) = self.xcb.no_operation().log_err() {
+            self.change_began_at.set(mark.sequence_number() as u16);
+        }
+    }
+
     fn arm_frame_watch(&self, view: xproto::Window) -> anyhow::Result<FrameWatch> {
         let damage = self.xcb.generate_id()?;
         let created = self
@@ -258,17 +289,14 @@ impl X11NativeViews {
             damage,
             created_at: created.sequence_number() as u16,
             armed_at: armed.sequence_number() as u16,
+            replaced_at: None,
         })
     }
 
     pub(crate) fn view_damaged(&self, event: &damage::NotifyEvent) {
         let mut views = self.views.borrow_mut();
         let Some(attached) = views.iter_mut().find(|attached| {
-            attached.view == event.drawable
-                && attached
-                    .first_frame
-                    .watch()
-                    .is_some_and(|watch| watch.hears(event))
+            attached.view == event.drawable && attached.first_frame.hears(event)
         }) else {
             return;
         };
@@ -316,6 +344,7 @@ mod tests {
                 damage: 3,
                 created_at,
                 armed_at,
+                replaced_at: None,
             };
             assert!(!watch.hears(&damaged(3, created_at)));
             assert!(!watch.hears(&damaged(3, created_at.wrapping_add(1))));
@@ -323,6 +352,20 @@ mod tests {
                 assert!(watch.hears(&damaged(3, armed_at.wrapping_add(later))));
             }
             assert!(!watch.hears(&damaged(4, armed_at.wrapping_add(1))));
+
+            let replaced = FrameWatch {
+                replaced_at: Some(armed_at.wrapping_add(5)),
+                ..watch
+            };
+            assert!(!replaced.hears(&damaged(3, created_at)));
+            for (later, before_the_change) in [(0, true), (5, true), (6, false), (1 << 15, false)] {
+                let event = damaged(3, armed_at.wrapping_add(later));
+                assert_eq!(replaced.hears(&event), before_the_change);
+            }
+            let mut hole = damaged(3, armed_at.wrapping_add(1));
+            hole.geometry.width = 800;
+            hole.area.width = 90;
+            assert!(!replaced.hears(&hole), "the server filled a closed hole");
         }
     }
 
@@ -377,6 +420,7 @@ mod tests {
     const CREATED: u16 = 1;
     const ARMED: u16 = 2;
     const LATER: u16 = 3;
+    const AFTER_THE_CHANGE: u16 = 4;
     const MOST_NOTICES: usize = 4;
 
     impl World {
@@ -395,18 +439,26 @@ mod tests {
         fn key(&self) -> String {
             let age = |damage: damage::Damage| u32::from(self.sequence) - damage;
             format!(
-                "{:?} {} {:?} {} {:?} {} {:?}",
+                "{:?} {} {} {:?} {} {:?} {} {:?}",
                 std::mem::discriminant(&self.frame),
                 self.frame.keeps_page_below(),
+                self.earlier().is_some(),
                 self.page,
                 self.drew_since_shown,
                 self.watched.map(|(_, heard)| heard),
                 self.asked,
                 self.notices
                     .iter()
-                    .map(|(damage, sequence)| (age(*damage).min(1), *sequence))
+                    .map(|(damage, sequence)| (age(*damage).min(2), *sequence))
                     .collect::<Vec<_>>()
             )
+        }
+
+        fn earlier(&self) -> Option<FrameWatch> {
+            match self.frame {
+                FirstFrame::Awaited { earlier, .. } => earlier,
+                _ => None,
+            }
         }
 
         fn page_draws(&mut self) {
@@ -429,6 +481,9 @@ mod tests {
                     .map(|(watch, _)| watch),
                 "drops a watch the server doesn't have"
             );
+            if let (Some((watch, false)), true) = (self.watched, steps.watch) {
+                self.notices.push((watch.damage, AFTER_THE_CHANGE));
+            }
             if steps.drop.is_some() {
                 self.watched = None;
             }
@@ -452,6 +507,7 @@ mod tests {
                 damage: u32::from(self.sequence),
                 created_at: CREATED,
                 armed_at: ARMED,
+                replaced_at: None,
             };
             self.notices.push((watch.damage, CREATED));
             if draws == DrawsWhile::WatchUnarmed {
@@ -461,9 +517,17 @@ mod tests {
             if draws == DrawsWhile::ArmedUnasked {
                 self.page_draws();
             }
-            let FirstFrame::Awaited { watch: known, .. } = &mut self.frame else {
+            let FirstFrame::Awaited {
+                watch: known,
+                earlier,
+                ..
+            } = &mut self.frame
+            else {
                 panic!("watches a page that isn't awaited");
             };
+            if let Some(earlier) = earlier {
+                earlier.replaced_at = Some(LATER);
+            }
             *known = Some(watch);
             self.asked = true;
         }
@@ -491,11 +555,7 @@ mod tests {
                 }
                 Event::NoticeArrives if !self.notices.is_empty() => {
                     let (damage, sequence) = world.notices.remove(0);
-                    let heard = world
-                        .frame
-                        .watch()
-                        .is_some_and(|watch| watch.hears(&damaged(damage, sequence)));
-                    if heard {
+                    if world.frame.hears(&damaged(damage, sequence)) {
                         world.change(Change::Drew, DrawsWhile::Idle);
                     }
                 }
@@ -546,6 +606,30 @@ mod tests {
                 (FirstFrame::Drawn, Page::Drew),
                 "the page's frame is never noticed: {self:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_frame_read_after_the_next_change_still_counts() {
+        for covers_a_page in [false, true] {
+            for change in [
+                Event::Moved(covers_a_page, DrawsWhile::Idle),
+                Event::Reshaped(DrawsWhile::Idle),
+            ] {
+                for draws in [false, true] {
+                    let mut world = World::new()
+                        .after(Event::Shown(covers_a_page, DrawsWhile::Idle))
+                        .unwrap();
+                    if draws {
+                        world = world.after(Event::PageDraws).unwrap();
+                    }
+                    world = world.after(change).unwrap();
+                    while !world.notices.is_empty() {
+                        world = world.after(Event::NoticeArrives).unwrap();
+                    }
+                    assert_eq!(world.frame == FirstFrame::Drawn, draws, "{change:?}");
+                }
+            }
         }
     }
 
