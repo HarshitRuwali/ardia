@@ -6647,6 +6647,12 @@ test("Little Ardia and its search choose their display in one place, and every p
   }
 });
 
+test("Search with Little Ardia is never larger than its display, and its panel follows the window (#17252)", () => {
+  const search = production(read(`${ui}/little_search.rs`));
+  assert.match(functionBody(search, "options"), /\[width\.min\(frame\[2\]\), height\.min\(frame\[3\]\)\]/);
+  assert.doesNotMatch(search, /px\(BAR_WIDTH/, "a fixed width runs past a narrow display");
+});
+
 test("a link from another app carries where it was clicked to the Little Ardia it opens", () => {
   const bridge = read("crates/ardia-engine/src/macos/bridge.mm");
   assert.match(bridge, /opened\[@"pointer"\] = ardia_links::Pointer\(NSEvent\.mouseLocation\);/);
@@ -7641,5 +7647,24 @@ test("a Wayland drag stays with its window until the button is released (#17098)
   assert.match(client, /state\.page_pointer = page;\s*state\.dragged_over_page\(local\);/, "a drag that enters a page notes where, so a release there isn't sent to where the pointer left the window");
   assert.match(client, /wl_pointer::Event::Motion \{[^}]*\} if state\.held_pointer\.over_page\(\) => \{\s*state\.dragged_over_page\(/, "and so does each move over it");
   assert.match(client, /if let Some\(position\) = page\.window_position\(\) \{\s*self\.mouse_location = Some\(position\);/);
-  assert.match(client, /let page = client\.borrow_mut\(\)\.page_pointer\.take\(\);\s*self\.pointer_left\(\);\s*client\.borrow_mut\(\)\.page_pointer = page;/, "a release over a page keeps the page and the place on it for the next press");
+  assert.match(client, /let page = client\.borrow_mut\(\)\.page_pointer\.take\(\);\s*self\.pointer_left\(\);[\s\S]{0,400}?\.page_pointer = page;/, "a release over a page keeps the page and the place on it for the next press");
+});
+
+test("Linux and Windows tell the window which page the pointer is over (#17098)", () => {
+  const wayland = production(read(waylandClient));
+  assert.match(wayland, /NativeViewPointerEvent \{\s*page: Some\(gpui::HoveredPage::View\(page\.id\)\),?\s*\}/, "Wayland: entering a page");
+  assert.match(wayland, /NativeViewPointerEvent::default\(\)/, "Wayland: leaving it");
+  const x11 = production(read("third_party/gpui/gpui_linux/src/linux/x11/client.rs"));
+  assert.match(x11, /Event::EnterNotify\(crossing\) => self\.page_crossed\(&crossing, true\)/);
+  assert.match(x11, /Event::LeaveNotify\(crossing\) => self\.page_crossed\(&crossing, false\)/);
+  const windows = production(read("third_party/gpui/gpui_windows/src/native_views.rs"));
+  const route = block(windows, /fn route_native_view_message\([\s\S]*?\{([\s\S]*?)\n    \}/, "route_native_view_message");
+  assert.doesNotMatch(route, /pointer_over_page/, "Windows: the engine keeps its own windows' messages from pre_translate_message, and every page is one, so page hover can't be read there");
+  assert.match(production(read("third_party/gpui/gpui_windows/src/window.rs")), /crate::fast::page_pointer::watch\(\);/, "Windows: opening a window starts the message hook that sees them");
+  assert.match(production(read("third_party/gpui/gpui_windows/src/fast/page_pointer.rs")), /GetWindow\(root, GW_OWNER\)/, "Windows: a real page is a top-level window the app's window owns, not a child of it");
+  assert.match(production(read("third_party/gpui/gpui_windows/src/fast/page_pointer.rs")), /WM_MOUSEMOVE => moved_over\(message\.hwnd\),\s*WM_MOUSELEAVE => left\(message\.hwnd\),/);
+  assert.match(production(read("third_party/gpui/gpui_windows/src/fast/page_pointer.rs")), /if previous != window \{\s*tell\(previous, HWND::default\(\)\);\s*\}\s*if !window\.is_invalid\(\) \{\s*crate::fast::pointer_exit::track\(page, TME_LEAVE\);/, "Windows: a move to another window's page ends the first window's hover, and a page that never asked Windows for its leave still sends one");
+  assert.match(production(read("third_party/gpui/gpui_windows/src/events.rs")), /fn handle_mouse_move_msg\([\s\S]{0,300}?self\.pointer_over_page\(HWND::default\(\)\);/, "Windows: a move over the window itself ends the page's hover before the move is dispatched");
+  const handle = production(read("crates/ardia-ui/src/content/pane_handle.rs"));
+  assert.match(handle, /NativeViewPointerEvent/, "a page there takes the mouse moves itself, so a hover watch that only hears MouseMoveEvent never fires over it");
 });

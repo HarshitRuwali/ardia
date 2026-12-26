@@ -7,6 +7,10 @@ fn main() {
         linux_host::refuse_the_unreachable_display();
         return;
     }
+    if std::env::args().any(|arg| arg == linux_host::NO_RANDR_CHILD) {
+        linux_host::repaint_without_randr();
+        return;
+    }
     linux_host::run();
 }
 
@@ -14,8 +18,8 @@ fn main() {
 mod linux_host {
     use gpui::{
         AppContext as _, Bounds, ContentMask, Context, Corners, DispatchEventResult, FileDropEvent,
-        FocusHandle, Focusable as _, HitboxId, Hsla, InteractiveElement as _, IntoElement,
-        MouseButton, NativeView, NativeViewId, NativeViewInputStep, PaintNativeView,
+        FocusHandle, Focusable as _, HitboxId, HoveredPage, Hsla, InteractiveElement as _,
+        IntoElement, MouseButton, NativeView, NativeViewId, NativeViewInputStep, PaintNativeView,
         ParentElement as _, Pixels, Platform, PlatformInput, PlatformWindow, Point, Quad, Render,
         ScaledPixels, Scene, Styled as _, Window, WindowBackgroundAppearance, WindowBounds,
         WindowHandle, WindowId, WindowKind, WindowOptions, WindowParams, div, point, px, rgba,
@@ -32,7 +36,7 @@ mod linux_host {
         time::{Duration, Instant},
     };
     use x11rb::{
-        connection::Connection,
+        connection::{Connection, RequestConnection as _},
         properties::{WmSizeHints, WmSizeHintsSpecification},
         protocol::{
             Event,
@@ -553,6 +557,7 @@ mod linux_host {
 
         wayland_only_sessions_are_refused(&display);
         an_unreachable_x_server_is_refused();
+        an_x_server_without_randr_still_repaints(required);
         an_attached_application_runs_embedded();
         a_page_slot_follows_layout_and_takes_focus();
         a_held_key_closes_only_the_window_it_was_pressed_in();
@@ -608,6 +613,7 @@ mod linux_host {
             a_window_opens_at_the_origin_it_asked_for(&host, &platform, &engine);
             a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
             maximized_and_fullscreen_windows_keep_their_normal_bounds(&host, &platform, &engine);
+            a_page_that_moves_every_frame_leaves_the_host_its_turns(&host, &platform, &engine);
             a_frame_the_surface_refuses_is_asked_for_again(&host, &platform, &engine);
             a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
             a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(
@@ -676,6 +682,79 @@ mod linux_host {
             .status()
             .expect("the unreachable display check runs");
         assert!(status.success(), "the unreachable display check failed");
+    }
+
+    pub const NO_RANDR_CHILD: &str = "--no-randr-child";
+
+    pub fn repaint_without_randr() {
+        let host = Rc::new(PollLoop::default());
+        let platform: Rc<dyn Platform> =
+            gpui_linux::attached_linux_platform(host.clone()).expect("an attached X11 platform");
+        platform.run(Box::new(|| {}));
+        let (engine, _) = x11rb::connect(None).expect("a second X connection");
+        assert!(
+            engine
+                .extension_information(x11rb::protocol::randr::X11_EXTENSION_NAME)
+                .unwrap()
+                .is_none(),
+            "this X server has no RANDR"
+        );
+        let (window, xid) = open_window(&platform, 63);
+        let presents = Rc::new(Cell::new(0));
+        window.on_request_frame(Box::new({
+            let presents = presents.clone();
+            move |options| {
+                presents.set(presents.get() + usize::from(options.require_presentation));
+            }
+        }));
+        host.pump_until(|| is_viewable(&engine, xid), "the GPUI window to map");
+        host.pump_for(Duration::from_millis(50));
+        let before = presents.get();
+        engine
+            .clear_area(true, xid, 0, 0, 20, 20)
+            .unwrap()
+            .check()
+            .unwrap();
+        host.pump_until(
+            || presents.get() > before,
+            "an uncovered area to be presented without RANDR",
+        );
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+    }
+
+    fn an_x_server_without_randr_still_repaints(required: bool) {
+        use std::io::BufRead as _;
+
+        let server = std::process::Command::new("Xvfb")
+            .args(["-displayfd", "1", "-extension", "RANDR", "-noreset"])
+            .args(["-screen", "0", "1280x1024x24"])
+            .stdout(std::process::Stdio::piped())
+            .spawn();
+        let mut server = match server {
+            Ok(server) => server,
+            Err(error) => {
+                assert!(!required, "the RANDR check needs Xvfb: {error}");
+                eprintln!("attached_linux: RANDR check skipped, Xvfb didn't start: {error}");
+                return;
+            }
+        };
+        let mut number = String::new();
+        std::io::BufReader::new(server.stdout.take().expect("the display number"))
+            .read_line(&mut number)
+            .expect("Xvfb says its display number");
+        let status = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .arg(NO_RANDR_CHILD)
+            .env("DISPLAY", format!(":{}", number.trim()))
+            .env_remove("XAUTHORITY")
+            .env_remove("WAYLAND_DISPLAY")
+            .status();
+        server.kill().expect("Xvfb stops");
+        server.wait().expect("Xvfb ends");
+        assert!(
+            status.expect("the RANDR check runs").success(),
+            "the RANDR check failed"
+        );
     }
 
     fn an_attached_application_runs_embedded() {
@@ -1312,6 +1391,48 @@ mod linux_host {
             xproto::MOTION_NOTIFY_EVENT,
             0,
             Some((at.dst_x, at.dst_y)),
+        );
+        let crossings = || -> Vec<Option<NativeViewId>> {
+            inputs
+                .borrow()
+                .iter()
+                .filter_map(|input| match input {
+                    PlatformInput::NativeViewPointer(crossed) => {
+                        Some(crossed.page.map(|page| match page {
+                            HoveredPage::View(id) => id,
+                            HoveredPage::AtCursor => unreachable!("X11 names the page"),
+                        }))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        host.pump_until(
+            || crossings().last() == Some(&Some(page_id)),
+            "the window to hear that the pointer is over the page",
+        );
+        fake_pointer(
+            engine,
+            xproto::MOTION_NOTIFY_EVENT,
+            0,
+            Some((
+                at.dst_x - inside[0] as i16 + 5,
+                at.dst_y - inside[1] as i16 + 5,
+            )),
+        );
+        host.pump_until(
+            || crossings().last() == Some(&None),
+            "the window to hear that the pointer left the page",
+        );
+        fake_pointer(
+            engine,
+            xproto::MOTION_NOTIFY_EVENT,
+            0,
+            Some((at.dst_x, at.dst_y)),
+        );
+        host.pump_until(
+            || crossings().last() == Some(&Some(page_id)),
+            "the window to hear that the pointer is back over the page",
         );
         let key_reaches_page = |expected: bool, when: &str| {
             host.pump_for(Duration::from_millis(50));
@@ -3794,6 +3915,100 @@ mod linux_host {
                 }
             }
         }
+    }
+
+    fn a_page_that_moves_every_frame_leaves_the_host_its_turns(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        const MOVES: usize = 12;
+        let (window, xid) = open_window(platform, 62);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let scale = window.scale_factor();
+        let page = create_page(engine);
+        let id = NativeViewId::for_test(62);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+        window.draw(&scene_with_page(id, scale));
+        host.pump_until(|| is_viewable(engine, page), "the page to show");
+        let container = parent_of(engine, page);
+        host.pump_for(Duration::from_millis(50));
+
+        let window = Rc::new(window);
+        let frames = Rc::new(Cell::new(0));
+        let presents = Rc::new(Cell::new(0));
+        let (watching, _) = x11rb::connect(None).expect("an X connection that watches the page");
+        window.on_request_frame(Box::new({
+            let (window, frames) = (Rc::downgrade(&window), frames.clone());
+            let presents = presents.clone();
+            move |options| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                presents.set(presents.get() + usize::from(options.require_presentation));
+                if frames.get() == MOVES {
+                    return;
+                }
+                frames.set(frames.get() + 1);
+                let moved = [
+                    PAGE[0] + 8. * frames.get() as f32,
+                    PAGE[1],
+                    PAGE[2],
+                    PAGE[3],
+                ];
+                let mut scene = Scene::default();
+                scene.insert_primitive(PaintNativeView::new(
+                    id,
+                    HitboxId::placeholder(),
+                    scaled(moved, scale),
+                    ContentMask {
+                        bounds: scaled([0., 0., 800., 600.], scale),
+                    },
+                    Hsla::default(),
+                ));
+                scene.finish();
+                window.draw(&scene);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while rect_in(&watching, container, xid) != device(moved, scale) {
+                    assert!(Instant::now() < deadline, "the page never moved");
+                }
+                window.schedule_frame();
+            }
+        }));
+        window.schedule_frame();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while frames.get() < MOVES {
+            assert!(Instant::now() < deadline, "the page stopped moving");
+            let before = frames.get();
+            host.turn(Duration::from_millis(10));
+            assert!(
+                frames.get() - before <= 1,
+                "{} frames ran in one turn, and the host waited for all of them",
+                frames.get() - before
+            );
+        }
+        host.pump_until(
+            || presents.get() > 0,
+            "what the page uncovered to be presented",
+        );
+
+        host.pump_for(Duration::from_millis(50));
+        let before = presents.get();
+        engine
+            .clear_area(true, xid, 0, 0, 20, 20)
+            .unwrap()
+            .check()
+            .unwrap();
+        host.pump_until(
+            || presents.get() > before,
+            "a window that nothing animates to present what was uncovered",
+        );
+        drop(attachment);
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+        engine.destroy_window(page).unwrap();
+        engine.sync().unwrap();
     }
 
     fn a_frame_the_surface_refuses_is_asked_for_again(
