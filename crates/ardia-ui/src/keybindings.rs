@@ -1,3 +1,4 @@
+mod close_settings;
 pub mod page_keyboard;
 pub mod plugins;
 
@@ -539,24 +540,15 @@ fn contexts_for(id: &str) -> &'static [&'static str] {
     }
 }
 
-fn closes_settings_on(platform: Platform, id: &str) -> bool {
-    !platform.is_mac() && id == Command::CloseTab.id()
-}
-
 fn predicates() -> Vec<(&'static str, Rc<KeyBindingContextPredicate>)> {
-    [
-        APP_CONTEXT,
-        BROWSER_CONTEXT,
-        LITTLE_CONTEXT,
-        SETTINGS_CONTEXT,
-    ]
-    .into_iter()
-    .filter_map(|name| {
-        KeyBindingContextPredicate::parse(name)
-            .ok()
-            .map(|predicate| (name, Rc::new(predicate)))
-    })
-    .collect()
+    [APP_CONTEXT, BROWSER_CONTEXT, LITTLE_CONTEXT]
+        .into_iter()
+        .filter_map(|name| {
+            KeyBindingContextPredicate::parse(name)
+                .ok()
+                .map(|predicate| (name, Rc::new(predicate)))
+        })
+        .collect()
 }
 
 pub fn command_bindings(
@@ -581,12 +573,11 @@ fn command_bindings_on(
         if handled_by_platform_on(platform, &source.id) {
             continue;
         }
-        let in_settings = closes_settings_on(platform, &source.id).then_some(&SETTINGS_CONTEXT);
-        for name in contexts_for(&source.id).iter().chain(in_settings) {
+        for name in contexts_for(&source.id) {
             let Some((_, predicate)) = predicates.iter().find(|(known, _)| known == name) else {
                 continue;
             };
-            let page_scoped = !matches!(*name, APP_CONTEXT | SETTINGS_CONTEXT);
+            let page_scoped = *name != APP_CONTEXT;
             let switcher = matches!(source.id.as_str(), SWITCHER_FORWARD | SWITCHER_BACKWARD);
             let over_full_page = RESERVED_OVER_A_FULL_SCREEN_PAGE.contains(&source.id.as_str());
             let mut bound: Vec<String> = Vec::new();
@@ -640,12 +631,11 @@ fn command_bindings_on(
                         load(Box::new(RunCommand::new(source.id.clone())), full, &mut out);
                     }
                 } else {
-                    let action = if *name == SETTINGS_CONTEXT {
-                        Box::new(CloseWhenReleased)
-                    } else {
-                        action_for_on(platform, &source.id)
-                    };
-                    load(action, Rc::clone(predicate), &mut out);
+                    load(
+                        action_for_on(platform, &source.id),
+                        Rc::clone(predicate),
+                        &mut out,
+                    );
                     if page_scoped
                         && over_full_page
                         && let Some(full) = scoped(name, true)
@@ -657,6 +647,7 @@ fn command_bindings_on(
         }
     }
     out.extend(late);
+    out.extend(close_settings::bindings_on(platform, map, &owners, cx));
     out
 }
 

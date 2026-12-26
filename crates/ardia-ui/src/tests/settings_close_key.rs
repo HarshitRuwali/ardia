@@ -10,7 +10,7 @@ use super::support::{OpenWindow, open_settings, send_settings_command as send};
 use crate::mock::MockUiHost;
 use crate::msg::Msg;
 use crate::settings::SettingsWindowView;
-use crate::settings::close_key::LONGEST_REPEAT_DELAY;
+use crate::settings::close_key::LOST_RELEASE_TIMEOUT;
 use crate::{UiHost, keybindings};
 
 struct Desk<'a> {
@@ -72,7 +72,7 @@ impl<'a> Desk<'a> {
     }
 
     fn wait(&mut self) {
-        self.cx.executor().advance_clock(LONGEST_REPEAT_DELAY);
+        self.cx.executor().advance_clock(LOST_RELEASE_TIMEOUT);
         self.cx.run_until_parked();
     }
 
@@ -170,7 +170,7 @@ fn a_release_that_never_arrives_closes_nothing_later(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.down("ctrl-w");
     for _ in 0..3 {
-        desk.cx.executor().advance_clock(LONGEST_REPEAT_DELAY / 2);
+        desk.cx.executor().advance_clock(LOST_RELEASE_TIMEOUT / 2);
         desk.held("ctrl-w");
     }
     desk.up("w");
@@ -279,30 +279,39 @@ const STEPS: [Step; 8] = [
     Step::Record,
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Shown {
+    #[default]
+    Open,
+    Closing,
+    Closed,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Expected {
-    closing: bool,
+    settings: Shown,
     recording: bool,
     other_key_down: bool,
     recorded_key_down: bool,
-    closed: bool,
 }
 
 impl Expected {
     fn follow(&mut self, step: Step) {
+        let closing = self.settings == Shown::Closing;
         match step {
             Step::CloseKey if self.recording => {
                 self.recording = false;
                 self.recorded_key_down = true;
             }
             Step::CloseKeyRepeat if self.recording => self.recording = false,
-            Step::CloseKey => self.closing = true,
+            Step::CloseKey => self.settings = Shown::Closing,
             Step::CloseKeyRepeat => {}
-            Step::OtherKey => self.other_key_down |= !self.closing,
+            Step::OtherKey => self.other_key_down |= !closing,
             Step::OtherKeyUp if self.other_key_down => self.other_key_down = false,
             Step::KeyUp if self.recorded_key_down => self.recorded_key_down = false,
-            Step::OtherKeyUp | Step::KeyUp => self.closed = std::mem::take(&mut self.closing),
-            Step::Wait if !self.closing => {}
+            Step::OtherKeyUp | Step::KeyUp if closing => self.settings = Shown::Closed,
+            Step::OtherKeyUp | Step::KeyUp => {}
+            Step::Wait if !closing => {}
             Step::Leave | Step::Wait => *self = Expected::default(),
             Step::Record => self.recording = true,
         }
@@ -327,7 +336,9 @@ fn every_order_of_keys_recording_and_leaving_closes_settings_at_the_right_step(
         let mut taken = Vec::new();
         for place in 0..LENGTH {
             let step = STEPS[case / STEPS.len().pow(place) % STEPS.len()];
-            if expected.closed || (step == Step::Record && expected.closing) {
+            if expected.settings == Shown::Closed
+                || (step == Step::Record && expected.settings == Shown::Closing)
+            {
                 break;
             }
             match step {
@@ -345,7 +356,11 @@ fn every_order_of_keys_recording_and_leaving_closes_settings_at_the_right_step(
             }
             expected.follow(step);
             taken.push(step);
-            assert_eq!(desk.is_open(), !expected.closed, "{taken:?} {expected:?}");
+            assert_eq!(
+                desk.is_open(),
+                expected.settings != Shown::Closed,
+                "{taken:?} {expected:?}"
+            );
         }
         assert_eq!(desk.tabs(), tabs, "{taken:?}");
     }

@@ -194,8 +194,7 @@ pub struct SettingsWindowView {
     pub(crate) sections: section_telemetry::SectionsSeen,
     reported_pane: Option<&'static str>,
     pub(crate) recording: Option<SharedString>,
-    closing: Option<close_key::Closing>,
-    other_keys_down: std::collections::HashSet<String>,
+    held_keys: close_key::HeldKeys,
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
     pub(crate) scale_menu: bool,
@@ -365,7 +364,7 @@ impl SettingsWindowView {
                 }
                 this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
-                    this.forget_keys();
+                    this.held_keys = Default::default();
                     this.stop_recording(cx);
                     this.close_menus_left_open(window, cx);
                 } else {
@@ -427,8 +426,7 @@ impl SettingsWindowView {
             sections: section_telemetry::SectionsSeen::new(section_telemetry::claim_open_asked()),
             reported_pane: None,
             recording: None,
-            closing: None,
-            other_keys_down: Default::default(),
+            held_keys: Default::default(),
             sync_status,
             sync: sync_sheets::SyncUi::default(),
             scale_menu: false,
@@ -2711,13 +2709,7 @@ impl SettingsWindowView {
             .capture_any_mouse_down(cx.listener(|view, _: &gpui::MouseDownEvent, _, _| {
                 view.away = false;
             }))
-            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, _| {
-                view.note_key_down(event);
-                let held = event.keystroke.modifiers;
-                if !(held.platform || held.control) {
-                    view.away = false;
-                }
-            }))
+            .capture_key_down(cx.listener(Self::note_key_down))
             .size_full()
             .relative()
             .flex()
