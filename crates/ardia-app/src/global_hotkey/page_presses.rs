@@ -1,6 +1,16 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::SEARCH_COMMAND;
+
 pub static PAGE_PRESSES: PagePresses = PagePresses::new();
+
+pub fn repeats(command: &str, engine_says_repeat: bool) -> bool {
+    if command == SEARCH_COMMAND {
+        PAGE_PRESSES.still_held(engine_says_repeat)
+    } else {
+        engine_says_repeat
+    }
+}
 
 pub struct PagePresses {
     key_ups: AtomicU64,

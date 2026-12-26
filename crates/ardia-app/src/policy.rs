@@ -431,11 +431,6 @@ impl AppCoordinator {
         ) else {
             return false;
         };
-        if ardia_ui::held_keys::runs_once_per_press(&command)
-            && crate::global_hotkey::page_presses::PAGE_PRESSES.still_held(event.is_repeat)
-        {
-            return true;
-        }
         if platform == Platform::Windows {
             if ardia_ui::keybindings::is_reserved_on(platform, &command) {
                 return false;
@@ -461,12 +456,12 @@ impl AppCoordinator {
             PageKeyReach::Unhandled => "linux_page_unhandled_shortcuts_taken",
         });
         self.effect(crate::coordinator::ShellEffect::RunPageShortcut {
+            is_repeat: crate::global_hotkey::page_presses::repeats(&command, event.is_repeat),
             window,
             command,
             hold,
             held_since_a_window_closed: gpui::key_held_since_a_window_closed(&pressed),
             pressed,
-            is_repeat: event.is_repeat,
         });
         true
     }

@@ -5959,7 +5959,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_shortcut_held_in_a_page_runs_once_and_other_held_shortcuts_repeat() {
+    fn a_page_press_of_the_search_shortcut_repeats_only_while_its_key_stays_down() {
         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
         use ardia_state::shortcuts::Shortcut;
         let h = SlotApp::build(EngineBackend::Linux, false);
@@ -5973,28 +5973,34 @@ mod tests {
                 .unwrap();
         }
         let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
-        let runs = |key_code: u16, key: &str, is_repeat: bool| {
+        let repeats = |key_code: u16, key: &str, engine_says_repeat: bool| {
             h.app.take_effects();
             let event = KeyEvent {
                 kind: KeyEventKind::Down,
                 key_code,
                 characters_ignoring_modifiers: key.to_owned(),
                 modifiers: Modifiers::CONTROL | Modifiers::OPTION,
-                is_repeat,
+                is_repeat: engine_says_repeat,
                 ..Default::default()
             };
-            let taken = ardia_engine::HostPolicy::handle_key(&policy, engine_window, &event);
-            assert!(taken, "{key}");
-            h.app.take_effects().len()
+            assert!(ardia_engine::HostPolicy::handle_key(
+                &policy,
+                engine_window,
+                &event
+            ));
+            let effects = h.app.take_effects();
+            let [ShellEffect::RunPageShortcut { is_repeat, .. }] = effects.as_slice() else {
+                panic!("{key}: {effects:?}");
+            };
+            *is_repeat
         };
-        let press_and_hold =
-            |key_code, key| [false, true, true, false].map(|r| runs(key_code, key, r));
         let key_ups = &crate::global_hotkey::page_presses::PAGE_PRESSES;
         key_ups.key_is_up();
-        assert_eq!(press_and_hold(0x4B, "k"), [1, 0, 0, 1]);
+        let held = [false, true, true, false];
+        assert_eq!(held.map(|said| repeats(0x4B, "k", said)), held);
         key_ups.key_is_up();
-        assert_eq!(runs(0x4B, "k", true), 1, "the key was let go in the bar");
-        assert_eq!(press_and_hold(0x4A, "j"), [1, 1, 1, 1]);
+        assert!(!repeats(0x4B, "k", true), "the key was let go in the bar");
+        assert_eq!(held.map(|said| repeats(0x4A, "j", said)), held);
     }
 
     #[test]
