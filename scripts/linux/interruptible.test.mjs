@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { endGroup } from "../lib/end-group.mjs";
+import { isAlive } from "../lib/pid.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const skip = process.platform === "win32";
@@ -52,22 +54,23 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 threading.Thread(target=interrupt, daemon=True).start()
 `;
 
-async function interrupted(t, body, { jobs = 1, env = {}, prepare = () => {} } = {}) {
+async function interrupted(t, body, { jobs = 1, prepare = () => {} } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "interruptible-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
   prepare(tmp);
   const script = join(tmp, "case.py");
   writeFileSync(script, `${RUNNER}\ndef case():\n${body.trim().split("\n").map((line) => `    ${line}`).join("\n")}\n\n\ninterruptible.run(case)\nprint("not interrupted")\n`);
-  const run = spawn("python3", [script, root, tmp, String(jobs)], { env: { ...process.env, ...env, PATH: `${join(tmp, "bin")}:${process.env.PATH}` }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const run = spawn("python3", [script, root, tmp, String(jobs)], { env: { ...process.env, PATH: `${join(tmp, "bin")}:${process.env.PATH}` }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  t.after(async () => {
+    await endGroup(run);
+    rmSync(tmp, { recursive: true, force: true });
+  });
   let output = "";
   for (const stream of [run.stdout, run.stderr]) stream.on("data", (data) => { output += data; });
-  const late = setTimeout(() => { output += "\nstill running after 20 s"; try { process.kill(-run.pid, "SIGKILL"); } catch { output += ""; } }, 20_000);
-  const signal = await new Promise((done) => run.on("exit", (_, by) => done(by)));
+  const late = setTimeout(() => { output += "\nstill running after 20 s"; endGroup(run); }, 20_000);
+  const signal = await new Promise((done) => run.on("close", (_, by) => done(by)));
   clearTimeout(late);
   assert.equal(signal, "SIGINT", output);
-  const alive = readdirSync(join(tmp, "busy")).filter((name) => /^\d+$/.test(name)).filter((pid) => {
-    try { return process.kill(Number(pid), 0); } catch { return false; }
-  });
+  const alive = readdirSync(join(tmp, "busy")).filter((name) => /^\d+$/.test(name) && isAlive(Number(name)));
   assert.deepEqual(alive, [], `children left running: ${output}`);
   return { tmp, output };
 }
