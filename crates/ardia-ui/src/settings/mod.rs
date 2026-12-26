@@ -1,6 +1,5 @@
 pub mod add_extension;
 pub mod automations;
-pub(crate) mod close_key;
 mod confirmations;
 pub mod containers;
 pub mod data;
@@ -19,6 +18,7 @@ pub(crate) mod memo;
 pub mod mini_window;
 mod navigation;
 pub mod panes;
+mod passed_on;
 mod platform_rows;
 pub mod profiles;
 pub mod reveal_targets;
@@ -62,7 +62,6 @@ use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
 use crate::window::caption_buttons;
-use crate::window::command_home::id_opens_its_own_window;
 
 pub const TITLEBAR: f32 = 52.0;
 pub const NAV_WIDTH: f32 = 208.;
@@ -195,7 +194,6 @@ pub struct SettingsWindowView {
     pub(crate) sections: section_telemetry::SectionsSeen,
     reported_pane: Option<&'static str>,
     pub(crate) recording: Option<SharedString>,
-    held_keys: close_key::HeldKeys,
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
     pub(crate) scale_menu: bool,
@@ -365,7 +363,6 @@ impl SettingsWindowView {
                 }
                 this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
-                    this.held_keys = Default::default();
                     this.stop_recording(cx);
                     this.close_menus_left_open(window, cx);
                 } else {
@@ -427,7 +424,6 @@ impl SettingsWindowView {
             sections: section_telemetry::SectionsSeen::new(section_telemetry::claim_open_asked()),
             reported_pane: None,
             recording: None,
-            held_keys: Default::default(),
             sync_status,
             sync: sync_sheets::SyncUi::default(),
             scale_menu: false,
@@ -1867,6 +1863,7 @@ impl SettingsWindowView {
                         other.ends_with(":true"),
                     ));
             }
+            "closeTab" if gpui::key_repeats() => {}
             "std:closeWindow:" | "closeWindow" | "closeTab" => {
                 if !self.query.trim().is_empty() {
                     ardia_telemetry::counts::count("settings_searches_closed");
@@ -2121,28 +2118,7 @@ impl SettingsWindowView {
             "findInPage" | "focusCommandBar" | "searchTabs" => {
                 crate::primitives::text_input::focus_input(&self.search, window, cx);
             }
-            other => {
-                let own_window = id_opens_its_own_window(other);
-                let main = self.state.main_window_for(None).cloned();
-                if let Some(handle) =
-                    main.and_then(|main| crate::window::WindowRegistry::get(&main, cx))
-                {
-                    let id = SharedString::from(other.to_owned());
-                    let _ = handle.update(cx, |view, window, cx| {
-                        view.run_command(&id, window, cx);
-                        if !own_window {
-                            window.activate_window();
-                        }
-                    });
-                } else if other == "newWindow" || other == "newTab" {
-                    self.host.dispatch(Action::OpenWindow {
-                        kind: ardia_state::windows::WindowKind::Main,
-                        profile: None,
-                        url: None,
-                        frame: None,
-                    });
-                }
-            }
+            other => self.pass_on(other, cx),
         }
     }
 
@@ -2713,7 +2689,12 @@ impl SettingsWindowView {
             .capture_any_mouse_down(cx.listener(|view, _: &gpui::MouseDownEvent, _, _| {
                 view.away = false;
             }))
-            .map(|root| close_key::listen(root, cx))
+            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, _| {
+                let held = event.keystroke.modifiers;
+                if !(held.platform || held.control) {
+                    view.away = false;
+                }
+            }))
             .size_full()
             .relative()
             .flex()

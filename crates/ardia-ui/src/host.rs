@@ -47,6 +47,7 @@ pub struct OpenWindowTarget {
     pub host_window: Option<ExternalWindowHandle>,
     pub background: bool,
     pub first_opening: bool,
+    pub from_link: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1768,7 +1769,6 @@ impl UtilityWindowKind {
 pub fn bind_global_keybindings(cx: &mut App) {
     crate::keybindings::follow_platform_shift_layer(cx);
     crate::keybindings::bind_defaults(cx);
-    crate::held_keys::ignore_repeats_of_toggles(cx);
 }
 
 pub const REPLACE_NOTE_MS: i64 = 2200;

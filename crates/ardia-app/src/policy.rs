@@ -431,11 +431,6 @@ impl AppCoordinator {
         ) else {
             return false;
         };
-        if ardia_ui::held_keys::runs_once_per_press(&command)
-            && crate::global_hotkey::page_presses::PAGE_PRESSES.still_held(event.is_repeat)
-        {
-            return true;
-        }
         if platform == Platform::Windows {
             if ardia_ui::keybindings::is_reserved_on(platform, &command) {
                 return false;
@@ -455,6 +450,7 @@ impl AppCoordinator {
             return false;
         }
         let hold = self.linux_page_holds.lock().take(event.modifiers);
+        let pressed = crate::linux_page_keys::key_names(event);
         ardia_telemetry::counts::count(match reach {
             PageKeyReach::Reserved => "linux_page_shortcuts_taken",
             PageKeyReach::Unhandled => "linux_page_unhandled_shortcuts_taken",
@@ -463,6 +459,9 @@ impl AppCoordinator {
             window,
             command,
             hold,
+            key_hold: gpui::key_hold(&pressed),
+            pressed,
+            is_repeat: event.is_repeat,
         });
         true
     }

@@ -356,6 +356,15 @@ Windows attached checks are skipped when every changed path is macOS-only.
 `ardia-webkit` or shared GPUI runs the native Mac tests and Mac lint, and one in `ardia-ui` also compiles and lints for
 Windows. The `land` label starts nothing and adds nothing. A draft skips the Mac and Windows tests.
 
+**Files another system compiles only for its tests.** A module or item behind `#[cfg(any(windows, test))]`, or reached through a
+`#[path]` from one, also builds on the Mac, but only in the test build, where a function can lose its last caller while Linux
+still uses it (#17221). `gpui-plan.py` follows those gates and runs Mac and Windows lint for the edited file's own crate on each
+system that compiles it. Mac lint covers only `MACOS_CLIPPY_CRATES`. Every edit under `ardia-app`'s `updater` and
+`updater_progress` is linted on each system that compiles it. A file compiled only for tests everywhere counts too; an inline
+`#[cfg(test)]` module in a shared file doesn't, and is linted on Linux only. Name a folder `windows`, `linux` or `macos` only
+when no other system builds it: `gpui-plan.test.py` fails otherwise. `BROWSER_WINDOW_SOURCES` exempts only paths named after
+Windows. For a shared path named after Linux or macOS, change its rule in `platform_path` as well.
+
 **Tests that depend on the Mac's file system.** A Mac ignores upper and lower case in file names and reaches its temporary
 folder through a link, so a test can pass on Linux and fail there. A ready pull request that touches a crate in
 `MACOS_FILESYSTEM_CRATES` (`scripts/ci/gpui-plan.py`: `ardia-app`, `ardia-fs`, `ardia-import-readers`, `ardia-profile`,
@@ -473,7 +482,7 @@ draft ready for review runs them, and the Land gate refuses a draft. `GPUI macOS
 ready, only with `land` or `full-ci`, and on every `main` push that touches packaging inputs and every release tag. The Agent check workflow reads the macOS cache for
 its Xcode version.
 
-`windows.yml` splits `scripts/windows/installer-check.ps1` into shards `1` to `4`; without `-Shard` it runs everything.
+`windows.yml` splits `scripts/windows/installer-check.ps1` into shards `1` to `6`; without `-Shard` it runs everything.
 Give a new slow check a shard, and keep the jobs about equally long ([CI runners](ci-runners.md)). A release runs them on
 the installer it ships.
 

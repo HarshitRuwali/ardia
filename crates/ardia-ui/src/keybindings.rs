@@ -1,4 +1,4 @@
-mod close_settings;
+mod contexts;
 pub mod page_keyboard;
 pub mod plugins;
 
@@ -14,6 +14,7 @@ use ardia_state::shortcuts::{
 use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, SharedString, actions};
 
 use crate::primitives::text_input;
+use contexts::{contexts_for, contexts_on, predicates};
 
 #[derive(Clone, PartialEq, Eq, Debug, gpui::Action)]
 #[action(namespace = ardia_ui, no_json)]
@@ -28,7 +29,7 @@ pub struct RunReservedCommand {
     pub id: SharedString,
 }
 
-actions!(ardia_ui, [Dismiss, CloseWhenReleased]);
+actions!(ardia_ui, [Dismiss]);
 
 pub const APP_CONTEXT: &str = "ArdiaWindow";
 pub const BROWSER_CONTEXT: &str = "BrowserWindow";
@@ -529,28 +530,6 @@ pub fn mouse_action_for(id: &str, flags: u64) -> Box<dyn Action> {
     })
 }
 
-fn contexts_for(id: &str) -> &'static [&'static str] {
-    match Command::parse_id(id) {
-        Some((command, _)) if command.is_app_wide() => &[APP_CONTEXT],
-        Some((command, _)) if command.allowed_in_little_ardia() => {
-            &[BROWSER_CONTEXT, LITTLE_CONTEXT]
-        }
-        Some(_) => &[BROWSER_CONTEXT],
-        None => &[],
-    }
-}
-
-fn predicates() -> Vec<(&'static str, Rc<KeyBindingContextPredicate>)> {
-    [APP_CONTEXT, BROWSER_CONTEXT, LITTLE_CONTEXT]
-        .into_iter()
-        .filter_map(|name| {
-            KeyBindingContextPredicate::parse(name)
-                .ok()
-                .map(|predicate| (name, Rc::new(predicate)))
-        })
-        .collect()
-}
-
 pub fn command_bindings(
     sources: &[ShortcutSource],
     map: &ShortcutMap,
@@ -573,7 +552,7 @@ fn command_bindings_on(
         if handled_by_platform_on(platform, &source.id) {
             continue;
         }
-        for name in contexts_for(&source.id) {
+        for name in contexts_on(platform, &source.id) {
             let Some((_, predicate)) = predicates.iter().find(|(known, _)| known == name) else {
                 continue;
             };
@@ -647,7 +626,6 @@ fn command_bindings_on(
         }
     }
     out.extend(late);
-    out.extend(close_settings::bind(platform, sources, map, &owners, cx));
     out
 }
 
@@ -1087,41 +1065,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_close_tab_joins_settings_and_the_mac_menu_keeps_it(cx: &mut gpui::TestAppContext) {
-        let settings = gpui::KeyContext::parse(&format!("{APP_CONTEXT} {SETTINGS_CONTEXT}"))
-            .expect("the Settings context");
-        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
+    fn close_tab_reaches_settings_where_no_menu_brings_it(cx: &mut gpui::TestAppContext) {
+        let settings = [
+            gpui::KeyContext::parse(&format!("{APP_CONTEXT} {SETTINGS_CONTEXT}"))
+                .expect("the Settings context"),
+        ];
+        for (platform, keys, expected) in [
+            (Platform::Linux, "ctrl-w", Some("closeTab")),
+            (Platform::Windows, "ctrl-w", Some("closeTab")),
+            (Platform::Mac, "cmd-w", None),
+            (Platform::Linux, "ctrl-shift-k", None),
+        ] {
             cx.update(|cx| bind_for(platform, cx));
-            let sources = default_sources(platform, &[]);
-            let map =
-                resolve_bindings_on(&sources, std::iter::empty(), &default_shift_layer(platform));
-            for source in &sources {
-                for shortcut in map.bindings(&source.id) {
-                    let Some(keys) = keystroke_on(platform, shortcut) else {
-                        continue;
-                    };
-                    let keystroke =
-                        gpui::Keystroke::parse_with_os(&keys, cx.read(|cx| cx.platform_info().os))
-                            .expect("a keystroke");
-                    let closes = cx.update(|cx| {
-                        let bound = cx.key_bindings();
-                        let bound = bound.borrow();
-                        let (found, _) = bound.bindings_for_input(
-                            std::slice::from_ref(&keystroke),
-                            std::slice::from_ref(&settings),
-                        );
-                        found.first().is_some_and(|binding| {
-                            binding.action().as_any().is::<CloseWhenReleased>()
-                        })
-                    });
-                    assert_eq!(
-                        closes,
-                        !platform.is_mac() && source.id == "closeTab",
-                        "{platform:?} {keys} for {}",
-                        source.id
-                    );
-                }
-            }
+            let keystroke = gpui::Keystroke::parse(keys).expect("keys");
+            let command = cx.read(|cx| reserved_command_for(&keystroke, &settings, cx));
+            assert_eq!(command.as_deref(), expected, "{platform:?} {keys}");
         }
     }
 
