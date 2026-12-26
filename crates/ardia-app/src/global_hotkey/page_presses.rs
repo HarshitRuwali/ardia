@@ -2,6 +2,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub static PAGE_PRESSES: PagePresses = PagePresses::new();
 
+pub fn ignores(command: &str, engine_says_repeat: bool) -> bool {
+    if command == super::SEARCH_COMMAND {
+        return PAGE_PRESSES.still_held(engine_says_repeat);
+    }
+    engine_says_repeat && ardia_ui::held_keys::runs_once_per_press(command)
+}
+
 pub struct PagePresses {
     key_ups: AtomicU64,
     at_last_press: AtomicU64,
@@ -34,7 +41,21 @@ impl Default for PagePresses {
 
 #[cfg(test)]
 mod tests {
-    use super::PagePresses;
+    use super::{PagePresses, ignores};
+
+    #[test]
+    fn a_page_repeat_of_the_sidebar_shortcut_is_ignored_without_a_key_watcher() {
+        for (command, held) in [
+            ("toggleSidebar", true),
+            ("toggleSidebarSide", false),
+            ("nextTab", false),
+            ("zoomIn", false),
+            ("plugin:p", false),
+        ] {
+            assert!(!ignores(command, false), "{command}: a new press");
+            assert_eq!(ignores(command, true), held, "{command}");
+        }
+    }
 
     #[test]
     fn a_page_press_is_a_repeat_only_while_its_key_was_never_seen_up() {

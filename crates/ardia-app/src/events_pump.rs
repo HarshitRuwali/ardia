@@ -1370,17 +1370,20 @@ impl AppCoordinator {
                 urls,
                 activation,
             } => self.open_relaunch_window(private, &urls, activation),
-            EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
+            EngineEvent::MenuCommand { command, arg, .. } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
             }
-            EngineEvent::MenuCommand { command, arg } if command == "terminateUnanswered" => {
+            EngineEvent::MenuCommand { command, arg, .. } if command == "terminateUnanswered" => {
                 self.engine_quit_unanswered(arg.as_deref());
                 ardia_telemetry::counts::count("system_quits_unanswered");
             }
             EngineEvent::MenuCommand { command, .. } if command == "closedForeignWindow" => {
                 ardia_telemetry::counts::count("menu_close_closed_key_window");
             }
-            EngineEvent::MenuCommand { command, arg } => {
+            EngineEvent::MenuCommand {
+                command, is_repeat, ..
+            } if is_repeat && ardia_ui::held_keys::runs_once_per_press(&command) => {}
+            EngineEvent::MenuCommand { command, arg, .. } => {
                 self.focus_platform_window();
                 if let Err(problem) = self.run_menu_command(&command, arg.as_deref()) {
                     log::warn!("menu command {command} didn't run: {problem}");

@@ -449,6 +449,7 @@ fn system_quit() -> EngineEvent {
     EngineEvent::MenuCommand {
         command: "terminateRequested".into(),
         arg: None,
+        is_repeat: false,
     }
 }
 
@@ -456,6 +457,7 @@ fn system_quit_attempt(command: &str, attempt: &str) -> EngineEvent {
     EngineEvent::MenuCommand {
         command: command.into(),
         arg: Some(attempt.into()),
+        is_repeat: false,
     }
 }
 
@@ -1324,6 +1326,7 @@ fn system_quit_refused_answers_and_superseded_attempts() {
     mock.emit(EngineEvent::MenuCommand {
         command: "terminateUnanswered".into(),
         arg: None,
+        is_repeat: false,
     });
     app.pump();
     assert_eq!(current_attempt(&app), 0);

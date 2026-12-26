@@ -5994,6 +5994,47 @@ mod tests {
     }
 
     #[test]
+    fn a_sidebar_shortcut_held_in_a_page_runs_once_on_every_platform() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        use ardia_state::shortcuts::Shortcut;
+        for (backend, glyphs, modifiers) in [
+            (EngineBackend::Linux, "⌘S", Modifiers::CONTROL),
+            (EngineBackend::Windows, "⌘S", Modifiers::CONTROL),
+            (EngineBackend::Mac, "⌥S", Modifiers::OPTION),
+        ] {
+            let h = SlotApp::build(backend, false);
+            let engine_window = h.app.engine_window(&h.window).expect("attached");
+            h.app
+                .dispatch_action(Action::SetShortcut {
+                    id: "toggleSidebar".into(),
+                    shortcut: Shortcut::parse_glyphs(glyphs),
+                })
+                .unwrap();
+            h.pump_all();
+            let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+            let runs = [false, true, true, false, true].map(|is_repeat| {
+                h.app.take_effects();
+                let event = KeyEvent {
+                    kind: KeyEventKind::Down,
+                    key_code: if backend == EngineBackend::Mac {
+                        1
+                    } else {
+                        0x53
+                    },
+                    characters_ignoring_modifiers: "s".into(),
+                    modifiers,
+                    is_repeat,
+                    ..Default::default()
+                };
+                let taken = ardia_engine::HostPolicy::handle_key(&policy, engine_window, &event);
+                assert!(taken, "{backend:?}: Chromium must not save the page");
+                h.app.take_effects().len()
+            });
+            assert_eq!(runs, [1, 0, 0, 1, 0], "{backend:?}");
+        }
+    }
+
+    #[test]
     fn a_reserved_shortcut_pressed_in_a_linux_page_runs_ardias_command_in_that_window() {
         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
         let press = |key_code: u16, characters: &str, modifiers: Modifiers| KeyEvent {

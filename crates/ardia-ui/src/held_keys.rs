@@ -4,7 +4,10 @@ use gpui::{AnyWindowHandle, App, InputPreference, Subscription};
 use crate::keybindings::RunCommand;
 
 pub fn runs_once_per_press(id: &str) -> bool {
-    id == Command::SearchWithLittleArdia.key()
+    matches!(
+        Command::from_key(id),
+        Some(Command::SearchWithLittleArdia | Command::ToggleSidebar)
+    )
 }
 
 pub fn ignore_repeats_of_toggles(cx: &mut App) {

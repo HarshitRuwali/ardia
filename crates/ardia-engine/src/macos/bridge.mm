@@ -3969,7 +3969,13 @@ extern "C" bool ardia_bridge_close_foreign_window(void *window) {
     Emit(@{@"event" : @"menuCommand", @"command" : @"closedForeignWindow", @"arg" : command[@"command"]});
     return;
   }
-  Emit(@{@"event" : @"menuCommand", @"command" : command[@"command"] ?: @"", @"arg" : command[@"arg"] ?: NSNull.null});
+  NSEvent *event = NSApp.currentEvent;
+  Emit(@{
+    @"event" : @"menuCommand",
+    @"command" : command[@"command"] ?: @"",
+    @"arg" : command[@"arg"] ?: NSNull.null,
+    @"isRepeat" : @(event.type == NSEventTypeKeyDown && event.isARepeat)
+  });
 }
 
 - (void)pasteAndMatchStyle:(id)sender {

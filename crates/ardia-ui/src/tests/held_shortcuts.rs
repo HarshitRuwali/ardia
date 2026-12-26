@@ -41,6 +41,36 @@ fn toggles(browser: &Browser) -> usize {
 }
 
 #[gpui::test]
+fn a_held_sidebar_shortcut_toggles_the_sidebar_once_per_press(cx: &mut TestAppContext) {
+    for platform in [Platform::Linux, Platform::Windows] {
+        for (glyphs, keys) in [
+            (None, "ctrl-s"),
+            (None, "ctrl-shift-l"),
+            (Some("⌥⌘B"), "ctrl-alt-b"),
+            (Some("F8"), "f8"),
+        ] {
+            let browser = Browser::open_on(cx, platform);
+            if glyphs.is_some() {
+                rebound(&browser, cx, &[("toggleSidebar", glyphs)]);
+            }
+            let hidden = || {
+                let state = browser.state();
+                state.auto_hides_tabs(browser.window.as_str())
+            };
+            let mut expected = hidden();
+            for _ in 0..3 {
+                expected = !expected;
+                for is_held in [false, true, true, true] {
+                    let left = key(browser.handle.into(), cx, keys, is_held);
+                    assert!(!left, "{platform:?} {keys}: nothing else hears it");
+                    assert_eq!(hidden(), expected, "{platform:?} {keys}, held {is_held}");
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn a_held_search_shortcut_runs_once_and_the_next_press_runs_again(cx: &mut TestAppContext) {
     for platform in [Platform::Linux, Platform::Windows] {
         let browser = Browser::open_on(cx, platform);

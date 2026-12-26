@@ -336,6 +336,9 @@ impl AppCoordinator {
         if kind == WindowKind::LittleArdia && !ardia_ui::little_ardia::handles_command(&command) {
             return false;
         }
+        if crate::global_hotkey::page_presses::ignores(&command, event.is_repeat) {
+            return true;
+        }
         if command.starts_with("tabSwitcher:") {
             ardia_telemetry::counts::count("mac_page_tab_switcher_taken");
         }
@@ -431,9 +434,7 @@ impl AppCoordinator {
         ) else {
             return false;
         };
-        if ardia_ui::held_keys::runs_once_per_press(&command)
-            && crate::global_hotkey::page_presses::PAGE_PRESSES.still_held(event.is_repeat)
-        {
+        if crate::global_hotkey::page_presses::ignores(&command, event.is_repeat) {
             return true;
         }
         if platform == Platform::Windows {

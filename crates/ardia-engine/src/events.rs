@@ -325,6 +325,7 @@ pub enum EngineEvent {
     MenuCommand {
         command: String,
         arg: Option<String>,
+        is_repeat: bool,
     },
 }
 
@@ -679,7 +680,7 @@ impl OpenPrompts {
                 self.end_quit(None);
             }
             WillShutDown => self.engine_shutting_down = true,
-            MenuCommand { command, arg } if command == "terminateUnanswered" => {
+            MenuCommand { command, arg, .. } if command == "terminateUnanswered" => {
                 self.end_quit(arg.as_deref());
             }
             _ => {
@@ -1047,7 +1048,7 @@ impl EventBus {
         if self.inner.registry.read().closed {
             return;
         }
-        if let EngineEvent::MenuCommand { command, arg } = &mut event
+        if let EngineEvent::MenuCommand { command, arg, .. } = &mut event
             && command == "terminateRequested"
             && arg.is_none()
         {
@@ -1452,6 +1453,7 @@ mod tests {
         E::MenuCommand {
             command: cmd.into(),
             arg: arg.map(str::to_owned),
+            is_repeat: false,
         }
     }
 
