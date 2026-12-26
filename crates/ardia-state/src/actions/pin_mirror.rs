@@ -1029,14 +1029,7 @@ impl Tx<'_> {
             .filter(|t| !demoted.contains(&t.id))
             .map(|t| t.id.clone())
             .collect();
-        for id in &demoted {
-            let _ = self.edit_tab(id, Topics::TABS, false, |e| {
-                e.pin = None;
-                e.pinned_url = None;
-                e.pinned_favicon = None;
-                e.pin_key = None;
-            });
-        }
+        self.keep_pages_without_their_pin(&demoted);
         let stays: HashSet<TabId> = demoted.iter().cloned().collect();
         let mut kept: HashSet<GroupId> = HashSet::new();
         for g in &cur.own {
@@ -1054,7 +1047,8 @@ impl Tx<'_> {
             } else {
                 let mut edited = (**g).clone();
                 edited.pinned = false;
-                edited.pin_key = None;
+                let renamed = g.pin_key() != g.id.as_str();
+                edited.pin_key = renamed.then(|| self.ids.group().to_string());
                 edited.tab_ids = left;
                 groups.insert(g.id.clone(), Arc::new(edited));
                 kept.insert(g.id.clone());

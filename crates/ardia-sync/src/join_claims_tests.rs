@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ardia_state::actions::{Action, GroupPatch, NewTab};
+use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
 use ardia_state::model::TabPin;
 use ardia_state::sync_engine::scope::{ExtractContext, ScopeState};
 use ardia_state::{BrowserState, ProfileId};
@@ -629,11 +629,15 @@ fn sync_both(a: &Mac, b: &Mac) {
 
 const RENAMED: &str = "https://renamed.example/";
 
-fn joined_with_old_keys() -> ([Mac; 3], [tempfile::TempDir; 2]) {
+fn joined_with_old_keys(pin: &TabPin) -> ([Mac; 3], [tempfile::TempDir; 2]) {
     let (first, second) = (tmp(), tmp());
     let (a, b, c) = (mac("pc-a"), mac("pc-b"), mac("pc-c"));
     for m in [&a, &b] {
         set_up(m, &TILES[..1], true);
+        let s = m.store.snapshot();
+        let tab = s.tabs.values().find(|t| t.pin.is_some()).unwrap();
+        let (tab, pin) = (tab.id.clone(), Some(pin.clone()));
+        m.store.dispatch(Action::SetPin { tab, pin }).unwrap();
     }
     set_up(&c, &[], false);
     let path = pstr(first.path());
@@ -646,6 +650,15 @@ fn joined_with_old_keys() -> ([Mac; 3], [tempfile::TempDir; 2]) {
     let s = c.store.snapshot();
     let tab = s.tabs.values().find(|t| t.pin.is_some()).unwrap();
     let tab = tab.id.clone();
+    let update = PageUpdate {
+        url: Some(RENAMED.into()),
+        ..PageUpdate::default()
+    };
+    let page = Action::UpdatePage {
+        tab: tab.clone(),
+        update,
+    };
+    c.store.dispatch(page).unwrap();
     let url = Some(RENAMED.into());
     c.store.dispatch(Action::SetPinnedUrl { tab, url }).unwrap();
     let group = s.groups.values().find(|g| g.pinned).unwrap().id.clone();
@@ -686,7 +699,7 @@ fn unpin(m: &Mac, home: &str) {
 
 #[test]
 fn a_pin_and_a_folder_matched_when_joining_stay_when_their_old_keys_arrive_from_another_computer() {
-    let (macs, _folders) = joined_with_old_keys();
+    let (macs, _folders) = joined_with_old_keys(&TabPin::TILE);
     let areas = macs.each_ref().map(|m| area(&m.store.snapshot()));
     assert_eq!(areas[0], areas[1]);
     assert_eq!(areas[1], areas[2]);
@@ -709,23 +722,82 @@ fn a_pin_and_a_folder_matched_when_joining_stay_when_their_old_keys_arrive_from_
     }
 }
 
+fn show(m: &Mac, home: &str) {
+    let s = m.store.snapshot();
+    let mut tabs = s.tabs.values();
+    let tab = tabs.find(|t| t.pin.is_some() && t.pin_home() == home);
+    let tab = tab.unwrap().id.clone();
+    m.store.dispatch(Action::ActivateTab { tab }).unwrap();
+}
+
+fn assert_no_key_names_two(macs: &[Mac; 3], when: &str) {
+    let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for m in macs {
+        let s = m.store.snapshot();
+        let pages = s.tabs.values().map(|t| (t.pin_key(), t.pin_home()));
+        let folders = s.groups.values().map(|g| (g.pin_key(), g.name.as_str()));
+        for (key, name) in pages.chain(folders) {
+            let names = named.entry(key.to_owned()).or_default();
+            names.insert(name.to_owned());
+        }
+    }
+    named.retain(|_, names| names.len() > 1);
+    assert!(named.is_empty(), "{when}: {named:?}");
+}
+
 #[test]
 fn pages_left_open_by_pins_that_swapped_keys_never_share_a_key() {
-    let (macs, _folders) = joined_with_old_keys();
-    unpin(&macs[0], TILES[0]);
-    sync_all(&macs);
-    unpin(&macs[1], RENAMED);
-    sync_all(&macs);
-    for m in &macs {
-        let s = m.store.snapshot();
-        let homes = [TILES[0], RENAMED];
-        assert!(
-            !s.tabs
-                .values()
-                .any(|t| t.pin.is_some() && homes.contains(&t.pin_home()))
-        );
-        let keys: Vec<&str> = s.tabs.values().map(|t| t.pin_key()).collect();
-        let distinct: BTreeSet<&str> = keys.iter().copied().collect();
-        assert_eq!(keys.len(), distinct.len(), "{}: {keys:?}", m.name);
+    let mail = (0, TILES[0]);
+    let renamed = (2, RENAMED);
+    for pin in [TabPin::TILE, TabPin::Row] {
+        for windows in [1, 2] {
+            for order in [[mail, renamed], [renamed, mail]] {
+                let (macs, _folders) = joined_with_old_keys(&pin);
+                show(&macs[0], TILES[0]);
+                show(&macs[1], TILES[0]);
+                show(&macs[2], RENAMED);
+                if windows == 2 {
+                    let page = Some("https://second.example/");
+                    open_win(&macs[1].store, &profile(), page);
+                }
+                sync_all(&macs);
+                for (at, home) in order {
+                    unpin(&macs[at], home);
+                    sync_all(&macs);
+                    let when = format!("{pin:?}, {windows} windows, {home} unpinned");
+                    assert_no_key_names_two(&macs, &when);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folder_left_open_by_one_that_swapped_keys_never_shares_a_key() {
+    for order in [[(0, GROUP), (2, "Team")], [(2, "Team"), (0, GROUP)]] {
+        let (macs, _folders) = joined_with_old_keys(&TabPin::TILE);
+        let folder = |m: &Mac, name: &str| {
+            let s = m.store.snapshot();
+            let found = s.groups.values().find(|g| g.pinned && g.name == name);
+            found.map(|g| (g.id.clone(), g.tab_ids[0].clone())).unwrap()
+        };
+        for (at, name) in [(0, GROUP), (1, GROUP), (2, "Team")] {
+            let (_, tab) = folder(&macs[at], name);
+            let store = &macs[at].store;
+            store.dispatch(Action::ActivateTab { tab }).unwrap();
+        }
+        let page = Some("https://second.example/");
+        open_win(&macs[1].store, &profile(), page);
+        sync_all(&macs);
+        for (at, name) in order {
+            let s = macs[at].store.snapshot();
+            let (group, _) = folder(&macs[at], name);
+            macs[at].store.dispatch(Action::Ungroup { group }).unwrap();
+            macs[at]
+                .engine
+                .note_pin_choices(&s, &macs[at].store.snapshot());
+            sync_all(&macs);
+            assert_no_key_names_two(&macs, &format!("{name} ungrouped"));
+        }
     }
 }

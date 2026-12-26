@@ -122,6 +122,20 @@ impl Tx<'_> {
             .map_or_else(|| Arc::clone(tab), Arc::clone)
     }
 
+    pub(super) fn keep_pages_without_their_pin(&mut self, pages: &[TabId]) {
+        for id in pages {
+            let tab = self.s.tabs.get(id);
+            let renamed = tab.is_some_and(|t| t.pin_key() != id.as_str());
+            let key = renamed.then(|| self.ids.tab().to_string());
+            let _ = self.edit_tab(id, Topics::TABS, false, |e| {
+                e.pin = None;
+                e.pinned_url = None;
+                e.pinned_favicon = None;
+                e.pin_key = key;
+            });
+        }
+    }
+
     fn page_left_by(&self, tab: &Tab) -> String {
         if let Some(now) = self.s.tabs.get(&tab.id) {
             return now.url.clone();

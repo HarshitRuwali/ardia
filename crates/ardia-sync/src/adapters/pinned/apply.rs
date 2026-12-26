@@ -741,7 +741,7 @@ pub fn pinned_state(
         .collect();
     remove_quietly(&mut s, &removable);
     for id in &gone_tabs {
-        free_key(&mut s, id, &ids.tab_of_key);
+        free_key(&mut s, id);
         if let Some(tab) = tab_mut(&mut s, id) {
             tab.pin = None;
             tab.pinned_url = None;
@@ -1036,7 +1036,7 @@ pub fn pinned_state(
                 copy.pinned_url = t.pinned_url.clone();
                 copy.page = TabPage::ASLEEP;
                 Arc::make_mut(&mut s.tabs).insert(copy_id.clone(), Arc::new(copy));
-                free_key(&mut s, &id, &ids.tab_of_key);
+                free_key(&mut s, &id);
                 if let Some(w) = Arc::make_mut(&mut s.windows).get_mut(&window_id) {
                     Arc::make_mut(w).tab_ids.push(copy_id.clone());
                 }

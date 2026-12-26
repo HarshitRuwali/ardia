@@ -420,11 +420,10 @@ pub fn new_tab_id() -> ardia_state::TabId {
     ardia_state::TabId::new(format!("tab-{}", uuid::Uuid::new_v4().simple()))
 }
 
-fn free_key(s: &mut BrowserState, id: &str, tab_of_key: &HashMap<String, String>) {
-    let used = tab_of_key.get(id).is_some_and(|tab| tab != id);
+fn free_key(s: &mut BrowserState, id: &str) {
     if let Some(tab) = tab_mut(s, id) {
-        let shared = used && tab.pin_key() != id;
-        tab.pin_key = shared.then(|| new_tab_id().to_string());
+        let renamed = tab.pin_key() != id;
+        tab.pin_key = renamed.then(|| new_tab_id().to_string());
     }
 }
 
