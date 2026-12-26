@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const skip = process.platform === "win32";
 
 const RUNNER = `
-import importlib.machinery, importlib.util, os, pathlib, signal, subprocess, sys, threading, time
+import importlib.machinery, importlib.util, os, pathlib, signal, subprocess, sys, tempfile, threading, time
 root, tmp, busy_when, wakes = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4] == "wakes"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / "scripts/linux"))
@@ -21,6 +21,8 @@ import interruptible
 
 busy = tmp / "busy"
 busy.mkdir()
+scratch = tmp / "scratch"
+scratch.mkdir()
 
 
 def load(path):
@@ -36,7 +38,12 @@ def load(path):
 def child(*_, half=None, **__):
     if half:
         half.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["sh", "-c", 'if [ -n "$2" ]; then echo half > "$2"; fi; echo $$ > "$1/$$"; exec sleep 40', "sh", str(busy), str(half or "")], check=True)
+    subprocess.run(["sh", "-c", '[ -z "$2" ] || echo half > "$2"; echo $$ > "$1/$$"; [ -n "$2" ] || exec sleep 40; while :; do echo half > "$2"; sleep 0.002; done 2>/dev/null', "sh", str(busy), str(half or "")], check=True)
+
+
+def builder(*_, **options):
+    with tempfile.TemporaryDirectory(dir=scratch):
+        child(**options)
 
 
 def slow(*_, **__):
@@ -76,6 +83,7 @@ async function interrupted(t, body, { jobs = 1, wakes = false, prepare = () => {
   await closed;
   assert.equal(signal, "SIGINT", output);
   assert.deepEqual(alive, [], `children left running: ${output}`);
+  assert.deepEqual(readdirSync(join(tmp, "scratch")), [], `left behind: ${output}`);
   return { tmp, output };
 }
 
@@ -90,9 +98,9 @@ script = load("scripts/linux/package.py")
 staged = tmp / "staged"
 (staged / "lib/ardia").mkdir(parents=True)
 (staged / "lib/ardia/VERSION").write_text("1.0.0\\n")
-script.linux_formats.build_deb = lambda root, path, *_: child(half=path)
+script.linux_formats.build_deb = lambda root, path, *_: builder(half=path)
 script.linux_formats.build_appimage = lambda root, path, *_: path.write_text("whole")
-script.linux_formats.export_flatpak_repo_from_dir = lambda root, path, *_, **__: child(half=path / "objects")
+script.linux_formats.export_flatpak_repo_from_dir = lambda root, path, *_, **__: builder(half=path / "objects")
 out = tmp / "out"
 `;
 
@@ -123,16 +131,25 @@ class Interrupted(set):
         while not list(busy.iterdir()):
             time.sleep(0.01)
         raise KeyboardInterrupt
-with interruptible.Pool(2, stop=interruptible.stop_children) as pool:
-    pool.futures = Interrupted()
-    pool.submit(child)`,
+def falls_back():
+    try:
+        builder()
+    except subprocess.CalledProcessError:
+        builder(half=scratch / "package")
+try:
+    with interruptible.Pool(2, stop=interruptible.stop_children) as pool:
+        pool.futures = Interrupted()
+        pool.submit(falls_back)
+except KeyboardInterrupt:
+    (scratch / "package").unlink(missing_ok=True)
+    raise`,
   "audit.py asks GitHub": `
 script = load(".agents/skills/optimize-ci/scripts/audit.py")
 script.gh_api = slow
 script.daily_run_counts(1)`,
   "a pool whose job failed waits for the others": `
 with interruptible.Pool(2, stop=interruptible.stop_children) as pool:
-    pool.submit(child)
+    pool.submit(builder)
     raise ValueError("a job failed")`,
 };
 
