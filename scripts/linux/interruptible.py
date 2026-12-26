@@ -39,13 +39,22 @@ class Pool:
     def __init__(self, workers, stop=None):
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
         self.stop = stop
-        self.running = set()
+        self.futures = set()
+        self.working = set()
 
     def submit(self, work, *args, **kwargs):
-        future = self.executor.submit(work, *args, **kwargs)
-        self.running.add(future)
-        future.add_done_callback(self.running.discard)
+        future = self.executor.submit(self.perform, work, *args, **kwargs)
+        self.futures.add(future)
+        future.add_done_callback(self.futures.discard)
         return future
+
+    def perform(self, work, *args, **kwargs):
+        job = object()
+        self.working.add(job)
+        try:
+            return work(*args, **kwargs)
+        finally:
+            self.working.discard(job)
 
     def map(self, work, items):
         return results_of([self.submit(work, item) for item in items])
@@ -58,7 +67,7 @@ class Pool:
             self.abandon()
             return
         try:
-            for _ in completed(list(self.running)):
+            for _ in completed(list(self.futures)):
                 pass
             self.executor.shutdown()
         except KeyboardInterrupt:
@@ -68,31 +77,41 @@ class Pool:
     def abandon(self):
         self.executor.shutdown(wait=False, cancel_futures=True)
         end = time.monotonic() + STOP_SECONDS
-        while self.stop and time.monotonic() < end and (running := list(self.running)):
-            self.stop()
-            concurrent.futures.wait(running, timeout=CHECK_SECONDS)
+        while self.stop and time.monotonic() < end:
+            self.stop(signal.SIGTERM if time.monotonic() < end - STOP_SECONDS / 2 else signal.SIGKILL)
+            time.sleep(CHECK_SECONDS)
+            if not self.working:
+                return
 
 
-def stop_children():
+def stop_children(number=signal.SIGTERM):
     try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, text=True, timeout=STOP_SECONDS).stdout
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True, timeout=2).stdout
     except (OSError, subprocess.SubprocessError):
-        return
-    children = {}
-    for pid, parent in (map(int, line.split()) for line in listed.splitlines()):
-        children.setdefault(parent, []).append(pid)
+        return False
+    children, ended = {}, set()
+    for pid, parent, state in (line.split(None, 2) for line in listed.splitlines()):
+        children.setdefault(int(parent), []).append(int(pid))
+        if state.startswith("Z"):
+            ended.add(int(pid))
     tree = [os.getpid()]
     for parent in tree:
         tree += children.get(parent, [])
+    found = False
     for pid in tree[1:]:
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, number)
+            found = found or pid not in ended
+    return found
 
 
 def run(main):
     try:
         return main()
     except KeyboardInterrupt:
+        end = time.monotonic() + 2
+        while stop_children() and time.monotonic() < end:
+            time.sleep(CHECK_SECONDS / 4)
         sys.stdout.flush()
         sys.stderr.flush()
         signal.signal(signal.SIGINT, signal.SIG_DFL)

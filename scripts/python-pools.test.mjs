@@ -25,7 +25,8 @@ const LEFT = new Set([
   "scripts/release/swift-shims.py",
 ]);
 
-const missesInterrupts = (source) => source.split("\n").some((line) => /PoolExecutor\(/.test(line) || (/\bflock\(/.test(line) && /\bLOCK_(?:EX|SH)\b/.test(line) && !/\bLOCK_NB\b/.test(line)));
+const LOCK_CALL = /\b(?:flock|lockf)\((?:[^()]|\([^()]*\))*\)/g;
+const missesInterrupts = (source) => /PoolExecutor\(/.test(source) || (source.match(LOCK_CALL) ?? []).some((call) => /\bLOCK_(?:EX|SH)\b/.test(call) && !/\bLOCK_NB\b/.test(call));
 
 test("no new Python script waits for a thread pool or a file lock that Ctrl-C can't end", () => {
   for (const [line, misses] of [
@@ -36,6 +37,8 @@ test("no new Python script waits for a thread pool or a file lock that Ctrl-C ca
     ["fcntl.flock(lock.fileno(), fcntl.LOCK_SH)", true],
     ["fcntl.flock(lock, fcntl.LOCK_NB | fcntl.LOCK_EX)", false],
     ["fcntl.flock(lock, fcntl.LOCK_UN)", false],
+    ["fcntl.flock(\n    lock,\n    fcntl.LOCK_EX,\n)", true],
+    ["fcntl.flock(\n    lock,\n    fcntl.LOCK_EX | fcntl.LOCK_NB,\n)", false],
   ]) assert.equal(missesInterrupts(`import os\n${line}\n`), misses, line);
   const listed = spawnSync("git", ["ls-files", "-z", "--", ":!third_party"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 });
   assert.equal(listed.status, 0, listed.stderr);

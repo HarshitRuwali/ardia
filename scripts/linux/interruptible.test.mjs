@@ -14,7 +14,7 @@ const skip = process.platform === "win32";
 
 const RUNNER = `
 import importlib.machinery, importlib.util, os, pathlib, signal, subprocess, sys, threading, time
-root, tmp, busy_when = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3])
+root, tmp, busy_when, wakes = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4] == "wakes"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / "scripts/linux"))
 import interruptible
@@ -48,19 +48,19 @@ def interrupt():
     while len(list(busy.iterdir())) < busy_when:
         time.sleep(0.01)
     time.sleep(0.3)
-    signal.raise_signal(signal.SIGINT)
+    os.kill(os.getpid(), signal.SIGINT) if wakes else signal.raise_signal(signal.SIGINT)
 
 
 signal.signal(signal.SIGINT, signal.default_int_handler)
 threading.Thread(target=interrupt, daemon=True).start()
 `;
 
-async function interrupted(t, body, { jobs = 1, prepare = () => {} } = {}) {
+async function interrupted(t, body, { jobs = 1, wakes = false, prepare = () => {} } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "interruptible-"));
   prepare(tmp);
   const script = join(tmp, "case.py");
   writeFileSync(script, `${RUNNER}\ndef case():\n${body.trim().split("\n").map((line) => `    ${line}`).join("\n")}\n\n\ninterruptible.run(case)\nprint("not interrupted")\n`);
-  const run = spawn("python3", [script, root, tmp, String(jobs)], { env: { ...process.env, PATH: `${join(tmp, "bin")}:${process.env.PATH}` }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const run = spawn("python3", [script, root, tmp, String(jobs), wakes ? "wakes" : "missed"], { env: { ...process.env, PATH: `${join(tmp, "bin")}:${process.env.PATH}` }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   t.after(async () => {
     await endGroup(run);
     rmSync(tmp, { recursive: true, force: true });
@@ -104,11 +104,28 @@ script.pack_staged(staged, out / "a.tar.xz", "1.0.0", deb=out / "a.deb", appimag
 
 test("Ctrl-C while the only package is built stops it and leaves nothing", { skip }, async (t) => {
   const { tmp } = await interrupted(t, `${STAGED}
-script.pack_staged(staged, version="1.0.0", deb=out / "a.deb")`);
+script.pack_staged(staged, version="1.0.0", deb=out / "a.deb")`, { wakes: true });
   assert.deepEqual(readdirSync(join(tmp, "out")), []);
 });
 
 const WORK_IN_PYTHON = {
+  "audit.py waits for gh": `
+script = load(".agents/skills/optimize-ci/scripts/audit.py")
+script.gh_api = child
+script.daily_run_counts(1)`,
+  "a builder ignores the first signal": `
+interruptible.STOP_SECONDS = 2
+with interruptible.Pool(1, stop=interruptible.stop_children) as pool:
+    interruptible.result_of(pool.submit(subprocess.run, ["sh", "-c", 'trap "" TERM; echo $$ > "$1/$$"; while :; do sleep 0.1; done', "sh", str(busy)]))`,
+  "a job is still being submitted": `
+class Interrupted(set):
+    def add(self, future):
+        while not list(busy.iterdir()):
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+with interruptible.Pool(2, stop=interruptible.stop_children) as pool:
+    pool.futures = Interrupted()
+    pool.submit(child)`,
   "audit.py asks GitHub": `
 script = load(".agents/skills/optimize-ci/scripts/audit.py")
 script.gh_api = slow
@@ -134,9 +151,10 @@ def work(n):
     time.sleep(0.01 * (3 - n % 3))
     return n
 with interruptible.Pool(4) as pool:
-    print(list(pool.map(work, [0, 1, 2])), len(pool.running))
+    print(list(pool.map(work, [0, 1, 2])))
     late = pool.submit(work, 5)
     print([future.result() for future in interruptible.completed([late])])
+print(len(pool.futures), len(pool.working))
 try:
     with interruptible.Pool(1) as pool:
         for _ in pool.map(work, range(3, 60)):
@@ -144,5 +162,5 @@ try:
 except TimeoutError as error:
     print("raised", error, len(ran) < 60)
 interruptible.result_of(interruptible.Pool(1).submit(slow))`);
-  assert.equal(output, "[0, 1, 2] 0\n[5]\nraised three True\n");
+  assert.equal(output, "[0, 1, 2]\n[5]\n0 0\nraised three True\n");
 });

@@ -384,11 +384,14 @@ def pack_staged(root, destination=None, version=None, deb=None, appimage=None, r
         tasks.append(('Flatpak repo', partial(linux_formats.export_flatpak_repo_from_dir, cpu=cpu, fast=fast), (root, flatpak_repo, version)))
     futures = {}
     try:
-        with interruptible.Pool(len(tasks), stop=interruptible.stop_children) as pool:
-            for path, task in zip(outputs, tasks):
-                futures[path] = pool.submit(timed, *task, ready_dir=ready_dir)
-            for future in futures.values():
-                interruptible.result_of(future)
+        if len(tasks) == 1:
+            timed(*tasks[0], ready_dir=ready_dir)
+        else:
+            with interruptible.Pool(len(tasks), stop=interruptible.stop_children) as pool:
+                for path, task in zip(outputs, tasks):
+                    futures[path] = pool.submit(timed, *task, ready_dir=ready_dir)
+                for future in futures.values():
+                    interruptible.result_of(future)
     except KeyboardInterrupt:
         for path in outputs:
             if path not in futures or not finished(futures[path]):
@@ -417,9 +420,9 @@ def discard(path):
 def timed(label, build, build_args, ready_dir=None):
     started = time.monotonic()
     result = build(*build_args)
+    print(f'package.py: {label} built in {time.monotonic() - started:.1f}s', file=sys.stderr, flush=True)
     if ready_dir is not None:
         (ready_dir / f'.ready-{label}').touch()
-    print(f'package.py: {label} built in {time.monotonic() - started:.1f}s', file=sys.stderr, flush=True)
     return result
 
 
