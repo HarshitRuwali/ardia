@@ -42,22 +42,28 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .set(Some(lists_capability(&info, EXTENSION_WINDOWS_CAPABILITY)));
         self.private_clipboard
             .set(Some(lists_capability(&info, PRIVATE_CLIPBOARD_CAPABILITY)));
+        self.page_in_front
+            .set(Some(info.get("pageInFront") == Some(&Value::Bool(true))));
         Ok(info)
     }
 
     pub(super) fn host_presents_extension_windows(&self) -> bool {
-        self.host_offers(&self.extension_windows)
+        self.host_supports(&self.extension_windows)
+    }
+
+    pub(super) fn host_takes_page_in_front(&self) -> bool {
+        self.host_supports(&self.page_in_front)
     }
 
     pub(super) fn require_private_clipboard(&self, only_private: bool) -> EngineResult<()> {
         self.on_owner()?;
-        if !only_private || self.host_offers(&self.private_clipboard) {
+        if !only_private || self.host_supports(&self.private_clipboard) {
             return Ok(());
         }
         Err(EngineError::Unsupported("keep a private clipboard"))
     }
 
-    fn host_offers(&self, capability: &CapabilityCache) -> bool {
+    fn host_supports(&self, capability: &CapabilityCache) -> bool {
         if let Some(known) = capability.get() {
             return known;
         }

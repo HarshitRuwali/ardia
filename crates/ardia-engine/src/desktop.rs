@@ -1365,7 +1365,7 @@ impl DesktopShared {
             window,
             wants_window: flag("window"),
             popup: rect_of(payload.get("popup")),
-            from_click: flag("fromClick"),
+            click: OfferClick::told(flag("fromClick"), flag("mouseClick")),
             target_window,
             before,
         };
@@ -1749,6 +1749,7 @@ pub struct DesktopEngine<T: DesktopTransport> {
     tab_containers: host_info::CapabilityCache,
     extension_windows: host_info::CapabilityCache,
     private_clipboard: host_info::CapabilityCache,
+    page_in_front: host_info::CapabilityCache,
     owner: ThreadId,
     _stays_on_its_thread: PhantomData<MutexGuard<'static, ()>>,
 }
@@ -1856,6 +1857,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             tab_containers: host_info::CapabilityCache::new(),
             extension_windows: host_info::CapabilityCache::new(),
             private_clipboard: host_info::CapabilityCache::new(),
+            page_in_front: host_info::CapabilityCache::new(),
             owner: std::thread::current().id(),
             _stays_on_its_thread: PhantomData,
         })
@@ -2972,11 +2974,15 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                     let request = state.request_visibility(tab, true).expect("checked above");
                     (key, native, frame, request)
                 };
+                let tells_front = self.host_takes_page_in_front();
                 if let Some(frame) = frame {
                     let shown = self.sync("tab.show", show_args(&key, Some(frame)), native)?;
                     acknowledged("tab.show", &shown)?;
                 }
                 self.shared.note_shown(tab, request, true);
+                if tells_front && let Err(problem) = self.note_page_in_front(window, &key) {
+                    log::debug!("{window} didn't note its page in front: {problem}");
+                }
                 Ok(())
             }
             WindowCommand::PlaceTab { tab, .. } => {
@@ -3837,7 +3843,7 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_host_learns_which_pages_peek_other_sites_by_their_keys() {
+    fn windows_and_linux_hosts_learn_which_pages_peek_other_sites_by_their_keys() {
         let (engine, host, window, profile) = desktop();
         let pinned = open(&engine, window, profile, true);
         let key = key_of(&engine, pinned);
@@ -3853,12 +3859,11 @@ mod tests {
         let (_, args, _) = host.calls.lock().last().cloned().unwrap();
         assert_eq!(args, json!({ "otherSitePages": [] }));
         *host.linux.lock() = true;
-        let before = host.calls.lock().len();
-        assert!(matches!(
-            engine.set_pages_peeking_other_sites(&[pinned]),
-            Err(EngineError::Unsupported(_))
-        ));
-        assert_eq!(host.calls.lock().len(), before);
+        engine.set_pages_peeking_other_sites(&[pinned]).unwrap();
+        let (verb, args, native) = host.calls.lock().last().cloned().unwrap();
+        assert_eq!(verb, "peek.config");
+        assert_eq!(args, json!({ "otherSitePages": [key] }));
+        assert_eq!(native, 0);
     }
 
     #[test]
@@ -4103,6 +4108,70 @@ mod tests {
             .filter(|(verb, _, _)| verb == "window.op")
             .map(|(_, args, native)| (args.clone(), *native))
             .collect()
+    }
+
+    #[test]
+    fn a_host_that_asks_for_it_hears_which_page_is_in_front_after_it_shows() {
+        for asks in [true, false] {
+            let (engine, host, window, profile) = desktop();
+            *host.v2.lock() = true;
+            host.replies
+                .lock()
+                .insert("host.info:".into(), json!({ "pageInFront": asks }));
+            let page = open(&engine, window, profile, true);
+            let peek = open(&engine, window, profile, false);
+            let slot = Rect::new(10.0, 10.0, 400.0, 300.0);
+            for tab in [page, peek] {
+                engine.set_tab_slot(window, tab, Some(slot), &[]).unwrap();
+            }
+            host.calls.lock().clear();
+            for tab in [page, peek, page] {
+                engine
+                    .window_command(window, WindowCommand::ActivateTab { tab })
+                    .unwrap();
+            }
+            let expected: Vec<(Value, u64)> = [page, peek, page]
+                .into_iter()
+                .filter(|_| asks)
+                .map(|tab| {
+                    (
+                        json!({ "op": "pageInFront", "key": key_of(&engine, tab) }),
+                        0x5000,
+                    )
+                })
+                .collect();
+            assert_eq!(window_ops(&host), expected, "asks {asks}");
+            assert_eq!(
+                host.calls
+                    .lock()
+                    .iter()
+                    .filter(|(verb, _, _)| verb == "host.info")
+                    .count(),
+                1,
+                "the host is asked once"
+            );
+
+            engine
+                .attach_app_window(NativeWindowHandle(0x5000 as *mut c_void), Some(slot))
+                .unwrap();
+            let unplaced = open(&engine, window, profile, false);
+            host.calls.lock().clear();
+            engine
+                .window_command(window, WindowCommand::ActivateTab { tab: unplaced })
+                .unwrap();
+            let verbs: Vec<String> = host
+                .calls
+                .lock()
+                .iter()
+                .map(|(verb, _, _)| verb.clone())
+                .collect();
+            let wanted: &[&str] = if asks {
+                &["tab.show", "window.op"]
+            } else {
+                &["tab.show"]
+            };
+            assert_eq!(verbs, wanted, "the page shows before it is in front");
+        }
     }
 
     #[test]
@@ -5211,6 +5280,7 @@ mod tests {
                     "file:///C:/Users/a/page.html".to_owned()
                 ],
                 sender: None,
+                pointer: None,
             }]
         );
     }
@@ -5233,6 +5303,7 @@ mod tests {
                     activation: Default::default(),
                     urls: vec!["https://ardia.dev/".to_owned()],
                     sender: None,
+                    pointer: None,
                 },
             ]
         );
@@ -5280,6 +5351,7 @@ mod tests {
                     activation: Default::default(),
                     urls: vec!["https://c.test/".to_owned()],
                     sender: None,
+                    pointer: None,
                 },
             ]
         );
@@ -5404,6 +5476,43 @@ mod tests {
         );
         send(&host, "bridge", Value::String("not an object".into()));
         assert!(events.drain().is_empty());
+    }
+
+    #[test]
+    fn an_offered_tab_says_whether_a_plain_mouse_click_opened_it() {
+        let (engine, host, window, profile) = desktop();
+        let events = engine.subscribe();
+        let source = open(&engine, window, profile, true);
+        for (told, click) in [
+            (
+                json!({ "fromClick": true, "mouseClick": true }),
+                OfferClick::PlainMouse,
+            ),
+            (
+                json!({ "fromClick": true, "mouseClick": false }),
+                OfferClick::Link,
+            ),
+            (json!({ "fromClick": true }), OfferClick::Link),
+            (
+                json!({ "fromClick": false, "mouseClick": true }),
+                OfferClick::None,
+            ),
+            (json!({}), OfferClick::None),
+        ] {
+            events.drain();
+            let mut offer = json!({
+                "adopt": "offered:31", "url": "https://clicked.test/", "foreground": true,
+                "window": false, "profile": "", "opener": key_of(&engine, source), "parent": "0"
+            });
+            for (key, value) in told.as_object().unwrap() {
+                offer[key] = value.clone();
+            }
+            send(&host, "tab.opened", offer);
+            match events.drain().pop() {
+                Some(EngineEvent::TabOffered { offer }) => assert_eq!(offer.click, click, "{told}"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
     }
 
     #[test]
