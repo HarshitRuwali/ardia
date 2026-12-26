@@ -220,6 +220,7 @@ pub struct X11ClientState {
     pub(crate) keyboard_focused_window: Option<xproto::Window>,
     last_active_window: Option<xproto::Window>,
     fast_front_window: crate::fast::x11_unfocused_open::FrontWindow,
+    fast_last_press: crate::fast::x11_opening_press::LastPress,
     floating_windows: HashSet<xproto::Window>,
     lifted_family: HashSet<xproto::Window>,
     family_windows: HashMap<xproto::Window, bool>,
@@ -630,6 +631,7 @@ impl X11Connection {
                 keyboard_focused_window: None,
                 last_active_window: None,
                 fast_front_window: Default::default(),
+                fast_last_press: Default::default(),
                 floating_windows: HashSet::default(),
                 lifted_family: HashSet::default(),
                 family_windows: HashMap::default(),
@@ -899,6 +901,7 @@ impl X11Client {
 
             for event in events.into_iter() {
                 let mut state = self.0.borrow_mut();
+                state.fast_last_press.heard(&event);
                 if !state.has_xim() {
                     drop(state);
                     self.handle_event(event);
@@ -2306,8 +2309,17 @@ impl X11Client {
         };
 
         let mut front = state.fast_front_window;
-        window.0.state.borrow_mut().fast_unfocused_open =
-            front.opening(x_window, opening, |window| state.is_shown(window));
+        let hears_every_press = state
+            .keyboard_focused_window
+            .and_then(|focused| state.windows.get(&focused))
+            .filter(|focused| !focused.window.native_views.has_views())
+            .map(|focused| focused.window.x_window);
+        {
+            let mut opened = window.0.state.borrow_mut();
+            opened.fast_unfocused_open =
+                front.opening(x_window, opening, |window| state.is_shown(window));
+            opened.fast_opening_press = state.fast_last_press.opening(opening, hears_every_press);
+        }
         state.fast_front_window = front;
         state.windows.insert(x_window, window_ref);
         Ok(Box::new(window))
