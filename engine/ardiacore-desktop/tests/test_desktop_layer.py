@@ -3607,6 +3607,14 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('browser->GetTabStripModel()->empty()', page)
         self.assertIn('return NewPage(parent, profile);', page)
 
+    def test_a_closing_window_keeps_its_tabs_until_they_are_gone(self):
+        refresh = patch_function(self.patch, '+  void Refresh() {')
+        self.assertIn('if (closing_.contains(place.app_window) && model.contents.contains(tab)) {', refresh)
+        keep = refresh.index('policy::KeepClosingWindows(announced_, closing_tabs, after);')
+        self.assertLess(keep, refresh.index('policy::Diff(announced_, after, arrived_);'))
+        self.assertIn('places.try_emplace(tab, last_place_.at(tab));', refresh)
+        self.assertLess(refresh.index('last_place_ = std::move(places);'), refresh.index('std::erase_if(closing_, '))
+
     def test_window_bounds_are_dips_on_the_screen(self):
         bounds = self.host[self.host.index('gfx::Rect ExtensionWindows::BoundsOf('):]
         bounds = bounds[:bounds.index('\n}\n')]
