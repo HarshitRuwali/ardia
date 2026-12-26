@@ -1,0 +1,51 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: "51941526102"
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        wm: [i3, kwin, openbox, xfwm4, metacity, none]
+        mode: [plain]
+        include:
+          - { wm: openbox, mode: slow }
+          - { wm: xfwm4, mode: slow }
+          - { wm: openbox, mode: ime }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/download-artifact@v4
+        with:
+          name: lib-release
+          run-id: ${{ env.BUILD }}
+          github-token: ${{ github.token }}
+          path: lib
+      - shell: bash
+        run: |
+          docker build -q -t lab .probe/lab & (scripts/linux/fetch-engine.sh --nearest | tail -1 >engine.dir) & wait
+          E=$(cat engine.dir); mkdir -m 777 out run; cp -r "$E" run/e; cp lib/libardia_app.so run/e/; chmod -R a+rX run; chmod +x run/e/chrome*
+          cpus=0-3; [[ ${{ matrix.mode }} = *slow ]] && cpus=0,1
+          lab() { n=$1; docker run --rm --init --shm-size 2g --cpuset-cpus $cpus -e KEYS="${KEYS:-}" -e SECS="${SECS:-38}" -e SHIFT="${SHIFT:-}" -e PRESS=1 -e FIRST="${FIRST:-ctrl}" --user 1000:1000 -v $PWD/.probe/lab:/lab:ro -v $PWD/run:/run/lab:ro -v $PWD/out:/out lab timeout -k 5 420 python3 /lab/case.py ${{ matrix.wm }} /run/lab/e /out/$n $((60+n)) $2 2>&1 | sed "s/^/RESULT ${{ matrix.mode }}${SHIFT:+ Shift}${FIRST:+ $FIRST-first} /"; }
+          case ${{ matrix.mode }} in
+            ime) lab 1 set,ime,setclose-tap,setclose-hold,setclose-trace ;;
+            plain|slow)
+              lab 1 set,setclose-tap,setclose-again,setclose-more & lab 2 set,setclose-hold,setclose-roll & wait
+              lab 3 set,setclose-since & KEYS='{"closeTab":["y","command","shift"]}' lab 4 set,setclose-keys & wait
+              SECS=80 lab 5 set,setclose-trace; SECS=40 lab 6 set,setclose-many ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ matrix.wm }}-${{ matrix.mode }}
+          path: out
