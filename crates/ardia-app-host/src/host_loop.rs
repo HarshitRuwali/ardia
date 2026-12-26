@@ -70,11 +70,15 @@ unsafe extern "C" fn native_notice(_context: *mut c_void, json: *const c_char) {
     if !native_notices::listening() {
         return;
     }
-    if !ended && let Some(table) = NOTICE_TABLE.with_borrow(Weak::upgrade) {
+    let table = NOTICE_TABLE.with_borrow(Weak::upgrade);
+    if !ended && let Some(table) = &table {
         table.ask_for_native_notice();
     }
-    if let Some(notice) = notice {
-        native_notices::tell(notice);
+    if let Some(notice) = notice
+        && !native_notices::tell(notice)
+        && let Some(table) = table
+    {
+        table.post_task(Duration::ZERO, Box::new(native_notices::tell_waiting_focus));
     }
 }
 
@@ -83,7 +87,7 @@ pub(crate) fn clipboard_write_args(text: &str) -> String {
 }
 
 pub(crate) fn place_args(view: u64, placement: &NativeViewFrame, seq: u64) -> String {
-    json!({
+    let mut args = json!({
         "view": view.to_string(),
         "seq": seq.to_string(),
         "x": placement.frame.origin.x,
@@ -95,8 +99,17 @@ pub(crate) fn place_args(view: u64, placement: &NativeViewFrame, seq: u64) -> St
         "clipWidth": placement.visible.size.width,
         "clipHeight": placement.visible.size.height,
         "scale": placement.scale,
-    })
-    .to_string()
+    });
+    let radii = placement.radii;
+    if radii != gpui::Corners::default() {
+        args["radii"] = json!([
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left
+        ]);
+    }
+    args.to_string()
 }
 
 static DISPLAY_DISPATCH_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
@@ -144,6 +157,27 @@ pub(crate) fn clipboard_write_refusal(json: &str) -> Option<String> {
         .ok()?
         .get("error")
         .map(Value::to_string)
+}
+
+const ROUNDS_PAGES: &str = "ArdiaShell.roundPageCorners";
+
+thread_local! {
+    static PAGE_CORNERS: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn rounds_pages(info: &str) -> bool {
+    serde_json::from_str::<Value>(info).is_ok_and(|info| {
+        info["capabilities"]
+            .as_array()
+            .is_some_and(|listed| listed.iter().any(|item| item == ROUNDS_PAGES))
+    })
+}
+
+unsafe extern "C" fn host_described(_context: *mut c_void, json: *const c_char) {
+    if !json.is_null() {
+        let info = unsafe { CStr::from_ptr(json) }.to_string_lossy();
+        PAGE_CORNERS.set(Some(rounds_pages(&info)));
+    }
 }
 
 fn parse_tab_drop(json: &str) -> Option<(u64, f32, f32)> {
@@ -318,15 +352,15 @@ impl TableLoop {
         args: &str,
         window: u64,
         reply: unsafe extern "C" fn(*mut c_void, *const c_char),
-    ) {
+    ) -> bool {
         let Some(host_call) = self.host_call else {
-            return;
+            return false;
         };
         if self.stopped.get() {
-            return;
+            return false;
         }
         let (Ok(verb), Ok(args)) = (CString::new(verb), CString::new(args)) else {
-            return;
+            return false;
         };
         unsafe {
             host_call(
@@ -337,6 +371,7 @@ impl TableLoop {
                 std::ptr::null_mut(),
             )
         };
+        true
     }
 
     fn ask_for_native_notice(&self) {
@@ -531,7 +566,18 @@ impl HostLoop for TableLoop {
         );
     }
 
-    fn watch_native_views(&self, notice: Rc<dyn Fn(NativeViewNotice)>) {
+    fn rounds_page_corners(&self) -> bool {
+        if self.wayland_display.is_none() {
+            return false;
+        }
+        if PAGE_CORNERS.get().is_none() {
+            PAGE_CORNERS.set(Some(false));
+            self.call_host("host.info", "{}", 0, host_described);
+        }
+        PAGE_CORNERS.get() == Some(true)
+    }
+
+    fn watch_native_views(&self, notice: Rc<dyn Fn(NativeViewNotice) -> bool>) {
         if self.stopped.get() || self.wayland_display.is_none() {
             return;
         }
@@ -554,16 +600,14 @@ impl HostLoop for TableLoop {
         self.call_host("page.attached", &args.to_string(), window, ignore_reply);
     }
 
-    fn write_clipboard_text(&self, text: String) {
-        if self.wayland_display.is_none() {
-            return;
-        }
-        self.call_host(
-            "engine.op",
-            &clipboard_write_args(&text),
-            0,
-            clipboard_written,
-        );
+    fn write_clipboard_text(&self, text: String) -> bool {
+        self.wayland_display.is_some()
+            && self.call_host(
+                "engine.op",
+                &clipboard_write_args(&text),
+                0,
+                clipboard_written,
+            )
     }
 
     fn window_closing(&self, window: u64) {
@@ -633,6 +677,14 @@ mod tests {
             parse_notice(r#"{"page":"9","event":"committed","seq":"41"}"#),
             Some(NativeViewNotice::Committed(9, 41))
         );
+        assert_eq!(
+            parse_notice(r#"{"page":"9","event":"pointer_locked"}"#),
+            Some(NativeViewNotice::PointerLock(9, true))
+        );
+        assert_eq!(
+            parse_notice(r#"{"page":"9","event":"pointer_unlocked"}"#),
+            Some(NativeViewNotice::PointerLock(9, false))
+        );
         for odd in [
             r#"{"page":"9","event":"committed"}"#,
             r#"{"page":"9","event":"committed","seq":"0"}"#,
@@ -655,6 +707,21 @@ mod tests {
     }
 
     #[test]
+    fn only_an_engine_that_says_it_rounds_pages_gets_them_at_the_windows_edge() {
+        assert!(rounds_pages(
+            r#"{"capabilities":["ArdiaShell.extensionWindows","ArdiaShell.roundPageCorners"]}"#
+        ));
+        for older in [
+            r#"{"capabilities":["ArdiaShell.extensionWindows"]}"#,
+            r#"{"capabilities":"ArdiaShell.roundPageCorners"}"#,
+            r#"{"error":"not started"}"#,
+            "",
+        ] {
+            assert!(!rounds_pages(older), "{older}");
+        }
+    }
+
+    #[test]
     fn a_page_is_placed_with_its_frame_and_a_clip_relative_to_that_frame() {
         let placement = NativeViewFrame {
             frame: gpui::Bounds {
@@ -666,6 +733,7 @@ mod tests {
                 size: gpui::size(300, 600),
             },
             scale: 1.5,
+            radii: gpui::Corners::default(),
         };
         let args: Value = serde_json::from_str(&place_args(77, &placement, 12)).unwrap();
         assert_eq!(args["view"], "77");
@@ -684,6 +752,18 @@ mod tests {
             [&json!(100), &json!(0), &json!(300), &json!(600)]
         );
         assert_eq!(args["scale"], 1.5);
+        assert!(args.get("radii").is_none(), "a square view says nothing");
+        let popup = NativeViewFrame {
+            radii: gpui::Corners {
+                top_left: 12.0,
+                top_right: 11.0,
+                bottom_right: 10.0,
+                bottom_left: 9.0,
+            },
+            ..placement
+        };
+        let args: Value = serde_json::from_str(&place_args(77, &popup, 13)).unwrap();
+        assert_eq!(args["radii"], json!([12.0, 11.0, 10.0, 9.0]));
     }
 
     #[test]
@@ -707,6 +787,7 @@ mod tests {
     struct FakeEngine {
         notices: std::collections::VecDeque<String>,
         watch: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+        tasks: std::collections::VecDeque<(unsafe extern "C" fn(*mut c_void), *mut c_void)>,
     }
 
     thread_local! {
@@ -740,9 +821,10 @@ mod tests {
 
     unsafe extern "C" fn engine_post(
         _delay: u64,
-        _task: unsafe extern "C" fn(*mut c_void),
-        _context: *mut c_void,
+        task: unsafe extern "C" fn(*mut c_void),
+        context: *mut c_void,
     ) -> i32 {
+        ENGINE.with_borrow_mut(|engine| engine.tasks.push_back((task, context)));
         ARDIA_ENGINE_OK
     }
 
@@ -802,6 +884,7 @@ mod tests {
     fn fake_table() -> Rc<TableLoop> {
         ENGINE.take();
         native_notices::stop_listening();
+        REGISTRY.with_borrow_mut(|registry| registry.tasks.clear());
         let table = Rc::new(TableLoop {
             post_task: engine_post,
             watch_fd: no_watch,
@@ -825,14 +908,17 @@ mod tests {
         table.watch_native_views(Rc::new({
             let page = page.clone();
             let surface_outlived_subsurface = surface_outlived_subsurface.clone();
-            move |notice| match notice {
-                NativeViewNotice::Gone(_) => page.attached.set(false),
-                NativeViewNotice::Focused(_) if page.closes_when_focused.take() => {
-                    engine_says(r#"{"page":"9","event":"gone"}"#);
-                    surface_outlived_subsurface.set(!page.attached.get());
-                    page.open.set(false);
+            move |notice| {
+                match notice {
+                    NativeViewNotice::Gone(_) => page.attached.set(false),
+                    NativeViewNotice::Focused(_) if page.closes_when_focused.take() => {
+                        engine_says(r#"{"page":"9","event":"gone"}"#);
+                        surface_outlived_subsurface.set(!page.attached.get());
+                        page.open.set(false);
+                    }
+                    _ => {}
                 }
-                _ => {}
+                true
             }
         }));
         for step in steps {
@@ -872,6 +958,132 @@ mod tests {
                 .map(|at| STEPS[sequence / choices.pow(at) % choices])
                 .collect();
             play(&steps);
+        }
+        fake_table();
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum FocusStep {
+        PageTakesFocus(usize),
+        PageCloses(usize),
+        PageOpensAtTheSameAddress(usize),
+        AppStartsAnUpdate,
+        AppEndsItsUpdate,
+        TaskRuns,
+    }
+
+    const FOCUS_STEPS: [FocusStep; 9] = [
+        FocusStep::PageTakesFocus(0),
+        FocusStep::PageTakesFocus(1),
+        FocusStep::PageCloses(0),
+        FocusStep::PageCloses(1),
+        FocusStep::PageOpensAtTheSameAddress(0),
+        FocusStep::PageOpensAtTheSameAddress(1),
+        FocusStep::AppStartsAnUpdate,
+        FocusStep::AppEndsItsUpdate,
+        FocusStep::TaskRuns,
+    ];
+
+    #[derive(Default)]
+    struct FocusApp {
+        updating: Cell<bool>,
+        focused: Cell<Option<usize>>,
+        allowed: Cell<[bool; 2]>,
+        wrong: Cell<bool>,
+    }
+
+    fn run_next_task() -> bool {
+        let task = ENGINE.with_borrow_mut(|engine| engine.tasks.pop_front());
+        if let Some((task, context)) = task {
+            unsafe { task(context) };
+        }
+        task.is_some()
+    }
+
+    fn play_focus(steps: &[FocusStep]) {
+        let table = fake_table();
+        let app = Rc::new(FocusApp::default());
+        table.watch_native_views(Rc::new({
+            let app = app.clone();
+            move |notice| match notice {
+                NativeViewNotice::Focused(page) => {
+                    let page = page as usize - 1;
+                    if app.updating.get() {
+                        return false;
+                    }
+                    if !app.allowed.get()[page] {
+                        app.wrong.set(true);
+                    }
+                    app.focused.set(Some(page));
+                    true
+                }
+                NativeViewNotice::Gone(page) => {
+                    if app.focused.get() == Some(page as usize - 1) {
+                        app.focused.set(None);
+                    }
+                    true
+                }
+                _ => true,
+            }
+        }));
+        let mut open = [true; 2];
+        let mut newest = None;
+        let allow = |page: usize, allowed: bool| {
+            let mut pages = app.allowed.get();
+            pages[page] = allowed;
+            app.allowed.set(pages);
+        };
+        let check = || {
+            assert!(
+                !app.wrong.get(),
+                "a page that is gone, or was never focused, took the focus: {steps:?}"
+            );
+        };
+        for step in steps {
+            match *step {
+                FocusStep::PageTakesFocus(page) if open[page] => {
+                    allow(page, true);
+                    newest = Some(page);
+                    engine_says(&format!(r#"{{"page":"{}","event":"focused"}}"#, page + 1));
+                    assert!(
+                        app.updating.get() || app.focused.get() == Some(page),
+                        "a focus waited although the app was free: {steps:?}"
+                    );
+                }
+                FocusStep::PageCloses(page) if open[page] => {
+                    open[page] = false;
+                    allow(page, false);
+                    newest = newest.filter(|newest| *newest != page);
+                    engine_says(&format!(r#"{{"page":"{}","event":"gone"}}"#, page + 1));
+                }
+                FocusStep::PageOpensAtTheSameAddress(page) => open[page] = true,
+                FocusStep::AppStartsAnUpdate => app.updating.set(true),
+                FocusStep::AppEndsItsUpdate => app.updating.set(false),
+                FocusStep::TaskRuns if !app.updating.get() => {
+                    run_next_task();
+                }
+                _ => {}
+            }
+            check();
+        }
+        app.updating.set(false);
+        while run_next_task() {}
+        check();
+        assert!(
+            newest.is_none() || app.focused.get() == newest,
+            "the page focused last lost its focus: {steps:?}"
+        );
+    }
+
+    #[test]
+    fn no_order_of_updates_and_notices_loses_the_last_focus_or_gives_it_to_a_closed_page() {
+        const LENGTH: u32 = 6;
+        let choices = FOCUS_STEPS.len();
+        for sequence in 0..choices.pow(LENGTH) {
+            let steps: Vec<FocusStep> = (0..LENGTH)
+                .map(|at| FOCUS_STEPS[sequence / choices.pow(at) % choices])
+                .collect();
+            play_focus(&steps);
         }
         fake_table();
     }

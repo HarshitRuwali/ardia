@@ -84,6 +84,10 @@ ac_cli_token_policy_events.cc
 ac_cli_token_policy_internal.h
 ac_cli_visible_tabs.cc
 ac_cli_visible_tabs.h
+ac_component_extension_storage.cc
+ac_console_allowance.h
+ac_container_clears.cc
+ac_container_clears.h
 ac_container_partition_ops.cc
 ac_container_partitions.cc
 ac_container_partitions.h
@@ -136,6 +140,8 @@ ac_sensitive_args.h
 ac_site_data_clear.cc
 ac_site_settings.cc
 ac_storage_clears.h
+ac_tab_history_files.cc
+ac_tab_history_files.h
 ac_tab_info_shared.cc
 ac_tab_info_shared.h
 ac_tab_restore.cc

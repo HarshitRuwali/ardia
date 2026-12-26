@@ -24,9 +24,10 @@ use wayland_protocols::wp::{
 
 use crate::linux::{HostLoop, NativeViewFrame, NativeViewNotice, WaylandClientStatePtr};
 
-type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
+type FocusedCallback = Box<dyn FnMut(NativeViewId) -> bool>;
 type KeyboardReleased = Box<dyn Fn()>;
 type PageCommitted = Box<dyn Fn()>;
+type PointerLockChanged = Box<dyn Fn(bool)>;
 
 thread_local! {
     static OWNERS: RefCell<HashMap<usize, (Weak<WaylandNativeViews>, NativeViewId)>> =
@@ -55,16 +56,21 @@ fn watch_host_notices(host: &Rc<dyn HostLoop>) {
     host.watch_native_views(Rc::new(handle_notice));
 }
 
-pub(crate) fn handle_notice(notice: NativeViewNotice) {
+pub(crate) fn handle_notice(notice: NativeViewNotice) -> bool {
     match notice {
         NativeViewNotice::Focused(surface) => {
             if let Some((views, id)) = owner_of(surface as usize) {
-                views.notify_focused(id);
+                return views.notify_focused(id);
             }
         }
         NativeViewNotice::Committed(surface, seq) => {
             if let Some((views, id)) = owner_of(surface as usize) {
                 views.note_committed(id, seq);
+            }
+        }
+        NativeViewNotice::PointerLock(surface, locked) => {
+            if let Some((views, id)) = owner_of(surface as usize) {
+                views.set_pointer_locked(id, locked);
             }
         }
         NativeViewNotice::Gone(surface) => {
@@ -76,6 +82,7 @@ pub(crate) fn handle_notice(notice: NativeViewNotice) {
             });
         }
     }
+    true
 }
 
 fn page_redrawn_after(previous: NativeViewFrame, placement: NativeViewFrame) -> bool {
@@ -140,6 +147,28 @@ pub(crate) fn native_view_of_surface(
     owner_of(surface.as_ptr() as usize)
 }
 
+#[derive(Clone)]
+pub(crate) struct PagePointer {
+    pub(crate) views: Rc<WaylandNativeViews>,
+    pub(crate) id: NativeViewId,
+    local: gpui::Point<gpui::Pixels>,
+}
+
+impl PagePointer {
+    pub(crate) fn entered(surface: &ObjectId, local: gpui::Point<gpui::Pixels>) -> Option<Self> {
+        let (views, id) = native_view_of_surface(surface)?;
+        Some(Self { views, id, local })
+    }
+
+    pub(crate) fn moved(&mut self, local: gpui::Point<gpui::Pixels>) {
+        self.local = local;
+    }
+
+    pub(crate) fn window_position(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        self.views.window_position(self.id, self.local)
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn logical_rect(bounds: Bounds<gpui::ScaledPixels>, scale: f32) -> Option<Bounds<i32>> {
     gpui_wgpu::native_view_logical_rect(bounds, scale)
@@ -150,11 +179,72 @@ pub(crate) fn native_view_frame(
     scale: f32,
 ) -> Option<NativeViewFrame> {
     let (frame, visible) = native_view.logical_placement(scale)?;
+    let device = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.
+    };
+    let radii = native_view
+        .hole_corner_radii
+        .map(|radius| (radius.0 / device * 4.).round() / 4.);
     Some(NativeViewFrame {
         frame,
         visible,
         scale,
+        radii,
     })
+}
+
+fn square_where_no_page_is_beneath(pages: &[NativeViewFrame], index: usize) -> gpui::Corners<f32> {
+    let placement = pages[index];
+    if pages[..index]
+        .iter()
+        .any(|beneath| beneath.visible.intersects(&placement.visible))
+    {
+        placement.radii
+    } else {
+        gpui::Corners::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowShape {
+    pub(crate) area: Bounds<i32>,
+    pub(crate) square_area: Bounds<i32>,
+    pub(crate) radii: gpui::Corners<f32>,
+}
+
+impl WindowShape {
+    fn corners_for(&self, page: Bounds<i32>) -> gpui::Corners<f32> {
+        let corner = |across: i32, down: i32, radius: f32| {
+            let (across, down) = (across.max(0) as f32, down.max(0) as f32);
+            let (x, y) = (radius - across, radius - down);
+            if x > 0. && y > 0. && x * x + y * y > radius * radius {
+                radius - across.min(down)
+            } else {
+                0.
+            }
+        };
+        let left = page.left() - self.area.left();
+        let top = page.top() - self.area.top();
+        let right = self.area.right() - page.right();
+        let bottom = self.area.bottom() - page.bottom();
+        gpui::Corners {
+            top_left: corner(left, top, self.radii.top_left),
+            top_right: corner(right, top, self.radii.top_right),
+            bottom_right: corner(right, bottom, self.radii.bottom_right),
+            bottom_left: corner(left, bottom, self.radii.bottom_left),
+        }
+    }
+}
+
+fn larger_corners(a: gpui::Corners<f32>, b: gpui::Corners<f32>) -> gpui::Corners<f32> {
+    gpui::Corners {
+        top_left: a.top_left.max(b.top_left),
+        top_right: a.top_right.max(b.top_right),
+        bottom_right: a.bottom_right.max(b.bottom_right),
+        bottom_left: a.bottom_left.max(b.bottom_left),
+    }
 }
 
 pub(crate) struct BackdropGlobals {
@@ -313,6 +403,9 @@ struct AttachedView {
 }
 
 pub(crate) const RESIZE_WAIT_CAP: std::time::Duration = std::time::Duration::from_millis(100);
+pub(crate) const NEXT_RESIZE_WAIT_CAP: std::time::Duration = std::time::Duration::from_millis(50);
+
+pub(crate) type PlacedPages = Vec<(NativeViewId, NativeViewFrame, Hsla)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ResizeWait {
@@ -322,13 +415,14 @@ pub(crate) struct ResizeWait {
     synced: bool,
     live_until: Option<std::time::Instant>,
     live_target: Option<PageShape>,
+    kept_up_at: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HeldSize {
     seq: u64,
     size: PageShape,
-    since: std::time::Instant,
+    until: std::time::Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,7 +449,7 @@ impl PageShape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResizeStep {
     Present,
-    Place(u64),
+    Place(u64, std::time::Instant),
     Wait(std::time::Instant),
     GaveUp,
 }
@@ -387,13 +481,16 @@ impl ResizeWait {
         match self.held {
             Some(held) if held.size == target => {
                 if self.committed >= held.seq {
+                    self.kept_up_at = Some(now);
                     ResizeStep::Present
-                } else if now.saturating_duration_since(held.since) >= RESIZE_WAIT_CAP {
+                } else if now >= held.until {
                     self.unresponsive = true;
                     self.held = None;
+                    self.live_target = Some(target);
+                    self.live_until = Some(now + RESIZE_WAIT_CAP);
                     ResizeStep::GaveUp
                 } else {
-                    ResizeStep::Wait(held.since + RESIZE_WAIT_CAP)
+                    ResizeStep::Wait(held.until)
                 }
             }
             Some(_) => {
@@ -403,12 +500,21 @@ impl ResizeWait {
                 ResizeStep::Present
             }
             None => {
+                let still_moving = self
+                    .kept_up_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < RESIZE_WAIT_CAP);
+                let until = now
+                    + if still_moving {
+                        NEXT_RESIZE_WAIT_CAP
+                    } else {
+                        RESIZE_WAIT_CAP
+                    };
                 self.held = Some(HeldSize {
                     seq: next_seq,
                     size: target,
-                    since: now,
+                    until,
                 });
-                ResizeStep::Place(next_seq)
+                ResizeStep::Place(next_seq, until)
             }
         }
     }
@@ -461,10 +567,14 @@ pub(crate) struct WaylandNativeViews {
     input_stop: RefCell<Option<InputStop>>,
     views: RefCell<Vec<AttachedView>>,
     stacked: RefCell<Vec<NativeViewId>>,
+    pointer_locked: Cell<Option<NativeViewId>>,
+    pointer_lock_changed: RefCell<Option<PointerLockChanged>>,
     focused: Cell<Option<NativeViewId>>,
     focused_callback: Cell<Option<FocusedCallback>>,
+    moving_focus: Cell<bool>,
     scale: Cell<f32>,
     window_area: Cell<Option<Bounds<i32>>>,
+    window_shape: Cell<Option<WindowShape>>,
     synchronized: Cell<bool>,
     parent_geometry_pending: Cell<bool>,
     generations: Cell<u64>,
@@ -507,10 +617,14 @@ impl WaylandNativeViews {
             input_stop: RefCell::default(),
             views: RefCell::default(),
             stacked: RefCell::default(),
+            pointer_locked: Cell::new(None),
+            pointer_lock_changed: RefCell::new(None),
             focused: Cell::new(None),
             focused_callback: Cell::new(None),
+            moving_focus: Cell::new(false),
             scale: Cell::new(1.0),
             window_area: Cell::new(None),
+            window_shape: Cell::new(None),
             synchronized: Cell::new(false),
             parent_geometry_pending: Cell::new(false),
             generations: Cell::new(0),
@@ -535,9 +649,19 @@ impl WaylandNativeViews {
             .set((area.size.width > 0 && area.size.height > 0).then_some(area));
     }
 
-    fn page_placements(&self, scene: &Scene) -> Vec<(NativeViewId, NativeViewFrame, Hsla)> {
+    pub(crate) fn rounds_page_corners(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|host| host.rounds_page_corners())
+    }
+
+    pub(crate) fn set_window_shape(&self, shape: Option<WindowShape>) {
+        self.window_shape.set(shape);
+    }
+
+    pub(crate) fn page_placements(&self, scene: &Scene) -> PlacedPages {
         let scale = self.scale.get();
-        let mut placed: Vec<(NativeViewId, NativeViewFrame, Hsla)> = Vec::new();
+        let mut placed = PlacedPages::new();
         {
             let Ok(views) = self.views.try_borrow() else {
                 return placed;
@@ -557,13 +681,77 @@ impl WaylandNativeViews {
             placed.iter().map(|(_, placement, _)| *placement).collect();
         let window = self.window_area.get();
         for (index, (_, placement, _)) in placed.iter_mut().enumerate() {
-            *placement = crop_where_uncovered(&pages, index, window);
+            let cropped = crop_where_uncovered(&pages, index, window);
+            let own = square_where_no_page_is_beneath(&pages, index);
+            let radii = self.window_shape.get().map_or(own, |shape| {
+                larger_corners(own, shape.corners_for(cropped.visible))
+            });
+            *placement = NativeViewFrame { radii, ..cropped };
         }
         placed
     }
 
     pub(crate) fn set_page_committed(&self, committed: PageCommitted) {
         *self.page_committed.borrow_mut() = Some(committed);
+    }
+
+    pub(crate) fn set_pointer_lock_changed(&self, changed: PointerLockChanged) {
+        *self.pointer_lock_changed.borrow_mut() = Some(changed);
+    }
+
+    pub(crate) fn is_pointer_locked(&self) -> bool {
+        self.pointer_locked.get().is_some()
+    }
+
+    fn apply_stacking(&self, shown_order: &[NativeViewId]) {
+        let locked = self.pointer_locked.get();
+        if let Some(backdrop) = self.backdrop.borrow().as_ref() {
+            backdrop.subsurface.place_below(&self.parent);
+        }
+        for id in shown_order.iter() {
+            if let Some(subsurface) = self
+                .views
+                .borrow()
+                .iter()
+                .find(|attached| attached.id == *id)
+                .and_then(|attached| attached.subsurface.clone())
+            {
+                if locked == Some(*id) {
+                    subsurface.place_above(&self.parent);
+                } else {
+                    subsurface.place_below(&self.parent);
+                }
+            }
+        }
+        if let Some(input_stop) = self.input_stop.borrow().as_ref() {
+            input_stop.subsurface.place_below(&self.parent);
+        }
+        *self.stacked.borrow_mut() = shown_order.to_vec();
+    }
+
+    pub(crate) fn set_pointer_locked(&self, id: NativeViewId, locked: bool) {
+        if (self.pointer_locked.get() == Some(id)) == locked {
+            return;
+        }
+        self.pointer_locked.set(locked.then_some(id));
+        let order = self.stacked.borrow().clone();
+        self.apply_stacking(&order);
+        if let Ok(changed) = self.pointer_lock_changed.try_borrow()
+            && let Some(changed) = changed.as_ref()
+        {
+            changed(locked);
+        }
+        if !self.a_resized_page_waits_for_the_window() {
+            self.parent.commit();
+        }
+        self.connection.flush().log_err();
+    }
+
+    fn a_resized_page_waits_for_the_window(&self) -> bool {
+        self.views
+            .borrow()
+            .iter()
+            .any(|attached| attached.resize.synced)
     }
 
     fn next_seq(&self) -> u64 {
@@ -675,6 +863,7 @@ impl WaylandNativeViews {
         if let Ok(mut stacked) = self.stacked.try_borrow_mut() {
             stacked.retain(|stacked| *stacked != id);
         }
+        self.set_pointer_locked(id, false);
         if self.focused.get() == Some(id) {
             self.set_focused(None);
             if let Ok(released) = self.keyboard_released.try_borrow()
@@ -693,6 +882,9 @@ impl WaylandNativeViews {
         });
         if let Some(subsurface) = removed.subsurface {
             subsurface.destroy();
+        }
+        if removed.resize.held.is_some() {
+            self.report_page_committed();
         }
         if removed.attach_reported
             && let Some(host) = &self.host
@@ -754,8 +946,13 @@ impl WaylandNativeViews {
             }
             released
         };
-        if released
-            && let Ok(committed) = self.page_committed.try_borrow()
+        if released {
+            self.report_page_committed();
+        }
+    }
+
+    fn report_page_committed(&self) {
+        if let Ok(committed) = self.page_committed.try_borrow()
             && let Some(committed) = committed.as_ref()
         {
             committed();
@@ -766,17 +963,9 @@ impl WaylandNativeViews {
         self.resize_waits_gave_up.replace(0)
     }
 
-    pub(crate) fn hold_for_resize(
+    pub(crate) fn hold_pages(
         &self,
-        scene: &Scene,
-        now: std::time::Instant,
-    ) -> Option<std::time::Instant> {
-        self.hold_pages(self.page_placements(scene), now)
-    }
-
-    fn hold_pages(
-        &self,
-        placements: Vec<(NativeViewId, NativeViewFrame, Hsla)>,
+        placements: &[(NativeViewId, NativeViewFrame, Hsla)],
         now: std::time::Instant,
     ) -> Option<std::time::Instant> {
         let mut deadline: Option<std::time::Instant> = None;
@@ -785,7 +974,7 @@ impl WaylandNativeViews {
             let Ok(mut views) = self.views.try_borrow_mut() else {
                 return None;
             };
-            for (id, placement, _) in placements {
+            for (id, placement, _) in placements.iter().copied() {
                 let Some(attached) = views.iter_mut().find(|attached| attached.id == id) else {
                     continue;
                 };
@@ -802,12 +991,11 @@ impl WaylandNativeViews {
                     ResizeStep::Wait(until) => {
                         deadline = Some(deadline.map_or(until, |earliest| earliest.min(until)));
                     }
-                    ResizeStep::Place(seq) => {
+                    ResizeStep::Place(seq, until) => {
                         LAST_SEQ.set(seq);
                         attached.placements_sent = seq;
                         attached.sent = Some(placement);
                         to_place.push((attached.key as u64, placement, seq));
-                        let until = now + RESIZE_WAIT_CAP;
                         deadline = Some(deadline.map_or(until, |earliest| earliest.min(until)));
                     }
                 }
@@ -820,6 +1008,14 @@ impl WaylandNativeViews {
             }
         }
         deadline
+    }
+
+    pub(crate) fn hosts_every(&self, pages: &PlacedPages) -> bool {
+        self.views.try_borrow().is_ok_and(|views| {
+            pages
+                .iter()
+                .all(|(id, _, _)| views.iter().any(|attached| attached.id == *id))
+        })
     }
 
     pub(crate) fn shown(&self, scene: &Scene) -> Vec<NativeViewId> {
@@ -841,16 +1037,12 @@ impl WaylandNativeViews {
         shown
     }
 
-    pub(crate) fn place(&self, scene: &Scene) -> Vec<NativeViewId> {
+    pub(crate) fn place_pages(&self, placed: PlacedPages) -> Vec<NativeViewId> {
         if self.views.borrow().is_empty() {
             self.place_backdrop(None, Hsla::default());
             self.place_input_stop(false);
             return Vec::new();
         }
-        self.place_pages(self.page_placements(scene))
-    }
-
-    fn place_pages(&self, placed: Vec<(NativeViewId, NativeViewFrame, Hsla)>) -> Vec<NativeViewId> {
         let background = placed.first().map(|(_, _, background)| *background);
         let shown_order: Vec<NativeViewId> = placed.iter().map(|(id, _, _)| *id).collect();
         let placements: Vec<(NativeViewId, NativeViewFrame)> = placed
@@ -938,6 +1130,12 @@ impl WaylandNativeViews {
             }
         }
         let area = backdrop_area(placements.iter().map(|(_, placement)| placement.visible));
+        let area = match self.window_shape.get() {
+            Some(shape) => area
+                .map(|area| area.intersect(&shape.square_area))
+                .filter(|area| area.size.width > 0 && area.size.height > 0),
+            None => area,
+        };
         let backdrop_created = self.place_backdrop(area, background.unwrap_or_default());
         let input_stop_created = self.place_input_stop(area.is_some());
         if backdrop_created
@@ -945,24 +1143,7 @@ impl WaylandNativeViews {
             || !mapped.is_empty()
             || *self.stacked.borrow() != shown_order
         {
-            if let Some(backdrop) = self.backdrop.borrow().as_ref() {
-                backdrop.subsurface.place_below(&self.parent);
-            }
-            for id in shown_order.iter() {
-                if let Some(subsurface) = self
-                    .views
-                    .borrow()
-                    .iter()
-                    .find(|attached| attached.id == *id)
-                    .and_then(|attached| attached.subsurface.clone())
-                {
-                    subsurface.place_below(&self.parent);
-                }
-            }
-            if let Some(input_stop) = self.input_stop.borrow().as_ref() {
-                input_stop.subsurface.place_below(&self.parent);
-            }
-            *self.stacked.borrow_mut() = shown_order.clone();
+            self.apply_stacking(&shown_order);
         }
         shown_order
     }
@@ -972,12 +1153,8 @@ impl WaylandNativeViews {
         placements: &[(NativeViewId, NativeViewFrame)],
     ) -> Vec<NativeViewId> {
         let mut mapped = Vec::new();
-        let resize_waits_for_window_buffer = self.synchronized.get()
-            || self
-                .views
-                .borrow()
-                .iter()
-                .any(|attached| attached.resize.synced);
+        let resize_waits_for_window_buffer =
+            self.synchronized.get() || self.a_resized_page_waits_for_the_window();
         let input_stop = self.input_stop.borrow();
         let above = input_stop
             .as_ref()
@@ -1291,18 +1468,24 @@ impl WaylandNativeViews {
         ))
     }
 
-    pub(crate) fn notify_focused(&self, id: NativeViewId) {
+    pub(crate) fn notify_focused(&self, id: NativeViewId) -> bool {
         if focus_notice(self.focused.get(), id) == FocusNotice::AskEngineAgain {
             self.set_focused(Some(id));
-            return;
+            return true;
+        }
+        if self.moving_focus.get() {
+            return false;
         }
         let Some(mut callback) = self.focused_callback.take() else {
             self.focused.set(Some(id));
-            return;
+            return true;
         };
-        callback(id);
+        self.moving_focus.set(true);
+        let moved = callback(id);
+        self.moving_focus.set(false);
         let replaced = self.focused_callback.take();
         self.focused_callback.set(replaced.or(Some(callback)));
+        moved
     }
 }
 
@@ -1322,6 +1505,7 @@ fn focus_notice(focused: Option<NativeViewId>, noticed: NativeViewId) -> FocusNo
 
 #[cfg(test)]
 mod tests {
+    use super::super::window::{FrameCallbacks, FrameHold, HeldFrameStep, held_frame_step};
     use super::*;
     use gpui::{ScaledPixels, size};
 
@@ -1481,7 +1665,7 @@ mod tests {
         let mut wait = ResizeWait::default();
         assert_eq!(
             wait.step(Some(whole_page), cropped, 3, start),
-            ResizeStep::Place(3)
+            ResizeStep::Place(3, start + RESIZE_WAIT_CAP)
         );
         wait.committed(3);
         assert_eq!(
@@ -1499,7 +1683,10 @@ mod tests {
         let mut wait = ResizeWait::default();
         assert_eq!(wait.step(None, wide, 1, at(0)), ResizeStep::Present);
         assert_eq!(wait.step(Some(wide), wide, 1, at(0)), ResizeStep::Present);
-        assert_eq!(wait.step(Some(small), wide, 4, at(0)), ResizeStep::Place(4));
+        assert_eq!(
+            wait.step(Some(small), wide, 4, at(0)),
+            ResizeStep::Place(4, at(100))
+        );
         assert_eq!(
             wait.step(Some(small), wide, 5, at(16)),
             ResizeStep::Wait(at(100)),
@@ -1518,7 +1705,7 @@ mod tests {
         let mut toggled = ResizeWait::default();
         assert_eq!(
             toggled.step(Some(small), wide, 7, at(0)),
-            ResizeStep::Place(7)
+            ResizeStep::Place(7, at(100))
         );
         assert_eq!(
             toggled.step(Some(small), small, 8, at(10)),
@@ -1527,7 +1714,7 @@ mod tests {
         );
         assert_eq!(
             toggled.step(Some(small), wide, 9, at(20)),
-            ResizeStep::Place(9)
+            ResizeStep::Place(9, at(120))
         );
         toggled.committed(7);
         assert_eq!(
@@ -1544,7 +1731,10 @@ mod tests {
         let small = whole(800, 600);
         let wide = whole(1000, 600);
         let mut hung = ResizeWait::default();
-        assert_eq!(hung.step(Some(small), wide, 1, at(0)), ResizeStep::Place(1));
+        assert_eq!(
+            hung.step(Some(small), wide, 1, at(0)),
+            ResizeStep::Place(1, at(100))
+        );
         assert_eq!(
             hung.step(Some(small), wide, 2, at(99)),
             ResizeStep::Wait(at(100))
@@ -1561,9 +1751,14 @@ mod tests {
         );
         hung.committed(2);
         assert_eq!(
-            hung.step(Some(small), wide, 3, at(160)),
-            ResizeStep::Place(3),
-            "a page that commits again is waited for again"
+            hung.step(Some(wide), small, 3, at(160)),
+            ResizeStep::Present,
+            "a page that missed its cap is shown live for the rest of that motion"
+        );
+        assert_eq!(
+            hung.step(Some(small), wide, 3, at(261)),
+            ResizeStep::Place(3, at(361)),
+            "a page that commits again is waited for again once the size has settled"
         );
     }
 
@@ -1575,7 +1770,7 @@ mod tests {
         let mut drag = ResizeWait::default();
         assert_eq!(
             drag.step(Some(shown), whole(810, 600), 1, at(0)),
-            ResizeStep::Place(1)
+            ResizeStep::Place(1, at(100))
         );
         for ms in (16..400).step_by(16) {
             let width = 810 + ms as i32;
@@ -1594,7 +1789,7 @@ mod tests {
         let mut wait = ResizeWait::default();
         assert_eq!(
             wait.step(Some(whole(800, 600)), whole(810, 600), 1, at(0)),
-            ResizeStep::Place(1)
+            ResizeStep::Place(1, at(100))
         );
         assert_eq!(
             wait.step(Some(whole(800, 600)), whole(820, 600), 2, at(16)),
@@ -1609,7 +1804,7 @@ mod tests {
         }
         assert_eq!(
             wait.step(Some(whole(820, 600)), whole(1000, 600), 3, at(117)),
-            ResizeStep::Place(3),
+            ResizeStep::Place(3, at(217)),
             "retries of an unchanged size never extend live mode, so the next change is held"
         );
     }
@@ -1621,7 +1816,7 @@ mod tests {
         let mut drag = ResizeWait::default();
         assert_eq!(
             drag.step(Some(whole(800, 600)), whole(810, 600), 1, at(0)),
-            ResizeStep::Place(1)
+            ResizeStep::Place(1, at(100))
         );
         assert_eq!(
             drag.step(Some(whole(800, 600)), whole(820, 600), 2, at(16)),
@@ -1648,9 +1843,271 @@ mod tests {
         assert!(!drag.presented());
         assert_eq!(
             drag.step(Some(whole(840, 600)), whole(1000, 600), 3, at(221)),
-            ResizeStep::Place(3),
+            ResizeStep::Place(3, at(321)),
             "a resize after the drag settled waits for the page again"
         );
+    }
+
+    #[test]
+    fn a_page_that_keeps_up_with_a_slide_is_waited_for_at_every_size() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut slide = ResizeWait::default();
+        let mut shown = whole(1000, 600);
+        for (frame, now) in (0..12).zip((0..).step_by(16)) {
+            let target = whole(990 - frame * 10, 600);
+            let seq = frame as u64 + 1;
+            let until = at(now + if frame == 0 { 100 } else { 50 });
+            assert_eq!(
+                slide.step(Some(shown), target, seq, at(now)),
+                ResizeStep::Place(seq, until),
+                "frame {frame} is held for the page"
+            );
+            assert_eq!(
+                slide.step(Some(shown), target, seq + 1, at(now + 5)),
+                ResizeStep::Wait(until)
+            );
+            assert!(slide.committed(seq));
+            assert_eq!(
+                slide.step(Some(shown), target, seq + 1, at(now + 12)),
+                ResizeStep::Present
+            );
+            assert!(slide.presented());
+            shown = target;
+        }
+    }
+
+    #[test]
+    fn a_page_that_falls_behind_a_slide_costs_one_short_wait_and_then_is_shown_live() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut slide = ResizeWait::default();
+        assert_eq!(
+            slide.step(Some(whole(1000, 600)), whole(990, 600), 1, at(0)),
+            ResizeStep::Place(1, at(100))
+        );
+        slide.committed(1);
+        assert_eq!(
+            slide.step(Some(whole(1000, 600)), whole(990, 600), 2, at(90)),
+            ResizeStep::Present
+        );
+        slide.presented();
+        assert_eq!(
+            slide.step(Some(whole(990, 600)), whole(980, 600), 2, at(91)),
+            ResizeStep::Place(2, at(141))
+        );
+        assert_eq!(
+            slide.step(Some(whole(990, 600)), whole(980, 600), 3, at(141)),
+            ResizeStep::GaveUp
+        );
+        for (frame, now) in (0..12).zip((157..).step_by(16)) {
+            slide.committed(3 + frame as u64);
+            assert_eq!(
+                slide.step(
+                    Some(whole(980 - frame * 10, 600)),
+                    whole(970 - frame * 10, 600),
+                    40,
+                    at(now)
+                ),
+                ResizeStep::Present,
+                "{now} ms: a slow page never makes the rest of the slide stutter"
+            );
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum SlideEvent {
+        Moves,
+        PageCommits,
+        Callback,
+        Time,
+    }
+
+    const CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(75);
+
+    #[derive(Clone)]
+    struct Slide {
+        start: std::time::Instant,
+        now: std::time::Instant,
+        wait: ResizeWait,
+        target: i32,
+        shown: i32,
+        page: i32,
+        placed: Option<(u64, i32)>,
+        seq: u64,
+        held: Option<(i32, std::time::Instant)>,
+        ahead: bool,
+        frames: FrameCallbacks<u32>,
+        hold: FrameHold,
+        timers: Vec<std::time::Instant>,
+        presents: u32,
+        presents_since_callback: u32,
+        missed: bool,
+    }
+
+    impl Slide {
+        fn new() -> Self {
+            let start = std::time::Instant::now();
+            Self {
+                start,
+                now: start,
+                wait: ResizeWait::default(),
+                target: 1000,
+                shown: 1000,
+                page: 1000,
+                placed: None,
+                seq: 0,
+                held: None,
+                ahead: false,
+                frames: FrameCallbacks::default(),
+                hold: FrameHold::default(),
+                timers: Vec::new(),
+                presents: 0,
+                presents_since_callback: 0,
+                missed: false,
+            }
+        }
+
+        fn hold(&mut self, width: i32) -> Option<std::time::Instant> {
+            match self.wait.step(
+                Some(whole(self.shown, 600)),
+                whole(width, 600),
+                self.seq + 1,
+                self.now,
+            ) {
+                ResizeStep::Present => None,
+                ResizeStep::GaveUp => {
+                    self.missed = true;
+                    None
+                }
+                ResizeStep::Wait(until) => Some(until),
+                ResizeStep::Place(seq, until) => {
+                    self.seq = seq;
+                    self.placed = Some((seq, width));
+                    self.missed = false;
+                    Some(until)
+                }
+            }
+        }
+
+        fn settle(&mut self) {
+            loop {
+                if self.held.is_none() {
+                    let may_draw = !self.frames.is_waiting() || self.ahead;
+                    self.ahead = false;
+                    if !may_draw || self.shown == self.target {
+                        return;
+                    }
+                    self.held = Some((self.target, self.now));
+                }
+                let Some((width, drawn_at)) = self.held else {
+                    return;
+                };
+                let pages = self.hold(width);
+                if let Some(until) = pages {
+                    assert!(until > self.now && until <= self.now + RESIZE_WAIT_CAP);
+                }
+                let recovers_at = self.frames.recovers_at(drawn_at, Some(CALLBACK_TIMEOUT));
+                if let HeldFrameStep::Wait(until) =
+                    held_frame_step(pages, self.frames.is_waiting(), recovers_at, self.now)
+                {
+                    if let Some(until) = until {
+                        let delay = self.hold.timer_for(until, self.now);
+                        self.timers.extend(delay.map(|delay| self.now + delay));
+                        assert!(
+                            self.timers.iter().any(|at| *at <= until),
+                            "nothing wakes a held frame by its deadline"
+                        );
+                    }
+                    return;
+                }
+                assert!(
+                    self.page == width || self.missed,
+                    "the window showed {width} while the page was {}",
+                    self.page
+                );
+                self.wait.presented();
+                self.held = None;
+                self.shown = width;
+                self.ahead = true;
+                self.presents += 1;
+                self.frames.present(self.presents);
+                self.presents_since_callback += 1;
+                assert!(
+                    self.presents_since_callback <= 2,
+                    "a compositor that sends no callback gets one recovery frame, never a stream"
+                );
+            }
+        }
+
+        fn apply(&mut self, event: SlideEvent) {
+            let wakes = match event {
+                SlideEvent::Moves => {
+                    self.target -= 10;
+                    true
+                }
+                SlideEvent::PageCommits => self.placed.take().is_some_and(|(seq, width)| {
+                    self.page = width;
+                    self.wait.committed(seq)
+                }),
+                SlideEvent::Callback => {
+                    let newest = self.presents;
+                    let done = self.frames.done(&newest);
+                    if done {
+                        self.presents_since_callback = 0;
+                    }
+                    done
+                }
+                SlideEvent::Time => {
+                    self.now += std::time::Duration::from_millis(25);
+                    let waiting = self.timers.len();
+                    self.timers.retain(|at| *at > self.now);
+                    let fired = self.timers.len() < waiting;
+                    if fired {
+                        self.hold.timer_fired();
+                    }
+                    fired
+                }
+            };
+            if wakes {
+                self.settle();
+            }
+        }
+    }
+
+    #[test]
+    fn every_order_of_moves_commits_callbacks_and_time_keeps_the_page_and_window_in_step() {
+        use SlideEvent::*;
+        let mut slides = vec![(Slide::new(), 0)];
+        let mut explored = 0;
+        while let Some((slide, depth)) = slides.pop() {
+            explored += 1;
+            let mut hung = slide.clone();
+            for _ in 0..12 {
+                hung.apply(Callback);
+                hung.apply(Time);
+            }
+            assert_eq!(
+                hung.shown,
+                hung.target,
+                "a page that never commits leaves the window stuck after {:?}",
+                slide.now - slide.start
+            );
+            let mut silent = slide.clone();
+            for _ in 0..12 {
+                silent.apply(Moves);
+                silent.apply(PageCommits);
+                silent.apply(Time);
+            }
+            if depth < 8 {
+                for event in [Moves, PageCommits, Callback, Time] {
+                    let mut next = slide.clone();
+                    next.apply(event);
+                    slides.push((next, depth + 1));
+                }
+            }
+        }
+        assert_eq!(explored, 87_381);
     }
 
     #[test]
@@ -1660,7 +2117,7 @@ mod tests {
         let mut wait = ResizeWait::default();
         assert_eq!(
             wait.step(Some(whole(800, 600)), whole(1000, 600), 5, at(0)),
-            ResizeStep::Place(5)
+            ResizeStep::Place(5, at(100))
         );
         assert!(
             !wait.committed(4),
@@ -1685,7 +2142,7 @@ mod tests {
         let mut hung = ResizeWait::default();
         assert_eq!(
             hung.step(Some(whole(800, 600)), whole(1000, 600), 1, at(0)),
-            ResizeStep::Place(1)
+            ResizeStep::Place(1, at(100))
         );
         assert_eq!(
             hung.step(Some(whole(800, 600)), whole(1000, 600), 2, at(100)),
@@ -1702,7 +2159,108 @@ mod tests {
             frame,
             visible,
             scale: 1.0,
+            radii: gpui::Corners::default(),
         }
+    }
+
+    #[test]
+    fn only_a_view_over_another_page_asks_the_engine_for_round_corners() {
+        let rounded = |x: i32, width: i32| NativeViewFrame {
+            radii: gpui::Corners::all(12.),
+            ..page(rect(x, 0, width, 300), rect(x, 0, width, 300))
+        };
+        let (tab, popup, beside) = (rounded(200, 800), rounded(100, 340), rounded(1000, 300));
+        let pages = [tab, popup, beside];
+        assert_eq!(
+            [0, 1, 2].map(|index| square_where_no_page_is_beneath(&pages, index)),
+            [
+                gpui::Corners::default(),
+                gpui::Corners::all(12.),
+                gpui::Corners::default()
+            ],
+            "the page under a popup shows at the popup's corners; the window covers the others"
+        );
+    }
+
+    #[test]
+    fn a_page_never_sticks_out_of_a_round_window_and_is_square_where_it_need_not_be_round() {
+        let shape = WindowShape {
+            area: rect(0, 0, 400, 300),
+            square_area: rect(5, 5, 390, 290),
+            radii: gpui::Corners::all(16.),
+        };
+        let inside = |x: f32, y: f32, radius: f32, slack: f32| {
+            let (dx, dy) = ((radius - x).max(0.), (radius - y).max(0.));
+            dx * dx + dy * dy <= (radius + slack) * (radius + slack)
+        };
+        for left in 0..=20 {
+            for top in 0..=20 {
+                let page = rect(left, top, 200, 200);
+                let radii = shape.corners_for(page);
+                assert_eq!(
+                    [radii.top_right, radii.bottom_right, radii.bottom_left],
+                    [0.; 3],
+                    "only the corner at the window's corner is round"
+                );
+                let square_fits = inside(left as f32, top as f32, 16., 0.);
+                assert_eq!(radii.top_left == 0., square_fits, "{left},{top}: {radii:?}");
+                for x in 0..=80 {
+                    for y in 0..=80 {
+                        let (x, y) = (x as f32 / 4., y as f32 / 4.);
+                        assert!(
+                            !inside(x, y, radii.top_left, 0.)
+                                || inside(x + left as f32, y + top as f32, 16., 0.01),
+                            "{left},{top}: {x},{y} is on the page and off the window"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(shape.corners_for(shape.area), gpui::Corners::all(16.));
+        assert_eq!(
+            shape.corners_for(rect(150, 0, 250, 300)),
+            gpui::Corners {
+                top_right: 16.,
+                bottom_right: 16.,
+                ..Default::default()
+            },
+            "a page beside the sidebar is round on the window's side only"
+        );
+        assert_eq!(
+            shape.corners_for(rect(8, 8, 384, 284)),
+            gpui::Corners::default()
+        );
+        let tiled = WindowShape {
+            radii: gpui::Corners {
+                top_left: 16.,
+                ..Default::default()
+            },
+            ..shape
+        };
+        assert_eq!(
+            tiled.corners_for(shape.area),
+            tiled.radii,
+            "a tiled edge keeps square corners"
+        );
+    }
+
+    #[test]
+    fn the_engine_gets_the_radii_of_the_hole_in_logical_pixels() {
+        let (id, hitbox) = (NativeViewId::for_test(1), gpui::HitboxId::placeholder());
+        let at = bounds(30., 30., 600., 450.);
+        let mut popup = PaintNativeView::new(
+            id,
+            hitbox,
+            at,
+            gpui::ContentMask { bounds: at },
+            Hsla::default(),
+        );
+        popup.hole_corner_radii = gpui::Corners::all(ScaledPixels(18.));
+        let radii =
+            |popup: &PaintNativeView| super::native_view_frame(popup, 1.5).expect("placed").radii;
+        assert_eq!(radii(&popup), gpui::Corners::all(12.));
+        popup.hole_corner_radii = gpui::Corners::default();
+        assert_eq!(radii(&popup), gpui::Corners::default());
     }
 
     #[test]
@@ -1818,13 +2376,13 @@ mod tests {
         let narrow = placed_at(id, 1031);
         let wide = placed_at(id, 1262);
 
-        assert_eq!(views.hold_pages(narrow.clone(), start), None);
+        assert_eq!(views.hold_pages(&narrow, start), None);
         views.place_pages(narrow.clone());
         assert_eq!(
-            views.hold_pages(wide.clone(), start),
+            views.hold_pages(&wide, start),
             Some(start + RESIZE_WAIT_CAP)
         );
-        assert_eq!(views.hold_pages(narrow.clone(), start), None);
+        assert_eq!(views.hold_pages(&narrow, start), None);
         views.place_pages(narrow.clone());
 
         let placed = host.placed.borrow().clone();
@@ -1867,14 +2425,14 @@ mod tests {
         let old_window = first_host.placed.borrow().last().unwrap().2;
         second.place_pages(placed_at(id, 800));
         assert_eq!(
-            second.hold_pages(placed_at(id, 1000), start),
+            second.hold_pages(&placed_at(id, 1000), start),
             Some(start + RESIZE_WAIT_CAP)
         );
         let new_window = second_host.placed.borrow().last().unwrap().2;
         assert!(new_window > old_window);
         second.note_committed(id, old_window);
         assert_eq!(
-            second.hold_pages(placed_at(id, 1000), start),
+            second.hold_pages(&placed_at(id, 1000), start),
             Some(start + RESIZE_WAIT_CAP),
             "a commit the old window placed never releases the new window's hold"
         );
@@ -1886,7 +2444,7 @@ mod tests {
         let (views, id, _server) = views_with_one_page(host.clone());
         let start = std::time::Instant::now();
         views.place_pages(placed_at(id, 800));
-        views.hold_pages(placed_at(id, 1000), start);
+        views.hold_pages(&placed_at(id, 1000), start);
         let before = host.placed.borrow().last().unwrap().2;
         {
             let mut attached = views.views.borrow_mut();
@@ -1897,17 +2455,29 @@ mod tests {
         }
         views.place_pages(placed_at(id, 800));
         assert_eq!(
-            views.hold_pages(placed_at(id, 1000), start),
+            views.hold_pages(&placed_at(id, 1000), start),
             Some(start + RESIZE_WAIT_CAP)
         );
         let after = host.placed.borrow().last().unwrap().2;
         assert!(after > before);
         views.note_committed(id, before);
         assert_eq!(
-            views.hold_pages(placed_at(id, 1000), start),
+            views.hold_pages(&placed_at(id, 1000), start),
             Some(start + RESIZE_WAIT_CAP),
             "a notice for the earlier attachment's placement never releases the new hold"
         );
+    }
+
+    #[test]
+    fn a_frame_held_for_a_page_that_went_away_is_no_longer_current() {
+        let host = Rc::new(RecordingHost::default());
+        let (views, id, _server) = views_with_one_page(host);
+        let held = placed_at(id, 1000);
+        views.place_pages(placed_at(id, 800));
+        assert!(views.hosts_every(&held));
+        views.detach(id);
+        assert!(!views.hosts_every(&held));
+        assert!(views.hosts_every(&Vec::new()));
     }
 
     struct RegistryOnly;
@@ -1998,6 +2568,47 @@ mod tests {
                 (page_object, 0, Vec::new())
             ],
             "a compositor ends the connection if a surface goes before its subsurface"
+        );
+    }
+
+    #[test]
+    fn a_page_focused_while_the_focus_is_moving_waits_for_its_turn() {
+        let (client, _server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let registry_queue = connection.new_event_queue::<RegistryOnly>();
+        let queue = connection.new_event_queue::<WaylandClientStatePtr>();
+        let qh = queue.handle();
+        let registry = connection
+            .display()
+            .get_registry(&registry_queue.handle(), ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &qh, ());
+        let parent = compositor.create_surface(&qh, ());
+        let views = WaylandNativeViews::new(connection, parent, None, qh, None, None);
+        let (first, second) = (NativeViewId::for_test(1), NativeViewId::for_test(2));
+        let heard: Rc<RefCell<Vec<(NativeViewId, bool)>>> = Rc::default();
+        views.set_focused_callback(Box::new({
+            let views = Rc::downgrade(&views);
+            let heard = heard.clone();
+            move |id| {
+                let views = views.upgrade().unwrap();
+                if id == first {
+                    heard
+                        .borrow_mut()
+                        .push((second, views.notify_focused(second)));
+                }
+                views.set_focused(Some(id));
+                heard.borrow_mut().push((id, true));
+                true
+            }
+        }));
+
+        assert!(views.notify_focused(first));
+        assert_eq!(views.focused.get(), Some(first));
+        assert!(views.notify_focused(second));
+        assert_eq!(views.focused.get(), Some(second));
+        assert_eq!(
+            *heard.borrow(),
+            vec![(second, false), (first, true), (second, true)]
         );
     }
 
@@ -2259,6 +2870,15 @@ mod tests {
                 } else if let Some(&surface) = tree.subsurfaces.get(&object) {
                     match opcode {
                         0 => tree.stack.retain(|stacked| *stacked != surface),
+                        2 => {
+                            tree.stack.retain(|stacked| *stacked != surface);
+                            let sibling = tree
+                                .stack
+                                .iter()
+                                .position(|stacked| *stacked == args[0])
+                                .expect("placed above a surface in the same tree");
+                            tree.stack.insert(sibling + 1, surface);
+                        }
                         3 => {
                             tree.stack.retain(|stacked| *stacked != surface);
                             let sibling = tree
@@ -2512,6 +3132,55 @@ mod tests {
     }
 
     #[test]
+    fn pointer_lock_raises_only_the_locking_page_above_the_window_and_restores_on_unlock() {
+        let mut window = RecordedWindow::with_host(2, None);
+        let (page_a, surface_a) = window.pages[0];
+        let (page_b, surface_b) = window.pages[1];
+        let states = Rc::new(RefCell::new(Vec::new()));
+        window.views.set_pointer_lock_changed(Box::new({
+            let states = states.clone();
+            move |locked| states.borrow_mut().push(locked)
+        }));
+        window.views.place_pages(vec![
+            (page_a, placed_at(page_a, 800)[0].1, Hsla::default()),
+            (page_b, placed_at(page_b, 800)[0].1, Hsla::default()),
+        ]);
+        let before = window.tree();
+        assert_eq!(
+            before.smithay_surface_under(window.parent, &[surface_a, surface_b], true),
+            Some(window.parent)
+        );
+
+        window.views.set_pointer_locked(page_a, true);
+        let locked = window.tree();
+        assert!(window.views.is_pointer_locked());
+        assert_eq!(*states.borrow(), vec![true]);
+        assert_eq!(
+            locked.smithay_surface_under(window.parent, &[surface_a, surface_b], true),
+            Some(surface_a)
+        );
+
+        window.views.set_pointer_locked(page_b, false);
+        assert!(window.views.is_pointer_locked());
+        assert_eq!(*states.borrow(), vec![true]);
+
+        window.views.set_pointer_locked(page_a, false);
+        let unlocked = window.tree();
+        assert!(!window.views.is_pointer_locked());
+        assert_eq!(*states.borrow(), vec![true, false]);
+        assert_eq!(
+            unlocked.smithay_surface_under(window.parent, &[surface_a, surface_b], true),
+            Some(window.parent)
+        );
+
+        window.views.set_pointer_locked(page_a, true);
+        assert!(window.views.is_pointer_locked());
+        window.views.detach(page_a);
+        assert!(!window.views.is_pointer_locked());
+        assert_eq!(*states.borrow(), vec![true, false, true, false]);
+    }
+
+    #[test]
     fn niri_releases_a_stranded_page_buffer_once_without_polling_a_static_page() {
         let host = Rc::new(RecordingHost::default());
         let mut window = RecordedWindow::with_host(1, Some(host.clone()));
@@ -2598,6 +3267,30 @@ mod tests {
         assert!(requests_sent(&mut window.server).is_empty());
         assert_eq!(window.views.frame_shown(id), Some(false));
         assert!(host.tasks.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_pointer_over_a_page_keeps_its_latest_place_in_the_window() {
+        let window = RecordedWindow::with_pages(2);
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        assert!(PagePointer::entered(&window.parent_surface.id(), at(5., 6.)).is_none());
+        for (index, (id, page)) in window.pages.iter().enumerate() {
+            let surface = window.views.views.borrow()[index].surface.id();
+            assert_eq!(surface.protocol_id(), *page);
+            let mut pointer = PagePointer::entered(&surface, at(5., 6.)).unwrap();
+            assert_eq!(pointer.id, *id);
+            assert_eq!(
+                pointer.window_position(),
+                None,
+                "a page that isn't placed has no place"
+            );
+            window.views.place_pages(placed_at(*id, 800));
+            let origin = window.views.window_position(*id, at(0., 0.)).unwrap();
+            assert_eq!(pointer.window_position(), Some(origin + at(5., 6.)));
+            pointer.moved(at(90., 70.));
+            let kept = pointer.clone();
+            assert_eq!(kept.window_position(), Some(origin + at(90., 70.)));
+        }
     }
 
     #[test]
@@ -2848,9 +3541,7 @@ mod tests {
             .into_iter()
             .chain(placed_at(arriving, 400))
             .collect();
-        window
-            .views
-            .hold_pages(split.clone(), std::time::Instant::now());
+        window.views.hold_pages(&split, std::time::Instant::now());
         let resize = window.views.views.borrow()[0].placements_sent;
         window.views.note_committed(resized, resize);
         let before = parent_commits(&mut window);
@@ -2877,6 +3568,47 @@ mod tests {
             settled + 1,
             "once the resize is presented, an arriving page is placed ahead of the buffer again"
         );
+    }
+
+    #[test]
+    fn a_pointer_lock_leaves_a_resized_page_to_the_window_commit() {
+        let mut window = RecordedWindow::with_pages(1);
+        let (page, _) = window.pages[0];
+        let parent_commits = |window: &mut RecordedWindow| {
+            window.tree();
+            window
+                .requests
+                .iter()
+                .filter(|(object, opcode, _)| *object == window.parent && *opcode == 6)
+                .count()
+        };
+        window.views.place_pages(placed_at(page, 800));
+        window.parent_surface.commit();
+        window.views.after_commit();
+        window
+            .views
+            .hold_pages(&placed_at(page, 400), std::time::Instant::now());
+        let held = parent_commits(&mut window);
+        window.views.set_pointer_locked(page, true);
+        assert_eq!(
+            parent_commits(&mut window),
+            held + 1,
+            "the page hasn't drawn its new size, so the lock is ready at once"
+        );
+        let resize = window.views.views.borrow()[0].placements_sent;
+        window.views.note_committed(page, resize);
+        window.views.set_pointer_locked(page, false);
+        assert_eq!(
+            parent_commits(&mut window),
+            held + 1,
+            "a commit now would show the page's new size without the window's frame"
+        );
+        window.views.place_pages(placed_at(page, 400));
+        window.parent_surface.commit();
+        window.views.after_commit();
+        let presented = parent_commits(&mut window);
+        window.views.set_pointer_locked(page, true);
+        assert_eq!(parent_commits(&mut window), presented + 1);
     }
 
     const PEEK_WINDOW: [f32; 2] = [800., 600.];

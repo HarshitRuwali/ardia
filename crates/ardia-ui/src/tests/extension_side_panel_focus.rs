@@ -10,6 +10,7 @@ use super::support::{
 use crate::host_data::SidePanelView;
 use crate::mock::HostCall;
 use crate::sidebar::motion_clock;
+use crate::window::close_question::CloseQuestion;
 
 const PANEL_VIEW: usize = 0x6100;
 const OTHER_PANEL_VIEW: usize = 0x6200;
@@ -261,7 +262,7 @@ fn a_side_panel_sliding_in_leaves_the_keyboard_with_a_close_confirmation(cx: &mu
     browser
         .handle
         .update(cx, |view, _, cx| {
-            view.confirm_close = true;
+            view.confirm_close = CloseQuestion::begin(Some(view.window_id.clone()));
             cx.notify();
         })
         .expect("the window is open");
@@ -284,7 +285,7 @@ fn closing_a_focused_side_panel_under_a_close_confirmation_leaves_the_keyboard_a
     browser
         .handle
         .update(cx, |view, _, cx| {
-            view.confirm_close = true;
+            view.confirm_close = CloseQuestion::begin(Some(view.window_id.clone()));
             cx.notify();
         })
         .expect("the window is open");
@@ -375,6 +376,7 @@ fn a_popup_opened_over_a_focused_side_panel_takes_the_keyboard(cx: &mut TestAppC
         browser.window.clone(),
         Some(crate::host_data::ExtensionPopupView {
             extension_id: "icloud-passwords".into(),
+            anchor: None,
             name: "iCloud Passwords".into(),
             view: Some(handle_of(0x5100)),
             size: (320.0, 180.0),

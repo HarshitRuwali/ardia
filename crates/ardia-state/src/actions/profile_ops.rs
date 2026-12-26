@@ -1,5 +1,7 @@
 use super::*;
 
+mod data_to_delete;
+
 impl Tx<'_> {
     pub(super) fn create_profile(
         &mut self,
@@ -194,6 +196,7 @@ impl Tx<'_> {
                 .collect();
             self.set_groups(kept);
         }
+        self.note_data_to_delete(id);
         Arc::make_mut(&mut self.s.profiles).shift_remove(id);
         self.s.profile_order = Arc::new(order);
         let stale: Vec<WindowId> = self
@@ -231,6 +234,7 @@ impl Tx<'_> {
         let closed = self.closed_mut();
         closed.tabs.retain(|c| c.tab.profile_id != *id);
         closed.cleaned_tabs.retain(|c| c.tab.profile_id != *id);
+        closed.left_histories.retain_rows(|c| c.profile_id != *id);
         closed
             .groups
             .retain(|c| c.tabs.iter().all(|t| t.profile_id != *id));

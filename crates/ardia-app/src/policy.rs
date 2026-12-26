@@ -5,7 +5,9 @@ use ardia_engine::{
     FilePanelAsk, HostPolicy, KeyChord, NewBrowserKind, NewBrowserWindow,
 };
 use ardia_state::WindowId;
+use ardia_state::platform::PlatformProfile;
 use ardia_state::windows::WindowKind;
+use ardia_ui::keybindings::PageKeyReach;
 
 use crate::coordinator::AppCoordinator;
 use crate::maps::ProfileOwner;
@@ -104,7 +106,7 @@ impl HostPolicy for AppPolicy {
     fn pre_handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
         self.coordinator.upgrade().is_some_and(|coordinator| {
             coordinator.take_mac_safe_mode_key(window, event)
-                || coordinator.take_mac_page_key(window, event)
+                || coordinator.take_mac_page_key(window, event, PageKeyReach::Reserved)
                 || coordinator.take_linux_page_shortcut(window, event)
         })
     }
@@ -116,11 +118,7 @@ impl HostPolicy for AppPolicy {
         if is_unmodified_escape(coordinator.backend(), event) {
             return coordinator.handle_unclaimed_escape(window);
         }
-        coordinator.run_page_key(
-            window,
-            event,
-            ardia_ui::keybindings::PageKeyReach::Unhandled,
-        )
+        coordinator.run_page_key(window, event, PageKeyReach::Unhandled)
     }
 
     fn window_should_close(&self, window: EngineWindowId) -> bool {
@@ -174,6 +172,12 @@ impl HostPolicy for AppPolicy {
             .unwrap_or_default()
     }
 
+    fn swipe_back(&self, tab: EngineTabId, go: bool) -> bool {
+        self.coordinator
+            .upgrade()
+            .is_some_and(|coordinator| coordinator.swipe_back(tab, go))
+    }
+
     fn link_to_copy(&self, tab: EngineTabId, link: &str) -> Option<String> {
         let _ = tab;
         crate::webkit::link_menu::page_menu_link_copy(link)
@@ -219,12 +223,10 @@ impl HostPolicy for AppPolicy {
 const MAC_ESCAPE_KEY_CODE: u16 = 53;
 const VIRTUAL_ESCAPE_KEY_CODE: u16 = 0x1b;
 
-fn escape_key_code(backend: ardia_engine::EngineBackend) -> u16 {
+fn escape_key_code(backend: ardia_engine::EngineBackend, mac_key_codes: bool) -> u16 {
     match backend {
         ardia_engine::EngineBackend::Mac => MAC_ESCAPE_KEY_CODE,
-        ardia_engine::EngineBackend::Mock if ardia_platform::OsKind::current().is_mac() => {
-            MAC_ESCAPE_KEY_CODE
-        }
+        ardia_engine::EngineBackend::Mock if mac_key_codes => MAC_ESCAPE_KEY_CODE,
         _ => VIRTUAL_ESCAPE_KEY_CODE,
     }
 }
@@ -248,8 +250,9 @@ fn is_unmodified_escape(
         | ardia_engine::Modifiers::OPTION
         | ardia_engine::Modifiers::CONTROL
         | ardia_engine::Modifiers::SHIFT;
+    let mac_key_codes = PlatformProfile::current().capabilities.mac_key_codes();
     crate::popup_host::plain_escape(
-        event.key_code == escape_key_code(backend)
+        event.key_code == escape_key_code(backend, mac_key_codes)
             || event.characters_ignoring_modifiers == "\u{1b}",
         event.is_repeat,
         || (event.modifiers.0 & blocked.0) != 0,
@@ -312,6 +315,7 @@ impl AppCoordinator {
         &self,
         engine_window: EngineWindowId,
         event: &ardia_engine::KeyEvent,
+        reach: PageKeyReach,
     ) -> bool {
         use ardia_engine::{EngineBackend, KeyEventKind};
 
@@ -329,13 +333,13 @@ impl AppCoordinator {
             return false;
         }
         let Some(command) =
-            crate::mac_switcher_keys::mac_page_command(self, &state, &window, event, || {
+            crate::mac_switcher_keys::mac_page_command(self, &state, &window, event, reach, || {
                 self.docked_devtools_focused(engine_window)
             })
         else {
             return false;
         };
-        if kind == WindowKind::LittleArdia && !ardia_ui::little_ardia::handles_command(command) {
+        if kind == WindowKind::LittleArdia && !ardia_ui::little_ardia::handles_command(&command) {
             return false;
         }
         if command.starts_with("tabSwitcher:") {
@@ -344,7 +348,7 @@ impl AppCoordinator {
         self.effect(crate::coordinator::ShellEffect::RunCommand {
             window,
             window_number: None,
-            command: command.to_owned(),
+            command,
             mouse_flags: None,
         });
         true
@@ -385,27 +389,26 @@ impl AppCoordinator {
             }
             return false;
         }
-        self.run_page_key(
-            engine_window,
-            event,
-            ardia_ui::keybindings::PageKeyReach::Reserved,
-        )
+        self.run_page_key(engine_window, event, PageKeyReach::Reserved)
     }
 
     fn run_page_key(
         &self,
         engine_window: EngineWindowId,
         event: &ardia_engine::KeyEvent,
-        reach: ardia_ui::keybindings::PageKeyReach,
+        reach: PageKeyReach,
     ) -> bool {
         use ardia_engine::EngineBackend;
         use ardia_state::shortcuts::Platform;
-        use ardia_ui::keybindings::PageKeyReach;
 
         let platform = match self.backend() {
             EngineBackend::Windows => Platform::Windows,
             EngineBackend::Linux => Platform::Linux,
-            EngineBackend::Mac | EngineBackend::Mock => return false,
+            EngineBackend::Mac => {
+                return event.modifiers.contains(ardia_engine::Modifiers::OPTION)
+                    && self.take_mac_page_key(engine_window, event, reach);
+            }
+            EngineBackend::Mock => return false,
         };
         let keys = crate::linux_page_keys::keystrokes(event);
         if keys.is_empty() {
@@ -453,6 +456,7 @@ impl AppCoordinator {
             return false;
         }
         let hold = self.linux_page_holds.lock().take(event.modifiers);
+        let pressed = crate::linux_page_keys::key_names(event);
         ardia_telemetry::counts::count(match reach {
             PageKeyReach::Reserved => "linux_page_shortcuts_taken",
             PageKeyReach::Unhandled => "linux_page_unhandled_shortcuts_taken",
@@ -461,6 +465,9 @@ impl AppCoordinator {
             window,
             command,
             hold,
+            key_hold: gpui::key_hold(&pressed),
+            pressed,
+            is_repeat: event.is_repeat,
         });
         true
     }
@@ -847,6 +854,26 @@ mod tests {
     }
 
     #[test]
+    fn only_the_mock_engine_takes_its_escape_code_from_the_os() {
+        use ardia_engine::EngineBackend;
+        use ardia_state::platform::Platform;
+        for platform in Platform::ALL {
+            let mac_key_codes = PlatformProfile::for_os(platform)
+                .capabilities
+                .mac_key_codes();
+            let code = |backend| escape_key_code(backend, mac_key_codes);
+            let mock = match platform {
+                Platform::Mac => 53,
+                Platform::Windows | Platform::Linux => 0x1b,
+            };
+            assert_eq!(code(EngineBackend::Mock), mock, "{platform:?}");
+            assert_eq!(code(EngineBackend::Mac), 53, "{platform:?}");
+            assert_eq!(code(EngineBackend::Windows), 0x1b, "{platform:?}");
+            assert_eq!(code(EngineBackend::Linux), 0x1b, "{platform:?}");
+        }
+    }
+
+    #[test]
     fn a_windows_page_escape_is_counted_once_by_the_key_hook_not_again_here() {
         use ardia_engine::EngineBackend;
         assert!(page_escape_feeds_recovery(EngineBackend::Mac, true, true));
@@ -1081,6 +1108,7 @@ mod tests {
                 window.clone(),
                 crate::extensions::PopupEntry {
                     extension_id: "sample".into(),
+                    anchor: None,
                     name: "Sample".into(),
                     engine_tab: popup,
                     opened_on: source,

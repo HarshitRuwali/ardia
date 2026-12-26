@@ -1,5 +1,6 @@
 use crate::primitives::tokens::typography::TextRole;
 mod programs;
+mod removal;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -59,8 +60,11 @@ pub struct Extras {
     pub setup_result: Option<Result<Vec<String>, &'static str>>,
     pub how_to_add: bool,
     pub official_failures: HashMap<String, String>,
+    pub relinking: HashMap<String, u64>,
+    pub relinks: u64,
     pub removal_notes: HashMap<String, RemovalNote>,
     pub official_busy: Vec<String>,
+    pub removing: Vec<String>,
     pub copied: Option<(String, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -96,8 +100,11 @@ impl Extras {
             setup_result: None,
             how_to_add: false,
             official_failures: HashMap::new(),
+            relinking: HashMap::new(),
+            relinks: 0,
             removal_notes: HashMap::new(),
             official_busy: Vec::new(),
+            removing: Vec::new(),
             copied: None,
             _subscriptions: vec![subscription],
         }
@@ -1127,6 +1134,9 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
                         .child(
                             PushButton::new("plugin-remove-button", "Remove…", &p)
                                 .kind(ButtonKind::Destructive)
+                                .disabled(
+                                    view.extras.removing.iter().any(|removing| removing == name),
+                                )
                                 .on_click(view.emit.click(cmd(format!("remove:{name}")))),
                         ),
                 )],
@@ -1812,18 +1822,22 @@ pub fn run(
         "off" => view.host.turn_plugin_off(argument.to_owned()),
         "log" => view.host.plugin_command(argument, PluginCommand::ShowLog),
         "restart" => view.host.plugin_command(argument, PluginCommand::Restart),
-        "remove" => remove_plugin(view, argument.to_owned(), window, cx),
+        "remove" => removal::remove_plugin(view, argument.to_owned(), window, cx),
         "install" | "again" => install_official(view, argument.to_owned(), cx),
         "copy" => {
-            cx.write_to_clipboard(ClipboardItem::new_string(argument.to_owned()));
-            let copied_at = motion_clock::now();
-            view.extras.copied = Some((argument.to_owned(), copied_at));
-            cx.spawn(async move |this, cx| {
-                motion_clock::sleep_until(cx.background_executor().clone(), copied_at + COPIED_FOR)
+            if cx.write_to_clipboard(ClipboardItem::new_string(argument.to_owned())) {
+                let copied_at = motion_clock::now();
+                view.extras.copied = Some((argument.to_owned(), copied_at));
+                cx.spawn(async move |this, cx| {
+                    motion_clock::sleep_until(
+                        cx.background_executor().clone(),
+                        copied_at + COPIED_FOR,
+                    )
                     .await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
         }
         "manager" => {
             if let Some((profile, choice)) = argument.split_once(':')
@@ -1861,21 +1875,15 @@ fn install_official(
     name: String,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    if view.extras.official_busy.contains(&name) {
+    if view.extras.official_busy.contains(&name) || view.extras.removing.contains(&name) {
         return;
     }
     let programs = programs_of(view, &name);
     let installed = official_plugins(view)
         .iter()
         .any(|p| p.name == name && p.state == OfficialPluginState::Installed && p.update.is_none());
-    if installed
-        && programs
-            .as_ref()
-            .is_some_and(|status| !matches!(status, ProgramsStatus::Linking))
-    {
-        if view.host.relink_programs(&name).is_ok() {
-            view.extras.official_failures.remove(&name);
-        }
+    if installed && programs.is_some() {
+        relink_official(view, name, cx);
         return;
     }
     let Some(reply) = view.host.install_official_plugin(name.clone()) else {
@@ -1904,6 +1912,34 @@ fn install_official(
                     view.extras.official_failures.insert(name.clone(), reason);
                 }
                 Err(_) => {}
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn relink_official(
+    view: &mut SettingsWindowView,
+    name: String,
+    cx: &mut Context<SettingsWindowView>,
+) {
+    let Some(reply) = view.host.relink_programs(&name) else {
+        return;
+    };
+    let retried = view.extras.official_failures.get(&name).cloned();
+    view.extras.relinks += 1;
+    let relink = view.extras.relinks;
+    view.extras.relinking.insert(name.clone(), relink);
+    cx.spawn(async move |this, cx| {
+        let linked = matches!(reply.await, Ok(Ok(())));
+        let _ = this.update(cx, |view, cx| {
+            if view.extras.relinking.get(&name) != Some(&relink) {
+                return;
+            }
+            view.extras.relinking.remove(&name);
+            if linked && view.extras.official_failures.get(&name) == retried.as_ref() {
+                view.extras.official_failures.remove(&name);
             }
             cx.notify();
         });
@@ -1961,87 +1997,6 @@ pub fn turn_on_question(detail: &PluginDetail) -> crate::host::Confirmation {
         },
         confirm: "Turn On".to_owned(),
         destructive: false,
-    }
-}
-
-fn remove_plugin(
-    view: &mut SettingsWindowView,
-    name: String,
-    window: &mut Window,
-    cx: &mut Context<SettingsWindowView>,
-) {
-    let Some(detail) = view.host.plugin_detail(&name) else {
-        return;
-    };
-    let official = detail.official;
-    let title = detail.title.clone();
-    let consent = ardia_telemetry::counts::consent_in_scope();
-    view.extras.removal_notes.remove(&name);
-    let confirmed = view.host.plugin_removal_identity(&name);
-    let answer = view
-        .host
-        .confirm_attached(window, cx, removal_question(&detail));
-    cx.spawn(async move |this, cx| {
-        if !answer.await.unwrap_or(false) {
-            ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_removals_cancelled", 1);
-            return;
-        }
-        let _ = this.update(cx, |view, cx| {
-            let removal = match &confirmed {
-                Some(confirmed) => {
-                    let removal = view.host.remove_confirmed_plugin(&name, confirmed);
-                    if removal.removed {
-                        ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_removals", 1);
-                    }
-                    removal
-                }
-                None => {
-                    view.host.plugin_command(&name, PluginCommand::Remove);
-                    crate::plugins::model::PluginRemoval {
-                        removed: true,
-                        reason: None,
-                    }
-                }
-            };
-            if removal.removed {
-                view.leave_detail(cx);
-            }
-            match (official, removal.reason) {
-                (true, Some(reason)) => {
-                    view.extras.official_failures.insert(name.clone(), reason);
-                }
-                (true, None) => {
-                    view.extras.official_failures.remove(&name);
-                }
-                (false, Some(reason)) => {
-                    view.extras.removal_notes.insert(
-                        name.clone(),
-                        RemovalNote {
-                            removed: removal.removed,
-                            title,
-                            reason,
-                        },
-                    );
-                }
-                (false, None) => {}
-            }
-            cx.notify();
-        });
-    })
-    .detach();
-}
-
-pub fn removal_question(detail: &PluginDetail) -> crate::host::Confirmation {
-    crate::host::Confirmation {
-        title: format!("Remove {}?", detail.title),
-        message: if detail.official {
-            "Its download and its commands on your PATH are removed. Its data and secrets stay, so installing it again picks up where you left off.".to_owned()
-        } else {
-            "It's deleted from Ardia's plugins folder along with the access you gave it. Its data stays."
-                .to_owned()
-        },
-        confirm: "Remove".to_owned(),
-        destructive: true,
     }
 }
 

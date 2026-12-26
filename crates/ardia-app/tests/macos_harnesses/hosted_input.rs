@@ -84,24 +84,29 @@ mod macos {
         fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
     }
 
-    fn window_server_layer(window: &AnyObject) -> Option<i64> {
+    fn window_server_layer(window: &AnyObject) -> Result<i64, String> {
         unsafe {
             let number: isize = msg_send![window, windowNumber];
-            let list = CGWindowListCopyWindowInfo(1 << 3, u32::try_from(number).ok()?);
+            let id = u32::try_from(number).map_err(|_| format!("its number is {number}"))?;
+            let list = CGWindowListCopyWindowInfo(1 << 3, id);
             if list.is_null() {
-                return None;
+                return Err("the window server gave no list".into());
             }
             let count: usize = msg_send![list, count];
             let layer = if count == 0 {
-                None
+                Err(format!("the window server doesn't list window {number}"))
             } else {
                 let info: *mut AnyObject = msg_send![list, objectAtIndex: 0usize];
                 let key = ns_string(c"kCGWindowLayer");
                 let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
-                (!value.is_null()).then(|| {
+                if value.is_null() {
+                    Err(format!(
+                        "the window server lists window {number} without a layer"
+                    ))
+                } else {
                     let layer: i64 = msg_send![value, longLongValue];
-                    layer
-                })
+                    Ok(layer)
+                }
             };
             let _: () = msg_send![list, release];
             layer
@@ -245,7 +250,40 @@ mod macos {
         Ok((hooks, counts))
     }
 
-    fn host_window(class: &AnyClass) -> Retained<AnyObject> {
+    struct HostWindow(Retained<AnyObject>);
+
+    impl std::ops::Deref for HostWindow {
+        type Target = AnyObject;
+
+        fn deref(&self) -> &AnyObject {
+            &self.0
+        }
+    }
+
+    impl Drop for HostWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _: () = msg_send![&*self.0, orderOut: ptr::null_mut::<AnyObject>()];
+            }
+        }
+    }
+
+    fn shown_windows() -> usize {
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let windows: Retained<AnyObject> = msg_send![app, windows];
+            let count: usize = msg_send![&*windows, count];
+            (0..count)
+                .filter(|at| {
+                    let window: *mut AnyObject = msg_send![&*windows, objectAtIndex: *at];
+                    let shown: Bool = msg_send![window, isVisible];
+                    shown.as_bool()
+                })
+                .count()
+        }
+    }
+
+    fn host_window(class: &AnyClass) -> HostWindow {
         let frame = Rect {
             x: 0.,
             y: 0.,
@@ -263,7 +301,7 @@ mod macos {
             ];
             let window = Retained::from_raw(window).expect("an NSWindow");
             let _: () = msg_send![&*window, setReleasedWhenClosed: Bool::NO];
-            window
+            HostWindow(window)
         }
     }
 
@@ -488,13 +526,15 @@ mod macos {
         fn CFRelease(cf: *const c_void);
     }
 
-    fn cg_key_event(key_code: u16, modifiers: u64) -> Retained<AnyObject> {
-        cg_keyboard_event(key_code, modifiers, true)
+    #[derive(Clone, Copy)]
+    enum FixedKey {
+        Tab = 48,
+        Control = 59,
     }
 
-    fn cg_keyboard_event(key_code: u16, modifiers: u64, down: bool) -> Retained<AnyObject> {
+    fn cg_fixed_key_event(key: FixedKey, modifiers: u64, down: bool) -> Retained<AnyObject> {
         unsafe {
-            let cg = CGEventCreateKeyboardEvent(ptr::null(), key_code, down);
+            let cg = CGEventCreateKeyboardEvent(ptr::null(), key as u16, down);
             assert!(!cg.is_null(), "CGEventCreateKeyboardEvent returned null");
             CGEventSetFlags(cg, modifiers);
             let event: *mut AnyObject = msg_send![class!(NSEvent), eventWithCGEvent: cg];
@@ -596,46 +636,50 @@ mod macos {
             };
             (performed, capture.take())
         };
-        let press = |key_code, mods: Modifiers| {
-            let event = cg_key_event(key_code, u64::from(mods.0));
-            perform(&event)
+        let press = |key: &CStr, key_code, mods: Modifiers| {
+            perform(&key_event_with_modifiers(
+                &window,
+                key,
+                key_code,
+                mods.0 as usize,
+            ))
         };
-        let cmd = Modifiers::COMMAND;
-        let shift_cmd = Modifiers::SHIFT | cmd;
-        install(ShortcutMap::resolve(&sources, &overrides))?;
-        for (code, mods, expected) in [
-            (123, cmd, "back"),
-            (124, cmd, "forward"),
-            (24, cmd, "zoomIn"),
-            (24, shift_cmd, "zoomIn"),
-            (69, Modifiers::NUMERIC_PAD | cmd, "zoomIn"),
-            (27, cmd, "zoomOut"),
-            (33, shift_cmd, "previousTab"),
-            (30, shift_cmd, "nextTab"),
-            (37, shift_cmd, "toggleSidebar"),
-            (48, Modifiers::CONTROL, "tabSwitcher:forward"),
-            (
-                48,
-                Modifiers::CONTROL | Modifiers::SHIFT,
-                "tabSwitcher:backward",
-            ),
-        ] {
-            let (performed, commands) = press(code, mods);
+        let dispatches = |(performed, commands): (bool, Vec<String>), expected: &str| {
             ensure(
                 performed && commands == [expected],
                 format!(
                     "{expected} alias should dispatch {expected}, got performed={performed} commands={commands:?}"
                 ),
-            )?;
+            )
+        };
+        let cmd = Modifiers::COMMAND;
+        let shift_cmd = Modifiers::SHIFT | cmd;
+        install(ShortcutMap::resolve(&sources, &overrides))?;
+        for (key, code, mods, expected) in [
+            (c"\u{f702}", 123, cmd, "back"),
+            (c"\u{f703}", 124, cmd, "forward"),
+            (c"[", 33, cmd, "back"),
+            (c"]", 30, cmd, "forward"),
+            (c"=", 24, cmd, "zoomIn"),
+            (c"+", 24, shift_cmd, "zoomIn"),
+            (c"+", 69, Modifiers::NUMERIC_PAD | cmd, "zoomIn"),
+            (c"-", 27, cmd, "zoomOut"),
+            (c"{", 33, shift_cmd, "previousTab"),
+            (c"}", 30, shift_cmd, "nextTab"),
+            (c"L", 37, shift_cmd, "toggleSidebar"),
+        ] {
+            dispatches(press(key, code, mods), expected)?;
         }
-        let synthetic_shift_l = key_event_with_modifiers(&window, c"L", 37, shift_cmd.0 as usize);
-        let (performed, commands) = perform(&synthetic_shift_l);
-        ensure(
-            performed && commands == ["toggleSidebar"],
-            format!(
-                "synthetic Shift-Cmd-L should dispatch toggleSidebar, got performed={performed} commands={commands:?}"
+        for (mods, expected) in [
+            (Modifiers::CONTROL, "tabSwitcher:forward"),
+            (
+                Modifiers::CONTROL | Modifiers::SHIFT,
+                "tabSwitcher:backward",
             ),
-        )?;
+        ] {
+            let event = cg_fixed_key_event(FixedKey::Tab, u64::from(mods.0), true);
+            dispatches(perform(&event), expected)?;
+        }
         set_override(
             &mut overrides,
             "back",
@@ -648,24 +692,32 @@ mod macos {
             Shortcut::parse_glyphs("⇧⌘L").as_ref(),
         );
         install(ShortcutMap::resolve(&sources, &overrides))?;
-        let (performed, commands) = press(11, Modifiers::CONTROL | cmd);
+        let (performed, commands) = press(c"b", 11, Modifiers::CONTROL | cmd);
         ensure(
             performed && commands == ["back"],
             format!(
                 "the new Back shortcut should dispatch back, got performed={performed} commands={commands:?}"
             ),
         )?;
-        let (performed, commands) = press(37, shift_cmd);
+        let (performed, commands) = press(c"L", 37, shift_cmd);
         ensure(
             performed && commands == ["downloads"],
             format!(
                 "rebound Shift-Cmd-L should dispatch downloads, got performed={performed} commands={commands:?}"
             ),
         )?;
-        for (label, code) in [("Left", 123), ("Right", 124), ("[", 33), ("]", 30)] {
-            let (performed, commands) = press(code, cmd);
+        for (label, key, code, same_key_with_shift) in [
+            ("Left", c"\u{f702}", 123, None),
+            ("Right", c"\u{f703}", 124, None),
+            ("[", c"[", 33, Some("previousTab")),
+            ("]", c"]", 30, Some("nextTab")),
+        ] {
+            let (performed, commands) = press(key, code, cmd);
             ensure(
-                !performed && commands.is_empty(),
+                performed != commands.is_empty()
+                    && commands
+                        .iter()
+                        .all(|command| Some(command.as_str()) == same_key_with_shift),
                 format!(
                     "{label} should be unbound, got performed={performed} commands={commands:?}"
                 ),
@@ -704,7 +756,7 @@ mod macos {
                 let _: () = msg_send![app, postEvent: event, atStart: Bool::YES];
                 let next: Option<Retained<AnyObject>> = msg_send![
                     app,
-                    nextEventMatchingMask: (1u64 << 10) | (1u64 << 11),
+                    nextEventMatchingMask: (1u64 << 1) | (1u64 << 10) | (1u64 << 11) | (1u64 << 25),
                     untilDate: ptr::null_mut::<AnyObject>(),
                     inMode: &*ns_string(c"kCFRunLoopDefaultMode"),
                     dequeue: Bool::YES
@@ -731,7 +783,15 @@ mod macos {
         let little = shown_window();
         let behind = shown_window();
         closes("a press", close_tab(&little, false))?;
+        ensure(!gpui::key_repeats(), "a press is no repeat")?;
         closes("holding it in the same window", close_tab(&little, true))?;
+        ensure(gpui::key_repeats(), "holding it is a repeat")?;
+        for (kind, button) in [(1, "left"), (25, "middle")] {
+            close_tab(&little, true);
+            ensure(gpui::key_repeats(), "holding it repeats again")?;
+            deliver(&mouse_down_of(kind, &little, 20., 20.));
+            ensure(!gpui::key_repeats(), format!("a {button} click ends it"))?;
+        }
         closes(
             "holding it into another window while the first is open",
             close_tab(&behind, true),
@@ -775,11 +835,15 @@ mod macos {
     }
 
     fn mouse_down(window: &AnyObject, x: f64, y: f64) -> Retained<AnyObject> {
+        mouse_down_of(1, window, x, y)
+    }
+
+    fn mouse_down_of(kind: usize, window: &AnyObject, x: f64, y: f64) -> Retained<AnyObject> {
         unsafe {
             let window_number: isize = msg_send![window, windowNumber];
             let event: *mut AnyObject = msg_send![
                 class!(NSEvent),
-                mouseEventWithType: 1usize,
+                mouseEventWithType: kind,
                 location: Point { x, y },
                 modifierFlags: 0usize,
                 timestamp: 0f64,
@@ -807,6 +871,7 @@ mod macos {
             kind: WindowKind::Normal,
             is_movable: true,
             app_owns_titlebar_drag: false,
+            restore_position: false,
             is_resizable: true,
             is_minimizable: true,
             focus: false,
@@ -958,7 +1023,7 @@ mod macos {
             let offered = offered.clone();
             move |key_down| {
                 offered.borrow_mut().push(key_down.keystroke.key.clone());
-                key_down.keystroke.key == "k"
+                key_down.keystroke.key == "space"
             }
         }));
         window.on_hit_test_native_view(Box::new(move |_| Some(page_id)));
@@ -976,17 +1041,17 @@ mod macos {
             "GPUI's focus gives the page the keyboard",
         )?;
         unsafe {
-            let _: () = msg_send![&*host, sendEvent: &*key_event(&host, c"k", 40, false)];
-            let _: () = msg_send![&*host, sendEvent: &*key_event(&host, c"a", 0, false)];
+            let _: () = msg_send![&*host, sendEvent: &*key_event(&host, c" ", 49, false)];
+            let _: () = msg_send![&*host, sendEvent: &*key_event(&host, c"\r", 36, false)];
         }
         ensure(
-            *offered.borrow() == ["k", "a"],
+            *offered.borrow() == ["space", "enter"],
             format!("GPUI was offered {:?}", offered.borrow()),
         )?;
         let keys = PAGE_KEYS.with_borrow(|keys| keys.clone());
-        ensure(keys == ["a"], format!("the page saw {keys:?}"))?;
+        ensure(keys == ["\r"], format!("the page saw {keys:?}"))?;
         let performed: Bool =
-            unsafe { msg_send![&*host, performKeyEquivalent: &*key_event(&host, c"k", 40, true)] };
+            unsafe { msg_send![&*host, performKeyEquivalent: &*key_event(&host, c" ", 49, true)] };
         ensure(
             performed.as_bool(),
             "GPUI takes a reserved key equivalent first",
@@ -1013,7 +1078,7 @@ mod macos {
         };
         let control = u64::from(ardia_engine::Modifiers::CONTROL.0);
         unsafe {
-            let _: () = msg_send![&*host, sendEvent: &*cg_keyboard_event(59, control, true)];
+            let _: () = msg_send![&*host, sendEvent: &*cg_fixed_key_event(FixedKey::Control, control, true)];
         }
         ensure(
             control_states() == [true],
@@ -1066,7 +1131,7 @@ mod macos {
             }
         }));
         let send_flags = |modifiers: Modifiers, down| {
-            let event = cg_keyboard_event(59, u64::from(modifiers.0), down);
+            let event = cg_fixed_key_event(FixedKey::Control, u64::from(modifiers.0), down);
             unsafe {
                 let _: () = msg_send![&*host, sendEvent: &*event];
             }
@@ -1408,8 +1473,11 @@ mod macos {
         ensure(visible, "activating the hosted window ordered it in")?;
         let layer = window_server_layer(&host);
         ensure(
-            layer.is_some_and(|layer| layer < 0),
-            format!("the window sits at layer {layer:?}, below every normal window"),
+            layer.as_ref().is_ok_and(|layer| *layer < 0),
+            match &layer {
+                Ok(layer) => format!("the window sits at layer {layer}, not below normal windows"),
+                Err(problem) => format!("the shown window has no layer: {problem}"),
+            },
         )?;
         let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
         let policy: isize = unsafe { msg_send![app, activationPolicy] };
@@ -1419,12 +1487,30 @@ mod macos {
         )?;
         let active: Bool = unsafe { msg_send![app, isActive] };
         ensure(!active.as_bool(), "the app never took focus")?;
-        unsafe {
-            let _: () = msg_send![&*host, orderOut: ptr::null_mut::<AnyObject>()];
-        }
         drop(window);
         drain_main_queue();
         Ok(())
+    }
+
+    fn a_check_that_fails_leaves_no_window_behind() -> Result<(), String> {
+        ensure(shown_windows() == 0, "the earlier checks hid their windows")?;
+        let fails = || -> Result<(), String> {
+            let host = host_window(class!(NSWindow));
+            unsafe {
+                let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
+            }
+            ensure(shown_windows() == 1, "the window is shown")?;
+            Err("on purpose".into())
+        };
+        let failed = fails();
+        ensure(
+            failed == Err("on purpose".into()),
+            format!("the check fails where it should: {failed:?}"),
+        )?;
+        ensure(
+            shown_windows() == 0,
+            "a window left shown would be the next one a later check cycles to",
+        )
     }
 
     fn focused_page_leaves_window_cycling_to_the_host() -> Result<(), String> {
@@ -1479,11 +1565,6 @@ mod macos {
                 msg_send![&*last, setCollectionBehavior: NSWindowCollectionBehavior::IgnoresCycle];
         }
         let fallback = cycle(&host, c"`", cmd) && offers.get() == 1;
-        for w in [&host, &next, &last] {
-            unsafe {
-                let _: () = msg_send![&**w, orderOut: ptr::null_mut::<AnyObject>()];
-            }
-        }
         ensure(
             forward && reverse && alternate && fallback,
             format!(
@@ -1494,7 +1575,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 13] = [
+        let checks: [(&str, Check); 14] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
@@ -1534,6 +1615,10 @@ mod macos {
             (
                 "in the background an activated hosted window stays lowered",
                 in_the_background_an_activated_hosted_window_stays_lowered,
+            ),
+            (
+                "a check that fails leaves no window behind",
+                a_check_that_fails_leaves_no_window_behind,
             ),
             (
                 "a focused page leaves window cycling to the host",

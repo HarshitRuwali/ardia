@@ -4,10 +4,11 @@ mod layout;
 pub mod minidump;
 mod runs;
 mod sending;
+mod window;
 
 pub use dump_scan::{report_new_dumps, trust_dumps_from_now_on};
 pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
-pub use runs::{note_run, note_still_running};
+pub use runs::{Ran, note_run, note_still_running};
 pub use sending::report_new;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -33,7 +34,6 @@ pub struct Owner {
     pub executable: String,
     pub bundle: String,
     pub bundle_id: String,
-    pub version: Option<String>,
     pub executable_uuid: Option<String>,
     pub helpers: Vec<(String, Option<String>)>,
 }
@@ -747,14 +747,6 @@ pub fn process_kind(
         return None;
     }
     if candidate == owner.executable {
-        if let (Some(slice), Some(running)) = (
-            header["slice_uuid"].as_str(),
-            owner.executable_uuid.as_deref(),
-        ) && slice.to_lowercase() != running
-            && header["app_version"].as_str() == owner.version.as_deref()
-        {
-            return None;
-        }
         return Some("browser");
     }
     if !inside.contains("/Helpers/") {
@@ -881,6 +873,13 @@ fn thrown_exception_name(body: &Value) -> Option<String> {
     None
 }
 
+fn from_another_build(header: &Value, owner: &Owner) -> bool {
+    header["slice_uuid"]
+        .as_str()
+        .zip(owner.executable_uuid.as_deref())
+        .is_some_and(|(crashed, running)| crashed.to_lowercase() != running)
+}
+
 pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report> {
     let newline = contents.iter().position(|b| *b == b'\n')?;
     let header: Value = serde_json::from_slice(&contents[..newline]).ok()?;
@@ -910,6 +909,7 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
     let exception = &body["exception"];
     let termination = &body["termination"];
     let browser = process == "browser";
+    let labelled = browser && !from_another_build(&header, owner);
     let note = if browser {
         engine_fatal_note(&body)
     } else {
@@ -943,8 +943,10 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
             .map(str::to_owned),
         exception_type: text(exception.get("type")),
         signal: text(exception.get("signal")),
-        app_version: browser.then(|| text(header.get("app_version"))).flatten(),
-        build: browser.then(|| text(header.get("build_version"))).flatten(),
+        app_version: labelled.then(|| text(header.get("app_version"))).flatten(),
+        build: labelled
+            .then(|| text(header.get("build_version")))
+            .flatten(),
         engine_version: (!browser)
             .then(|| text(header.get("app_version")))
             .flatten(),
@@ -971,7 +973,7 @@ pub fn reports_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/DiagnosticReports"))
 }
 
-fn read_since(dir: &Path, since: f64, owner: &Owner, runs: &runs::Runs) -> Vec<Report> {
+fn read_since(dir: &Path, window: window::Window, owner: &Owner, runs: &runs::Runs) -> Vec<Report> {
     let executable_name = owner.executable.rsplit('/').next().unwrap_or("").to_owned();
     let prefixes: Vec<String> = std::iter::once(executable_name)
         .chain(owner.helpers.iter().map(|(n, _)| n.clone()))
@@ -997,12 +999,18 @@ fn read_since(dir: &Path, since: f64, owner: &Owner, runs: &runs::Runs) -> Vec<R
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?
                 .as_millis() as f64;
-            if modified <= since {
+            if modified <= window.written_after as f64 {
                 return None;
             }
-            let mut report = parse(&std::fs::read(entry.path()).ok()?, owner, modified)?;
+            let mut report = parse(&std::fs::read(entry.path()).ok()?, owner, modified)
+                .filter(|report| window.takes(report))?;
             report.file_name = name;
-            runs.own(&report).then_some(report)
+            let ran = runs.that_crashed(&report)?.clone();
+            if ran.version.is_some() {
+                report.app_version = ran.version;
+                report.build = ran.build;
+            }
+            Some(report)
         })
         .collect();
     reports.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));
@@ -1048,11 +1056,7 @@ pub fn properties(report: &Report, now: i64) -> (Map<String, Value>, Map<String,
     );
     props.insert(
         "crashed_version".into(),
-        json!(
-            browser
-                .then(|| checked(report.app_version.as_deref(), version()))
-                .flatten()
-        ),
+        json!(checked(report.app_version.as_deref(), version())),
     );
     props.insert(
         "crashed_build".into(),
@@ -1124,7 +1128,6 @@ mod tests {
             executable: "/Applications/Ardia.app/Contents/MacOS/Ardia".into(),
             bundle: "/Applications/Ardia.app".into(),
             bundle_id: "dev.ardia".into(),
-            version: Some("0.3.0".into()),
             executable_uuid: None,
             helpers: vec![(
                 "Ardia Helper (Renderer)".into(),
