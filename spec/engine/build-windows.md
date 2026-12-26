@@ -367,7 +367,7 @@ a Windows build needs.
 | `chromium-action-popup-hook.patch` | applies | OS-neutral | `g_ardia_open_action_popup` stays null on Windows, so `chrome.action.openPopup()` opens Chrome's own popup |
 | `chromium-linux-settings-overrides.patch` | applies (`linux,win`) | OS-neutral | The manifest feature list gains `linux`; its `!IS_LINUX` blocks keep Windows exactly as stock |
 | `chromium-linux-native-messaging-hosts.patch` | left out (`linux`) | OS-neutral | Linux only |
-| `chromium-linux-extension-keybindings.patch` | applies (`linux,win`) | OS-neutral | Its keybinding changes sit behind `IS_LINUX`, so Windows compiles stock behavior; the WebUI host widens them when it owns extension shortcuts |
+| `chromium-linux-extension-keybindings.patch` | applies (`linux,win`) | OS-neutral | Its keybinding changes sit behind `IS_LINUX`, so Windows compiles stock behavior: Chromium's own registry runs named commands, and `//ardia/win`'s `ExtensionActionShortcuts` runs "Activate the extension", which Chromium leaves to the toolbar a hosted window doesn't have (#16665) |
 | `chromium-webstore-direct.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-extension-updates.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-component-updater-security-only.patch` | applies | OS-neutral | Shared; nothing more |
@@ -431,7 +431,7 @@ a Windows build needs.
 | `chromium-mac-mouse-move-cursor-check.patch` | left out (`mac`) | Mac only | Its only file, `content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm`, is the macOS page view and isn't compiled on Windows |
 | `chromium-freeze-spares-live-connections.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-memory-saver-pinned-tabs.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
-| `chromium-embedder-discard-veto.patch` | applies (`mac,win`) | OS-neutral | `//ardia/win`'s `kept_pages.cc` sets `g_ardia_keeps_page` (`AskBeforeDiscards`), so Memory Saver's timer, urgent discards and the app's `sleepIfHidden` spare a page the app keeps (#3860); Windows sets no Memory Saver hook, so that timer is Chrome's |
+| `chromium-embedder-discard-veto.patch` | applies | OS-neutral | `//ardia/win`'s `kept_pages.cc` sets `g_ardia_keeps_page` (`AskBeforeDiscards`), so Memory Saver's timer, urgent discards and the app's `sleepIfHidden` spare a page the app keeps (#3860); Windows sets no Memory Saver hook, so that timer is Chrome's |
 | `chromium-mac-discard-keeps-pagehide.patch` | left out (`mac`) | OS-neutral | The Mac discard change preserves pagehide before non-urgent renderer shutdown. |
 | `chromium-profile-acquired-hook.patch` | left out (`mac`) | OS-neutral | Its `g_ardia_profile_acquired` call in `ChromeMainDelegate::PostEarlyInitialization` is set only by the Mac layer, where the GPUI app opens the profile once its engine holds it; Windows sets nothing there, so the patch would do nothing but move the engine key |
 | `chromium-temporary-tab-restore-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
@@ -475,6 +475,7 @@ a Windows build needs.
 | `chromium-session-ending-hook.patch` | left out (`mac`) | OS-neutral | Its `g_ardia_session_ending` call at the top of `BrowserProcessImpl::EndSession()` is set only by the Mac layer, for the GPUI app's drain when the session ends; Windows has no such app, so the patch would do nothing but move the engine key |
 | `chromium-ardia-linux-layer.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-background-windows.patch` | applies (`linux,win`) | OS-neutral | Its `--ardia-background` check stays `IS_LINUX`, so it is inert on Windows; its launch-config half is `chromium-linux-launch-config.patch`, a `linux` line Windows doesn't take |
+| `chromium-linux-background-clipboard.patch` | left out (`linux`) | OS-neutral | Patches the Ozone clipboard factory, which Windows doesn't build; a hidden Windows instance's pages still use the system clipboard |
 | `chromium-linux-launch-config.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-companion-browsers.patch` | applies (`linux,win`) | OS-neutral | Null hooks (`g_ardia_linux_companion_owner`, `-present_companion`, `-is_companion`, `-window_tab_count`) in `BrowserView`, the unload controller and permission prompts |
 | `chromium-desktop-hosted-closed-tabs.patch` | applies (`linux,win`) | OS-neutral | Reads `g_ardia_win_hosts_normal_windows` (`chromium-win-hosted-browser-windows.patch`) under `IS_WIN` and `g_ardia_linux_hosts_normal_windows` under `IS_LINUX`, so a hosted normal Browser keeps its closed tabs for `ac_tab_restore_take`; `InstallWinAgentHooks` installs the shared automation-tab skip |
@@ -502,8 +503,10 @@ a Windows build needs.
 | `chromium-linux-hosted-browser-windows.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-wayland-hosted-pages.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-wayland-tab-drag.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-wayland-scroll-without-focus.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-accessibility-check-never-blocks.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-lost-zygote-report-waits.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-wayland-hosted-pointer-lock.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-blink-page-snapshot.patch` | applies | OS-neutral | Shared; adds `CaptureArdiaPageSnapshot` and `RunArdiaHitProbe` to `blink.mojom.Widget` and `RenderWidgetHost` so Windows compiles the Blink Mojo patch and `ac_cli_mojo_hit_probe.{cc,h}`, while browser-side `ac_cli_mojo_snapshot.{cc,h}` follows `ac_cli_page_reader.cc` (`!is_win`) |
 | `chromium-agent-tab-interceptors.patch` | applies | OS-neutral | Shared; hooks `BrowserWebContentsDelegate` and `WebContentsImpl::RunFileChooser` for `ac_cli_tab_interceptors.cc`, which Windows builds and registers in `ardia/win/main.cc` |
 | `chromium-lean-mode-loader-hook.patch` | applies | OS-neutral | Shared; hooks `ChromeContentBrowserClient::WillCreateURLLoaderFactory` for `kDocumentSubResource` so `ardia/win/main.cc` installs `ardia::MaybeProxyLeanURLLoaderFactory` for `Ardia.setLeanMode` |

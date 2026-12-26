@@ -8,6 +8,7 @@ import filecmp
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import signal
@@ -134,6 +135,11 @@ MACOS_HEADLESS_HARNESSES = frozenset({
 })
 MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
 MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
+MACOS_WEBKIT_NATIVE_PARTS = ("videos", "framed-videos", "last", "pages")
+MACOS_HARNESS_PARTS = {
+    ("ardia-ui", "scale"): ("ARDIA_SCALE_PART", MACOS_SCALE_PARTS),
+    ("ardia-app", "webkit_native"): ("ARDIA_WEBKIT_NATIVE_PART", MACOS_WEBKIT_NATIVE_PARTS),
+}
 WINDOWS_RACE_LAB_PREFIX = "race_lab::"
 WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ENGINE_PROBES = "ardia-engine/integration/macos::"
@@ -189,10 +195,17 @@ MACOS_LIBTEST_WEIGHTS = (
 LIBTEST_RACE_CHUNK_TESTS = 1
 CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest"
 WINDOWS_RACE_WEIGHTS = {CONTROL_WRITE_ORDERINGS: 5400}
+WINDOWS_BESIDE_HARNESSES_WEIGHTS = {
+    "platform::backend::updater::platform::desktop::tests::every_order_of_click_reply_timeout_check_and_quit_ends_a_click_once": 2700,
+    "platform::backend::notifications::toast::tests::runs_that_never_finish_are_stopped_at_the_deadline_with_their_output": 1000,
+    "hosted_desktop::tests::nothing_starts_after_a_quit_that_ran_out_of_time_to_save": 1000,
+    "fast::tests::held_keys::on_windows_only_repeats_of_a_key_whose_window_closed_are_dropped": 750,
+    "fast::tests::held_keys::on_x11_another_key_that_stays_down_changes_nothing": 750,
+    "fast::tests::held_keys::on_x11_only_repeats_of_a_key_whose_window_closed_are_dropped": 700,
+}
 WINDOWS_SINGLETON_WEIGHTS = {
     "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers": 720,
-    "platform::backend::notifications::toast::tests::runs_that_never_finish_are_stopped_at_the_deadline_with_their_output": 120,
-    "hosted_desktop::tests::nothing_starts_after_a_quit_that_ran_out_of_time_to_save": 120,
+    **WINDOWS_BESIDE_HARNESSES_WEIGHTS,
 }
 CONTENT_BLOCKER_WAITS = tuple((f"content_blocker::tests::{name}", weight) for name, weight in (
     ("a_start_that_fails_or_hangs_", 680),
@@ -336,12 +349,13 @@ LIBTEST_SINGLETON_WEIGHTS = (
     ("extension_package::tests::missing_manifest_and_bad_locales_", 20),
     ("model_check::group_edits::nesting", 20),
 )
-LINUX_HARNESS_WEIGHTS = {
-    ("gpui_platform", "attached_linux"): 650,
-    ("ardia-app", "refusal_dialog_attached"): 650,
-    ("ardia-app-host", "fake_engine"): 650,
-    ("ardia-ui", "shots"): 1950,
+LINUX_HARNESS_SECONDS = {
+    ("gpui_platform", "attached_linux"): 32,
+    ("ardia-app", "refusal_dialog_attached"): 3,
+    ("ardia-app-host", "fake_engine"): 5,
+    ("ardia-ui", "shots"): 22,
 }
+LINUX_WEIGHT_PER_HARNESS_SECOND = 200
 LIBTEST_SECRET_SERVICE_WEIGHT = 8
 LIBTEST_CHUNK_CHARS = 12000
 LIBTEST_SLOW_SECONDS = 5
@@ -389,6 +403,7 @@ MACOS_INCREMENTAL_UNITS = (
 WINDOWS_INCREMENTAL_UNITS = (
     ("ardia_app-", 2), ("ardia_ui-", 2), ("ardia_state-", 2), ("ardia_engine-", 2), ("integration-", 1),
 )
+WINDOWS_TEST_INCREMENTAL_UNITS = (*WINDOWS_INCREMENTAL_UNITS, ("gpui-", 2))
 WINDOWS_TESTS_MANIFEST = "manifest.json"
 WINDOWS_TESTS_ARCHIVE = "tests.tar.zst"
 ELF_MAGIC = b"\x7fELF"
@@ -398,7 +413,8 @@ GPUI_WINDOWS_CHECKS = (
     ("foreign window shade", "foreign_window_shade::", ("--test-threads=1",), 11),
     ("window frame", "window_frame::", ("--test-threads=1",), 14),
     ("taskbar icon", "taskbar_icon::", ("--test-threads=1",), 7),
-    ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 13),
+    ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 14),
+    ("real clipboard", "clipboard::native_tests::", ("--ignored", "--test-threads=1"), 4),
     ("shadow knockout", "fast::layers::tests::a_knocked_out_shadow", (), 1),
 )
 
@@ -1335,6 +1351,32 @@ def cargo_test_command(flags, *options, focused_macos=False, focused=False):
     return ["cargo", "test", "--locked", *options, *cargo_profile_flags(focused=focused or focused_macos), *flags]
 
 
+def read_lines(stream, lines):
+    end = None
+    try:
+        with stream:
+            for line in stream:
+                lines.put(line)
+    except BaseException as error:
+        end = error
+    lines.put(end)
+
+
+def timed_lines(stream):
+    lines = queue.SimpleQueue()
+    threading.Thread(target=read_lines, args=(stream, lines), daemon=True).start()
+    while True:
+        try:
+            line = lines.get(timeout=SIGNAL_CHECK_SECONDS)
+        except queue.Empty:
+            continue
+        if line is None:
+            return
+        if isinstance(line, BaseException):
+            raise line
+        yield line
+
+
 def stream_cargo(command, consume, cancelled):
     limit = bounded(COMMAND_TIMEOUT, "cargo")
     output = []
@@ -1352,7 +1394,7 @@ def stream_cargo(command, consume, cancelled):
         timer.start()
         if cancelled is not None and cancelled.is_set():
             raise CancelledError()
-        for line in process.stdout:
+        for line in timed_lines(process.stdout):
             output.append(line)
             consume(line)
         code = process.wait(timeout=limit)
@@ -1369,7 +1411,6 @@ def stream_cargo(command, consume, cancelled):
             ACTIVE_PROCESSES.discard(process)
         if process.poll() is None:
             kill_test_tree(process)
-        process.stdout.close()
 
 
 BIN_EXE_KINDS = frozenset(("test", "bench"))
@@ -1813,16 +1854,19 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     command = [str(exe)]
     if selector is not None:
         command.append(selector)
-    label = f"harness {selector or exe.name}"
+    parts = [env_extra[name] for name, _ in MACOS_HARNESS_PARTS.values() if name in (env_extra or {})]
+    label = " ".join(["harness", selector or exe.name, *parts])
     if xvfb_display is not None:
         env["GPUI_ATTACHED_REQUIRE_DISPLAY"] = "1"
         command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24 -noreset", *command]
     if not capture_output:
         print("+", *command, flush=True)
+    started = time.monotonic()
     returncode, output = run_logged(
         command, cwd=manifest_dir, env=env, timeout=HARNESS_TIMEOUT,
         label=label, capture_output=capture_output, cancelled=cancelled,
     )
+    print(f"==> {label} ended after {time.monotonic() - started:.1f}s", flush=True)
     if returncode != 0:
         raise ValueError(f"{label} failed (exit {returncode}):\n{output}")
     if os.environ.get("CI") and (hint := DID_NOTHING.search(output or "")):
@@ -2728,10 +2772,8 @@ def unix_libtest_jobs(standard, packages, *, macos, selectors=None, cancelled=No
 
 
 def windows_libtest_jobs(standard, packages, *, focused=False, portable_packages=()):
-    unfiltered = WINDOWS_ONLY_TEST_CRATES | set(portable_packages)
-    selectors = {
-        pkg: discover_selectors(pkg, platform="windows") for pkg in packages if focused and pkg not in unfiltered
-    }
+    found = windows_selectors(packages, portable_packages) if focused else {}
+    selectors = {pkg: targets for pkg, targets in found.items() if targets is not None}
     allowed = set(packages)
     custom = {(pkg, target) for pkg in packages for target in manifest_custom_harnesses(pkg)}
     jobs, expected, ignored = [], set(), set()
@@ -3097,7 +3139,7 @@ def linux_shard_initial_loads(harnesses, count):
         return [0]
     loads = [0] * count
     if harnesses:
-        loads[-1] = max(LINUX_HARNESS_WEIGHTS[pair] for pair in harnesses)
+        loads[-1] = max(LINUX_HARNESS_SECONDS[pair] for pair in harnesses) * LINUX_WEIGHT_PER_HARNESS_SECOND
     return loads
 
 
@@ -3679,6 +3721,41 @@ def run_gpui_windows_checks(standard):
     return ran
 
 
+def run_windows_tests(jobs, workers, on_the_desktop):
+    beside = [job for job in jobs if WINDOWS_BESIDE_HARNESSES_WEIGHTS.keys() >= set(job.names)]
+    first = [job for job in jobs if job not in beside]
+    lanes = min(len(beside), max(1, workers // 2))
+    queue = LibtestQueue(WINDOWS_RACE_LAB_THREADS)
+    queue.add(beside)
+    errors = []
+    passed, result = set(), None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(run_libtest_jobs, queue, workers=lanes, race_limit=WINDOWS_RACE_LAB_THREADS) if beside else None
+        try:
+            try:
+                if first:
+                    passed |= run_libtest_jobs(first, workers=max(1, workers - lanes), race_limit=WINDOWS_RACE_LAB_THREADS)
+                result = on_the_desktop()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                errors.append(error)
+            if running is not None:
+                try:
+                    passed |= wait_for_result(running)
+                except ValueError as error:
+                    errors.append(error)
+        except BaseException:
+            with queue.ready:
+                queue.pending.clear()
+                queue.ready.notify_all()
+            stop_active_processes()
+            raise
+    if len(errors) == 1:
+        raise errors[0]
+    if errors:
+        raise ValueError("\n".join(str(error) for error in errors))
+    return passed, result
+
+
 def run_windows(packages, output, *, run_harnesses=False, archive=None, gpui_windows_checks=False, portable_packages=()):
     focused, doc_packages = windows_test_scope(packages, run_harnesses, portable_packages)
     harnesses = windows_harnesses(run_harnesses, packages)
@@ -3703,12 +3780,15 @@ def run_windows(packages, output, *, run_harnesses=False, archive=None, gpui_win
     )
     workers = os.cpu_count() or 4
     print(f"==> windows: {len(expected)} tests in {len(jobs)} libtest chunks on {workers} workers", flush=True)
-    passed = run_libtest_jobs(jobs, workers=workers, race_limit=WINDOWS_RACE_LAB_THREADS) if jobs else set()
+
+    def on_the_desktop():
+        lanes = [[harness_job(executables, pair) for pair in harnesses]]
+        counts = run_lanes(lanes, beside=doctests if doc_packages else None) or (0, 0)
+        return counts, run_gpui_windows_checks(standard) if gpui_windows_checks else []
+
+    passed, ((doctest_count, ignored_doctests), checks) = run_windows_tests(jobs, workers, on_the_desktop)
     if passed != expected:
         raise ValueError(f"windows: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
-    lanes = [[harness_job(executables, pair) for pair in harnesses]]
-    doctest_count, ignored_doctests = run_lanes(lanes, beside=doctests if doc_packages else None) or (0, 0)
-    checks = run_gpui_windows_checks(standard) if gpui_windows_checks else []
     finish_portable(
         "windows", output, harnesses, expected, ignored, passed, doctest_count, ignored_doctests,
         extra={"shard": [1, 1], "listed": sorted(expected), "checks": checks},
@@ -3796,14 +3876,13 @@ def split_macos_harnesses(harnesses):
     return headless, own_lane, serial, attached
 
 
-def headless_lanes(executables, headless, **options):
+def harness_lanes(executables, pairs, **options):
     lanes = []
-    for pair in headless:
-        if pair == MACOS_RENDERER_FREE_SCALE and "ARDIA_SCALE_SESSION_DIR" not in os.environ:
-            lanes += [
-                [harness_job(executables, pair, env_extra={"ARDIA_SCALE_PART": part}, **options)]
-                for part in MACOS_SCALE_PARTS
-            ]
+    for pair in pairs:
+        whole = pair == MACOS_RENDERER_FREE_SCALE and "ARDIA_SCALE_SESSION_DIR" in os.environ
+        if pair in MACOS_HARNESS_PARTS and not whole:
+            name, parts = MACOS_HARNESS_PARTS[pair]
+            lanes += [[harness_job(executables, pair, env_extra={name: part}, **options)] for part in parts]
         else:
             lanes.append([harness_job(executables, pair, **options)])
     return lanes
@@ -3865,8 +3944,9 @@ def can_overlap_attached(job, kinds):
 
 
 class MacosTests:
-    def __init__(self, pool, listing, workers, native, packages, targets, *, filter_inventory=False):
+    def __init__(self, pool, webkit, listing, workers, native, packages, targets, *, filter_inventory=False):
         self.native = native
+        self.webkit = webkit
         self.pool = pool
         self.listing = listing
         self.workers = workers
@@ -3879,7 +3959,7 @@ class MacosTests:
         self.attached = None
         self.deferred = [] if MACOS_ATTACHED_HARNESSES.intersection(targets) else None
         self.lanes = {}
-        self.visual = {}
+        self.streamed = {}
         self.selectors = None
         self.listed = {}
         self.binaries = {}
@@ -3924,19 +4004,23 @@ class MacosTests:
             self.queue.add(jobs)
             self.early.extend(self.workers.submit(self.run, self.queue.work) for _ in range(min(2, len(jobs))))
 
+    def stream_lanes(self, pool, commands, pairs):
+        for pair in pairs:
+            for lane in harness_lanes(commands, [pair], cancelled=self.cancelled):
+                self.streamed.setdefault(pair, []).append((lane, pool.submit(self.run, run_lane, lane)))
+
     def start(self, pair, executable, kinds):
         if self.deferred is not None and "test" in kinds and pair in self.targets and pair != MACOS_RENDERER_FREE_SCALE:
             self.deferred.append((self.start, pair, executable, kinds))
             return
         if "test" in kinds and pair in self.targets and pair in MACOS_HEADLESS_HARNESSES:
-            for lane in headless_lanes(self.executables, [pair], cancelled=self.cancelled):
-                self.visual.setdefault(pair, []).append((lane, self.pool.submit(self.run, run_lane, lane)))
+            self.stream_lanes(self.pool, self.executables, [pair])
         elif "test" in kinds and pair == MACOS_APP_HARNESS:
             commands = macos_harness_commands([pair], self.executables)
             _, own, serial, _ = split_macos_harnesses(commands)
-            for lane in [serial, *([item] for item in own)]:
-                jobs = [harness_job(commands, item, cancelled=self.cancelled) for item in lane]
-                self.lanes[lane[0]] = (lane, self.pool.submit(self.run, run_lane, jobs))
+            jobs = [harness_job(commands, item, cancelled=self.cancelled) for item in serial]
+            self.lanes[serial[0]] = (serial, self.pool.submit(self.run, run_lane, jobs))
+            self.stream_lanes(self.webkit, commands, own)
         else:
             entry = (*pair, kinds, *executable)
             result = macos_libtest_jobs(
@@ -4005,13 +4089,13 @@ class MacosTests:
                 ignored.update(skipped)
         return jobs, expected, ignored
 
-    def headless(self, commands, pairs):
+    def own_lanes(self, commands, pairs):
         lanes = []
         for pair in pairs:
-            if pair not in self.visual:
-                lanes.extend(headless_lanes(commands, [pair], cancelled=self.cancelled))
+            if pair not in self.streamed:
+                lanes.extend(harness_lanes(commands, [pair], cancelled=self.cancelled))
             else:
-                for lane, future in self.visual[pair]:
+                for lane, future in self.streamed[pair]:
                     lanes.append(lane if future.cancel() else [future.result])
         return lanes
 
@@ -4045,10 +4129,12 @@ def run_macos(packages, output, *, run_visual=False, run_attached=False, all_tes
         raise ValueError("macos: --all-tests and --focused-only cannot both be set")
     targets = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     cpus = os.cpu_count() or 4
+    webkit_lanes = len(MACOS_OWN_LANE_HARNESSES) - 1 + len(MACOS_WEBKIT_NATIVE_PARTS)
     with ThreadPoolExecutor(max_workers=min(3, max(1, cpus // 2))) as pool, \
+            ThreadPoolExecutor(max_workers=min(webkit_lanes, max(1, cpus // 2))) as webkit, \
             ThreadPoolExecutor(max_workers=min(2, cpus)) as workers, ThreadPoolExecutor(max_workers=1) as listing, \
             ThreadPoolExecutor(max_workers=1) as native:
-        streaming = MacosTests(pool, listing, workers, native, packages, targets, filter_inventory=focused_only)
+        streaming = MacosTests(pool, webkit, listing, workers, native, packages, targets, filter_inventory=focused_only)
         try:
             run_macos_tests(packages, output, streaming, all_tests=all_tests, **options)
         except BaseException:
@@ -4107,7 +4193,7 @@ def run_macos_tests(
 
     clippy_crates = planner_cfg_helpers().macos_clippy_crates(packages) if macos_clippy and clippy_target_dir is None else []
     macos_linting = None
-    foreground_lanes = [streaming.lane(harnesses, [pair]) for pair in own_lane]
+    foreground_lanes = streaming.own_lanes(harnesses, own_lane)
     if serial:
         foreground_lanes.append(streaming.lane(harnesses, serial))
 
@@ -4134,7 +4220,7 @@ def run_macos_tests(
             wait_for_ffmpeg()
             for pair in attached:
                 run_harness_binary(*harnesses[pair])
-        lanes = foreground_lanes + streaming.headless(harnesses, headless)
+        lanes = foreground_lanes + streaming.own_lanes(harnesses, headless)
         passed = run_lanes([streaming.guard_lane(lane) for lane in lanes], beside=run_selected, reserved=cpus - workers)
         if streaming.errors:
             raise streaming.errors[0]
@@ -4331,7 +4417,8 @@ def dispatch(args):
             with open(output, "a") as file:
                 file.write(f"staged={str(staged).lower()}\n")
     elif args.command == "stage-windows-incremental":
-        stage_incremental("windows-incremental", WINDOWS_INCREMENTAL_UNITS, args.profile, time.time() - 2 * 86400)
+        units = WINDOWS_TEST_INCREMENTAL_UNITS if args.profile == "debug" else WINDOWS_INCREMENTAL_UNITS
+        stage_incremental("windows-incremental", units, args.profile, time.time() - 2 * 86400)
     elif args.command == "prune-sticky":
         prune_sticky(args.root, package_messages=args.package_messages)
     elif args.command == "prune-bundle":

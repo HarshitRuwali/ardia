@@ -110,7 +110,7 @@ chromium chromium-mac-soft-navigation-time-origin.patch mac
 chromium chromium-mac-mouse-move-cursor-check.patch mac
 chromium chromium-freeze-spares-live-connections.patch
 chromium chromium-memory-saver-pinned-tabs.patch
-chromium chromium-embedder-discard-veto.patch mac,win
+chromium chromium-embedder-discard-veto.patch
 chromium chromium-mac-discard-keeps-pagehide.patch mac
 chromium chromium-profile-acquired-hook.patch mac
 chromium chromium-temporary-tab-restore-hook.patch
@@ -153,6 +153,7 @@ chromium chromium-ardia-layer.patch mac
 chromium chromium-session-ending-hook.patch mac
 chromium chromium-ardia-linux-layer.patch linux
 chromium chromium-linux-background-windows.patch linux,win
+chromium chromium-linux-background-clipboard.patch linux
 chromium chromium-linux-launch-config.patch linux
 chromium chromium-linux-companion-browsers.patch linux,win
 chromium chromium-desktop-hosted-closed-tabs.patch linux,win
@@ -180,8 +181,10 @@ chromium chromium-linux-floating-windows.patch linux
 chromium chromium-linux-hosted-browser-windows.patch linux
 chromium chromium-linux-wayland-hosted-pages.patch linux
 chromium chromium-linux-wayland-tab-drag.patch linux
+chromium chromium-linux-wayland-scroll-without-focus.patch linux
 chromium chromium-linux-accessibility-check-never-blocks.patch linux
 chromium chromium-linux-lost-zygote-report-waits.patch linux
+chromium chromium-linux-wayland-hosted-pointer-lock.patch linux
 
 chromium chromium-blink-page-snapshot.patch
 chromium chromium-agent-tab-interceptors.patch
