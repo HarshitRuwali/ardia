@@ -447,7 +447,7 @@ void MergeLinuxFeaturesUnlessListed(base::CommandLine* command_line,
   }
 }
 
-bool AsksForBackground(const base::CommandLine& command,
+bool AppHidesItself(const base::CommandLine& command,
                        std::string_view environment) {
   const std::string_view value =
       base::TrimWhitespaceASCII(environment, base::TRIM_ALL);
@@ -488,9 +488,13 @@ void InitializeLinuxLaunchConfig() {
           std::string(linux_app::kDataDirSwitchName)));
   const auto environment = base::Environment::Create();
   if (!command->HasSwitch(kBackgroundSwitch) &&
-      AsksForBackground(*command,
-                        environment->GetVar("ARDIA_BACKGROUND").value_or(""))) {
+      environment->GetVar("ARDIA_BACKGROUND").value_or("") == "1") {
     command->AppendSwitch(kBackgroundSwitch);
+  }
+  if (command->HasSwitch(kBackgroundSwitch) ||
+      AppHidesItself(*command,
+                     environment->GetVar("ARDIA_BACKGROUND").value_or(""))) {
+    command->AppendSwitch(kPrivateClipboardSwitch);
   }
   base::FilePath executable_directory;
   if (base::PathService::Get(base::DIR_EXE, &executable_directory)) {
@@ -592,6 +596,10 @@ void InitializeLinuxLaunchConfig() {
 
 bool BackgroundInstance() {
   return CommandLine().HasSwitch(kBackgroundSwitch);
+}
+
+bool LinuxPrivateClipboard() {
+  return CommandLine().HasSwitch(kPrivateClipboardSwitch);
 }
 
 std::optional<std::string> InstanceValue(std::string_view key) {

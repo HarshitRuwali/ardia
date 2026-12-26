@@ -2749,7 +2749,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     result.Set("keepAlive", keep_alive_ != nullptr);
     base::ListValue capabilities;
     capabilities.Append(linux_app::kExtensionWindowsCapability);
-    if (BackgroundInstance()) {
+    if (LinuxPrivateClipboard()) {
       capabilities.Append("ArdiaShell.privateClipboard");
     }
     result.Set("capabilities", std::move(capabilities));

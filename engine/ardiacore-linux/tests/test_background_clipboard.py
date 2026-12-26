@@ -41,7 +41,7 @@ Clipboard* Clipboard::Create() {
 }
 
 int main() {
-  for (const char* name : {"", "ardia-background", "background"}) {
+  for (const char* name : {"", "ardia-private-clipboard", "ardia-background", "background"}) {
     for (bool platform : {true, false}) {
       g_switch = name;
       g_platform_clipboard = platform;
@@ -72,10 +72,11 @@ class BackgroundClipboardTest(unittest.TestCase):
             ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=60, check=True)
             return dict(line.split('=') for line in ran.stdout.splitlines())
 
-    def test_only_a_background_instance_gets_the_private_clipboard(self):
+    def test_only_the_private_clipboard_switch_gets_the_private_clipboard(self):
         self.assertEqual(self.created(desktop_branch((PATCHES / NAME).read_text())), {
             '/1': 'system', '/0': 'private',
-            'ardia-background/1': 'private', 'ardia-background/0': 'private',
+            'ardia-private-clipboard/1': 'private', 'ardia-private-clipboard/0': 'private',
+            'ardia-background/1': 'system', 'ardia-background/0': 'private',
             'background/1': 'system', 'background/0': 'private',
         })
 
@@ -84,14 +85,14 @@ class BackgroundClipboardTest(unittest.TestCase):
         self.assertEqual([step for step in steps if NAME in step], [['chromium', NAME, 'linux']])
 
     def test_the_switch_it_reads_is_the_one_the_launch_sets(self):
-        switches = (ROOT.parent / 'ardiacore/src/ardia/core/ac_launch_switches.h').read_text()
-        self.assertIn('kBackgroundSwitch[] = "ardia-background"', switches)
-        self.assertIn('HasSwitch("ardia-background")', (PATCHES / NAME).read_text())
+        config = (LINUX / 'ac_linux_launch_config.h').read_text()
+        self.assertIn('kPrivateClipboardSwitch[] = "ardia-private-clipboard"', config)
+        self.assertIn('HasSwitch("ardia-private-clipboard")', (PATCHES / NAME).read_text())
 
     def test_the_host_offers_a_shared_clipboard_only_when_it_is_private(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         self.assertEqual(host.count('ArdiaShell.privateClipboard'), 1)
-        self.assertIn('if (BackgroundInstance()) {\n      capabilities.Append("ArdiaShell.privateClipboard");', host)
+        self.assertIn('if (LinuxPrivateClipboard()) {\n      capabilities.Append("ArdiaShell.privateClipboard");', host)
 
 
 if __name__ == '__main__':

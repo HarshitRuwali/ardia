@@ -328,8 +328,13 @@ int main(int argc, char** argv) {
     assert(!config.At("isolated").boolean);
   } else if (scenario == "background") {
     assert(ardiacore::BackgroundInstance());
+    assert(ardiacore::LinuxPrivateClipboard());
+  } else if (scenario == "private-clipboard-only") {
+    assert(!ardiacore::BackgroundInstance());
+    assert(ardiacore::LinuxPrivateClipboard());
   } else if (scenario == "foreground") {
     assert(!ardiacore::BackgroundInstance());
+    assert(!ardiacore::LinuxPrivateClipboard());
   } else if (scenario == "environment") {
     assert(ardiacore::BackgroundInstance());
     assert(config.At("background").boolean);
@@ -629,10 +634,12 @@ fn main() {
     def test_environment_allowlist_and_real_root_isolation(self):
         self.run_case('environment', f'user-data-dir={self.alias}', environment={'ARDIA_BACKGROUND': '1', 'ARDIA_SWITCHES': 'example=on,newTabPrewarm=on', 'ARDIA_INSTANCE': 'unknown=secret,reauth=grant,downloadsDir=/tmp/downloads,updateFeed=secret'})
 
-    def test_every_launch_the_app_treats_as_hidden_is_a_background_instance(self):
-        for value in ('1', 'true', 'yes', ' 1 '):
-            self.run_case('background', environment={'ARDIA_BACKGROUND': value})
-        self.run_case('background', 'background')
+    def test_every_launch_the_app_hides_keeps_its_clipboard_private_and_nothing_else_changes(self):
+        self.run_case('background', environment={'ARDIA_BACKGROUND': '1'})
+        self.run_case('background', 'ardia-background')
+        for value in ('true', 'yes', ' 1 '):
+            self.run_case('private-clipboard-only', environment={'ARDIA_BACKGROUND': value})
+        self.run_case('private-clipboard-only', 'background')
         for value in ('0', '', 'no', '11'):
             self.run_case('foreground', environment={'ARDIA_BACKGROUND': value})
         self.run_case('foreground', 'open-in-background')
