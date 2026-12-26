@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { describeOrphan, ignoredTestSources, isStandaloneTest, KNOWN_WAYS, repository, runBlocks, testFilesNothingRuns } from "./test-files-run.mjs";
+import "../lib/scratch-git.mjs";
 
 const DORMANT_SHELL = "covers only the Windows WebUI shell, which no package starts (scripts/windows/windows.md); #5077 deletes both";
 const NOT_RUN = {
-  "apps/browser/src/state/automation/devToolsBatch.test.mjs": "covers React Native code that nothing uses any more, #13675",
   "apps/site/scripts/web-vitals.test.mjs": "needs the site's packages, #13675",
   "engine/chromium/src/chrome/browser/ardia/tests/extension_summary.m": "a benchmark that extension_summary.sh runs by hand against a built engine framework",
   "scripts/windows/engine/tests/webui_extension_policy_test.cc": DORMANT_SHELL,
@@ -44,7 +44,7 @@ test("a workflow, script or Cargo target runs every standalone C++, Python, Node
 });
 
 test("a new Node test outside the folders CI runs is reported, and one inside them isn't", () => {
-  const added = ["apps/relay/lib/new.test.mjs", "infra/new/test/new.test.ts", "scripts/new.test.sh"];
+  const added = ["apps/new/lib/new.test.mjs", "infra/new/test/new.test.ts", "scripts/new.test.sh"];
   const inside = ["scripts/new.test.mjs", "packages/core/src/new.test.ts", "packages/sync/src/new.test.ts", "apps/vault/test/new.test.ts", "packages/phone/android/scripts/new.test.mjs"];
   const read = (path) => ([...added, ...inside].includes(path) ? "" : repo.read(path));
   assert.deepEqual(newOrphans({ ...repo, read, fixtureTasks: () => fixtureTasks, files: new Set([...repo.files, ...added, ...inside]) }), added);
