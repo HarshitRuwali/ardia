@@ -2299,7 +2299,7 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 26] = [
+        let checks: [(&str, Check); 27] = [
             (
                 "a hidden start is a background app before AppKit starts",
                 a_hidden_start_is_a_background_app_before_appkit_starts,
