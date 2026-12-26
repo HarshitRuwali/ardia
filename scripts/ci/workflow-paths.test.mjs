@@ -200,6 +200,33 @@ test("Linux engine fixtures start on every repository file its fixture suites re
   assert.match(workflow("linux-engine-fixtures.yml"), /^  push:\n    branches: \[main\]\n    paths: \*linux$/m);
 });
 
+test("Linux engine fixtures start on every shared script a fixture reaches by name, and not on tests or scripts none reaches", () => {
+  const text = workflow("linux-engine-fixtures.yml");
+  const triggers = triggerPaths(text, "pull_request");
+  const files = tracked();
+  const runnable = (path) => /\.(?:sh|py|mjs|cjs|js|ts)$/.test(path) || !posix.basename(path).includes(".");
+  const shared = files.filter((path) => /^scripts\/(?:lib|linux)\//.test(path));
+  const read = (path) => [path, readFileSync(join(REPO, path), "latin1")];
+  let readers = files.filter((path) => !shared.includes(path) && existsSync(join(REPO, path)) && (/^\.github\/actions\/.*\.yml$/.test(path) || runnable(path)) && matched(triggers, path)).map(read);
+  assert.ok(readers.length > 100, "the fixtures and what they run are still found");
+  const names = (source, path) => {
+    const name = posix.basename(path);
+    return source.includes(name) || (name.endsWith(".py") && new RegExp(`(?:from|import)\\s+${name.slice(0, -3)}\\b`).test(source));
+  };
+  const reached = new Set();
+  while (readers.length) {
+    const found = shared.filter((path) => !reached.has(path) && readers.some(([reader, source]) => reader !== path && names(source, path)));
+    found.forEach((path) => reached.add(path));
+    readers = found.filter(runnable).map(read);
+  }
+  for (const path of ["scripts/lib/scratch_git.py", "scripts/lib/packages.cjs", "scripts/linux/apt-install.sh", "scripts/linux/symbolize.py"]) assert.ok(reached.has(path), path);
+  assert.deepEqual([...reached].filter((path) => !matched(triggers, path)), [], "add these to the paths of linux-engine-fixtures.yml: a fixture can read them");
+  for (const path of ["scripts/lib/entry-guards.test.mjs", "scripts/linux/rustc-threads.sh", "scripts/linux/test_package.py", "scripts/linux/smoke-gpui.test.mjs"]) {
+    assert.ok(!matched(triggers, path), `${path} is read by no fixture`);
+  }
+  assert.ok(matched(triggers, "scripts/linux/new-helper.sh"), "a new Linux script starts the fixtures until it is ruled out");
+});
+
 test("Linux engine fixtures start on every crate source a fixture module reads, named literally so a crate-only change can be scoped", () => {
   const suites = ["engine/ardiacore-linux/tests", "engine/patches/build/tests", "engine/chromium/src/chrome/browser/ardia/tests", "engine/ardiacore-desktop/tests"];
   const triggers = triggerPaths(workflow("linux-engine-fixtures.yml"), "pull_request");
@@ -4308,8 +4335,32 @@ test("linux.yml and windows.yml skip the package build of a regular pull request
   }
 });
 
+test("a new manual run of a topic branch cancels the previous one, and main, tags, pushes and schedules keep their own rules", () => {
+  const queue = (file, event_name, ref, run_id = 1) => {
+    const { concurrency } = YAML.parse(workflow(file));
+    const github = { event_name, ref, run_id, event: {} };
+    return [concurrency.group, concurrency["cancel-in-progress"]].map((text) =>
+      String(text).replace(/\$\{\{(.*?)\}\}/g, (_, expression) => new Function("github", "startsWith", `return ${expression}`)(github, (value, prefix) => value.startsWith(prefix))));
+  };
+  for (const file of ["kani.yml", "linux-engine-fixtures.yml", "perf-gate.yml"]) {
+    const topic = queue(file, "workflow_dispatch", "refs/heads/topic", 1);
+    assert.deepEqual(topic, queue(file, "workflow_dispatch", "refs/heads/topic", 2), file);
+    assert.equal(topic[1], "true", file);
+    assert.notEqual(topic[0], queue(file, "workflow_dispatch", "refs/heads/other")[0], file);
+    for (const ref of ["refs/heads/main", "refs/tags/v1.2.3"]) {
+      const groups = [1, 2].map((id) => queue(file, "workflow_dispatch", ref, id)[0]);
+      assert.notEqual(groups[0], groups[1], `${file} ${ref} never shares a group`);
+      assert.ok(!groups.includes(`${topic[0].replace("refs/heads/topic", "")}${ref}`), `${file} ${ref} can't cancel a push to it`);
+    }
+  }
+  assert.notEqual(queue("kani.yml", "schedule", "refs/heads/main", 1)[0], queue("kani.yml", "schedule", "refs/heads/main", 2)[0]);
+  assert.deepEqual(queue("linux-engine-fixtures.yml", "push", "refs/heads/main"), ["linux-refs/heads/main", "true"]);
+});
+
 test("linux.yml and windows.yml never cancel in-progress main pushes and Linux separates zigbuild sticky targets", (t) => {
-  assert.equal(YAML.parse(workflow("windows.yml")).concurrency["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}");
+  const windowsCancels = YAML.parse(workflow("windows.yml")).concurrency["cancel-in-progress"].replace(/^\$\{\{|\}\}$/g, "");
+  const windowsOnMain = (event_name) => new Function("github", "inputs", `return ${windowsCancels}`)({ event_name, ref: "refs/heads/main" }, { version: "" });
+  assert.deepEqual(["push", "workflow_dispatch", "pull_request"].map(windowsOnMain), [false, false, true]);
   const { concurrency } = YAML.parse(workflow("linux.yml"));
   const queue = (event_name, ref, inputs = {}, run_id = 1) => {
     const github = { event_name, ref, run_id, workflow: "Linux", event: { pull_request: {} } };
@@ -5134,9 +5185,17 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.ok(uiTestIdx < recordTimesIdx && recordTimesIdx < uiSteps.indexOf(uiSave));
   assert.equal(uiSteps[uiTestIdx].run, 'swift test --disable-index-store -j "$(sysctl -n hw.ncpu)" --package-path apps/iphone/ArdiaUI --scratch-path .ci/ardia-ui');
   const simStep = xcSteps[simTestIdx];
-  const joinIdx = xcSteps.findIndex((step) => step.wait);
-  assert.deepEqual(xcSteps[joinIdx].wait, xcSteps.filter((step) => step.background).map((step) => step.id));
+  const joinIdx = xcSteps.findIndex((step) => step.wait?.includes("cas"));
   assert.deepEqual(xcSteps[joinIdx].wait, ["cas", "spm"]);
+  const sourcesJoin = xcSteps.findIndex((step) => step.wait?.includes("rust-sources"));
+  assert.deepEqual(xcSteps.flatMap((step) => step.wait ?? []).sort(), xcSteps.filter((step) => step.background).map((step) => step.id).sort());
+  assert.equal(xcExpand.id, "rust-sources");
+  assert.equal(xcExpand.background, true);
+  assert.equal(xcRustEnv.with.restore_times, "false", "rust-env must not read the sources while they are still being checked out");
+  const xcTimes = xcSteps.findIndex((step) => step.run === 'python3 -I scripts/ci/gpui-cache-times.py restore "$(git rev-parse HEAD)" target/gpui-source-times.json');
+  assert.equal(xcSteps[xcTimes].if, xcExpand.if);
+  assert.ok(xcSteps.indexOf(xcRustEnv) < sourcesJoin && sourcesJoin < xcTimes);
+  assert.ok(xcTimes < xcSteps.findIndex((step) => step.name === "Build the XCFramework"));
   const readsRestores = xcSteps.findIndex((step) => /steps\.(?:cas|spm)\.|\.ci\/(?:cas|spm)\b|\$SCRATCH/.test(JSON.stringify([step.if, step.env, step.run, step.with?.key])));
   assert.ok(xcSteps.indexOf(casRestore) < xcSteps.indexOf(xcRustEnv) && xcSteps.indexOf(xcRustEnv) < joinIdx);
   assert.equal(readsRestores, simTestIdx);
@@ -5145,7 +5204,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.ok(simStep.run.includes("ARDIA_SKIP_CONTENT_RULES=1 xcodebuild build"));
   assert.ok(simStep.run.includes('xcrun simctl bootstatus "$SIM_DEVICE" -b'));
   assert.ok(simStep.run.includes('xcrun simctl shutdown "$SIM_DEVICE"'));
-  assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=512/g) ?? []).length, 2);
+  assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=3G/g) ?? []).length, 2);
   assert.ok(repoFile("apps/iphone/scripts/release-ios").includes("COMPILATION_CACHE_LIMIT_SIZE=2048"));
   const cargoToml = repoFile("Cargo.toml");
   assert.match(cargoToml, /\[profile\.mobile-ci\]\ninherits = "release"\nopt-level = 0\nlto = false\ncodegen-units = 64\ndebug = 0\npanic = "unwind"\n\n\[profile\.mobile-ci\.package\."\*"]\nopt-level = 1/);
@@ -5363,6 +5422,14 @@ test("Mobile core android_native watches every cross-platform file read by Andro
   ]) {
     assert.ok(!matched(filters.android_native, unrelated), unrelated);
   }
+});
+
+test("every workflow gives Xcode's compile cache limit a unit, because a bare number is bytes and empties the cache", () => {
+  const limits = readdirSync(join(REPO, ".github/workflows"))
+    .filter((name) => name.endsWith(".yml"))
+    .flatMap((name) => [...workflow(name).matchAll(/COMPILATION_CACHE_LIMIT_SIZE[=:]\s*["']?([^\s"')]*)/g)].map(([, limit]) => `${name}: ${limit}`));
+  assert.ok(limits.length > 0);
+  assert.deepEqual(limits.filter((limit) => !/: [1-9]\d*[MGT]$/.test(limit)), []);
 });
 
 test("Mobile core seeds an isolated runtime SwiftPM directory on cold and warm caches", (t) => {
@@ -5912,14 +5979,16 @@ test("mobile-core compiles the simulator tests while the simulator boots and bes
   assert.ok(full.events.includes("xcrun:simctl bootstatus SIM-1 -b"));
   assert.ok(full.events.includes("xcrun:simctl shutdown SIM-1"));
   assert.ok(full.events.includes("start:build:Ardia:j=3:skip=1"));
-  const boot = full.events.indexOf("xcrun:simctl bootstatus SIM-1 -b");
   const shutdown = full.events.indexOf("xcrun:simctl shutdown SIM-1");
   for (const scheme of ["ArdiaMobileCore", "ArdiaRuntime"]) {
     const built = full.events.indexOf(`end:build-for-testing:${scheme}`);
+    const booted = full.events.lastIndexOf("xcrun:simctl bootstatus SIM-1 -b", full.events.indexOf(`start:test-without-building:${scheme}:j=3:skip=0`));
     const tested = full.events.indexOf(`start:test-without-building:${scheme}:j=3:skip=0`);
     assert.ok(full.events.includes(`start:build-for-testing:${scheme}:j=3:skip=0`));
-    assert.ok(built >= 0 && built < boot && boot < tested && tested < shutdown, `${scheme}: ${full.events}`);
+    assert.ok(built >= 0 && built < booted && booted < tested && tested < shutdown, `${scheme}: ${full.events}`);
   }
+  assert.ok(full.events.indexOf("end:test-without-building:ArdiaMobileCore") < full.events.indexOf("start:test-without-building:ArdiaRuntime:j=3:skip=0"), "the suites never share the simulator");
+  assert.ok(full.events.indexOf("start:build-for-testing:ArdiaRuntime:j=3:skip=0") < full.events.indexOf("start:test-without-building:ArdiaMobileCore:j=3:skip=0"), "the runtime tests compile beside the core suite");
 
   const swiftOnly = runCase({ RUN_MOBILE_CORE_TESTS: "false" });
   assert.equal(swiftOnly.res.status, 0, swiftOnly.res.stdout + swiftOnly.res.stderr);
