@@ -610,7 +610,7 @@ impl X11Connection {
                 common,
                 clicks: ClickCount::new(Instant::now()),
                 fast_unseen_presses: Default::default(),
-                fast_key_repeats: Default::default(),
+                fast_key_repeats: crate::fast::x11_key_repeats::KeyRepeats::watching(),
                 pinch_scale: 1.0,
                 gpu_context: Rc::new(RefCell::new(None)),
                 compositor_gpu,
@@ -944,13 +944,7 @@ impl X11Client {
                     .get(&x_window)
                     .map(|window| window.window.clone());
                 if let Some(window) = window {
-                    window.refresh(RequestFrameOptions {
-                        require_presentation: true,
-                        force_render: false,
-                        signal_at: PlatformFrameSignal::capture(Instant::now),
-                        signal_source: FrameRequestSource::NativeCallback,
-                        target_presented_at: None,
-                    });
+                    window.present_exposed();
                 }
             }
         }
@@ -1032,6 +1026,30 @@ impl X11Client {
             let id = window.native_views.id_for_view(view)?;
             Some((window, id))
         })
+    }
+
+    fn page_crossed(&self, crossing: &xproto::EnterNotifyEvent, entered: bool) {
+        if crossing.detail == xproto::NotifyDetail::INFERIOR {
+            return;
+        }
+        let windows = self
+            .0
+            .borrow()
+            .windows
+            .values()
+            .map(|window_ref| window_ref.window.clone())
+            .collect::<Vec<_>>();
+        let page = windows.into_iter().find_map(|window| {
+            let id = window.native_views.id_for_container(crossing.event)?;
+            Some((window, id))
+        });
+        if let Some((window, id)) = page {
+            window.handle_input(PlatformInput::NativeViewPointer(
+                gpui::NativeViewPointerEvent {
+                    page: entered.then_some(gpui::HoveredPage::View(id)),
+                },
+            ));
+        }
     }
 
     fn page_click_owner(
@@ -1200,6 +1218,8 @@ impl X11Client {
             window.native_views.pointer_crossed();
         }
         match event {
+            Event::EnterNotify(crossing) => self.page_crossed(&crossing, true),
+            Event::LeaveNotify(crossing) => self.page_crossed(&crossing, false),
             Event::DestroyNotify(event) => {
                 if let Some((window, _)) = self.native_view_owner(event.window) {
                     window.native_views.view_destroyed(event.window);
@@ -1223,6 +1243,7 @@ impl X11Client {
             Event::UnmapNotify(event) => {
                 if let Some(window) = self.get_window(event.window) {
                     crate::fast::x11_window_move::unmapped(&window);
+                    window.native_views.window_mapped(false);
                 }
                 let mut state = self.0.borrow_mut();
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
@@ -1231,6 +1252,9 @@ impl X11Client {
                 handle_visibility_changed(state, event.window);
             }
             Event::MapNotify(event) => {
+                if let Some(window) = self.get_window(event.window) {
+                    window.native_views.window_mapped(true);
+                }
                 let mut state = self.0.borrow_mut();
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
                     window_ref.is_mapped = true;
@@ -1605,10 +1629,10 @@ impl X11Client {
                     }
                     keystroke
                 };
-                let is_repeat = state.fast_key_repeats.is_repeat(&event);
+                let repeat = state.fast_key_repeats.repeat(&event);
                 let names = key_names(&state.xkb, event.detail);
                 drop(state);
-                gpui::dispatch_native_key(is_repeat, names, || {
+                gpui::dispatch_native_key(repeat, names, || {
                     window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                         keystroke,
                         is_held: false,
@@ -2170,6 +2194,18 @@ impl X11Client {
         .map(|display| Rc::new(display) as Rc<dyn PlatformDisplay>)
     }
 
+    pub(crate) fn pointer_position(&self) -> Option<(gpui::DisplayId, Point<Pixels>)> {
+        let state = self.0.borrow();
+        let xcb = &state.xcb_connection;
+        let root = xcb.setup().roots.get(state.x_root_index)?.root;
+        let pointer = xcb.query_pointer(root).ok()?.reply().log_err()?;
+        let logical = |device: i16| px(f32::from(device) / state.scale_factor);
+        pointer.same_screen.then(|| {
+            let position = point(logical(pointer.root_x), logical(pointer.root_y));
+            (gpui::DisplayId::new(state.x_root_index as u64), position)
+        })
+    }
+
     #[cfg(feature = "screen-capture")]
     pub(crate) fn is_screen_capture_supported(&self) -> bool {
         true
@@ -2506,14 +2542,14 @@ impl X11ClientState {
                 });
             }
             (true, None) => {
-                let Some(screen_resources) = get_reply(
+                let (crtcs, modes) = get_reply(
                     || "Failed to get screen resources",
                     self.xcb_connection
                         .randr_get_screen_resources_current(x_window),
                 )
-                .log_err() else {
-                    return;
-                };
+                .log_err()
+                .map(|resources| (resources.crtcs, resources.modes))
+                .unwrap_or_default();
 
                 let window_center = self
                     .xcb_connection
@@ -2537,7 +2573,7 @@ impl X11ClientState {
                     });
                 let mut containing_rate = None;
                 let mut fastest_rate = None;
-                for crtc in &screen_resources.crtcs {
+                for crtc in &crtcs {
                     let Some(crtc_info) = self
                         .xcb_connection
                         .randr_get_crtc_info(*crtc, x11rb::CURRENT_TIME)
@@ -2549,11 +2585,7 @@ impl X11ClientState {
                     if crtc_info.mode == 0 || crtc_info.width == 0 || crtc_info.height == 0 {
                         continue;
                     }
-                    let Some(mode_info) = screen_resources
-                        .modes
-                        .iter()
-                        .find(|m| m.id == crtc_info.mode)
-                    else {
+                    let Some(mode_info) = modes.iter().find(|m| m.id == crtc_info.mode) else {
                         continue;
                     };
                     let rate = mode_refresh_rate(mode_info);

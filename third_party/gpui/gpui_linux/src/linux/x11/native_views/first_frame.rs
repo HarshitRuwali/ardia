@@ -8,7 +8,9 @@ use x11rb::{
     },
 };
 
-use super::{AttachedView, NativeViewPlacement, X11NativeViews};
+use super::{
+    AttachedView, CHROMIUM_PAGE_PIXEL, NativeViewPlacement, PageBackground, X11NativeViews,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct FrameWatch {
@@ -48,8 +50,6 @@ pub(super) enum Change {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Steps {
     drop: Option<FrameWatch>,
-    open_host: bool,
-    restore_host: bool,
     repaint: bool,
     cover_page: bool,
     watch: bool,
@@ -77,7 +77,6 @@ impl FirstFrame {
         let kept = self.keeps_page_below();
         let ended = Steps {
             drop: self.watch(),
-            restore_host: kept,
             ..Steps::default()
         };
         match (self, change) {
@@ -86,11 +85,7 @@ impl FirstFrame {
                     watch: None,
                     keeps_page_below: covers_a_page,
                 },
-                Steps {
-                    open_host: covers_a_page,
-                    restore_host: kept && !covers_a_page,
-                    ..ended
-                },
+                ended,
             ),
             (Self::Awaited { .. }, Change::Placed | Change::Reshaped) => (
                 Self::Awaited {
@@ -116,7 +111,6 @@ impl FirstFrame {
                     keeps_page_below: false,
                 },
                 Steps {
-                    restore_host: true,
                     repaint: true,
                     ..Steps::default()
                 },
@@ -128,13 +122,6 @@ impl FirstFrame {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum UndrawnPage {
-    PaintsItself,
-    ShowsHost,
-    KeepsPixels,
-}
-
 pub(super) fn covers_a_page_below(
     placement: NativeViewPlacement,
     mut below: impl Iterator<Item = NativeViewPlacement>,
@@ -143,7 +130,7 @@ pub(super) fn covers_a_page_below(
 }
 
 impl X11NativeViews {
-    fn reports_damage(&self) -> bool {
+    pub(super) fn reports_damage(&self) -> bool {
         if let Some(known) = self.damage.get() {
             return known;
         }
@@ -168,48 +155,31 @@ impl X11NativeViews {
             .borrow()
             .iter()
             .find(|attached| attached.id == id && attached.view_alive)
-            .filter(|attached| attached.undrawn != UndrawnPage::PaintsItself)
+            .filter(|attached| attached.watches_frames)
             .map(|attached| attached.first_frame == FirstFrame::Drawn)
     }
 
-    pub(super) fn stop_painting_undrawn(
-        &self,
-        view: xproto::Window,
-        host_depth: Option<u8>,
-    ) -> UndrawnPage {
-        if !self.shapes || !self.reports_damage() {
-            return UndrawnPage::PaintsItself;
+    pub(super) fn set_page_background(&self, attached: &AttachedView) {
+        if !attached.view_alive {
+            return;
         }
-        let depth = self
-            .xcb
-            .get_geometry(view)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .map(|geometry| geometry.depth);
-        let (Some(depth), Some(host_depth)) = (depth, host_depth) else {
-            return UndrawnPage::PaintsItself;
-        };
-        let (background, undrawn) = if depth == host_depth {
-            (
-                u32::from(xproto::BackPixmap::PARENT_RELATIVE),
-                UndrawnPage::ShowsHost,
-            )
+        let attributes = xproto::ChangeWindowAttributesAux::new();
+        let attributes = if attached.background == PageBackground::KeepsPicture
+            || attached.first_frame.keeps_page_below()
+        {
+            attributes.background_pixmap(x11rb::NONE)
+        } else if attached.watches_frames {
+            attributes.background_pixel(attached.host_pixel | 0xFF00_0000)
         } else {
-            (x11rb::NONE, UndrawnPage::KeepsPixels)
+            attributes.background_pixel(CHROMIUM_PAGE_PIXEL)
         };
         self.xcb
-            .change_window_attributes(
-                view,
-                &xproto::ChangeWindowAttributesAux::new().background_pixmap(background),
-            )
-            .map_err(anyhow::Error::from)
-            .and_then(|cookie| cookie.check().map_err(anyhow::Error::from))
-            .log_err()
-            .map_or(UndrawnPage::PaintsItself, |()| undrawn)
+            .change_window_attributes(attached.view, &attributes)
+            .log_err();
     }
 
-    fn cover_kept_pixels(&self, attached: &AttachedView) {
-        if attached.undrawn != UndrawnPage::KeepsPixels {
+    fn cover_kept_picture(&self, attached: &AttachedView) {
+        if attached.background != PageBackground::KeepsPicture {
             return;
         }
         self.xcb
@@ -222,47 +192,33 @@ impl X11NativeViews {
         self.xcb
             .clear_area(true, attached.view, 0, 0, 0, 0)
             .log_err();
-        self.xcb
-            .change_window_attributes(
-                attached.view,
-                &xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
-            )
-            .log_err();
+        self.set_page_background(attached);
     }
 
     pub(super) fn first_frame_changes(&self, attached: &mut AttachedView, change: Change) {
-        let paints_itself = attached.undrawn == UndrawnPage::PaintsItself;
         let change = match change {
             Change::Shown { covers_a_page } => Change::Shown {
-                covers_a_page: covers_a_page && !paints_itself,
+                covers_a_page: covers_a_page && attached.watches_frames,
             },
-            Change::Placed | Change::Reshaped if paints_itself => return,
+            Change::Placed | Change::Reshaped if !attached.watches_frames => return,
             change => change,
         };
+        let kept = attached.first_frame.keeps_page_below();
         let (next, steps) = attached.first_frame.after(change);
         attached.first_frame = next;
         if let Some(watch) = steps.drop {
             self.xcb.damage_destroy(watch.damage).log_err();
         }
-        if steps.open_host {
-            self.set_host_background(
-                attached,
-                &xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
-            );
-        }
-        if steps.restore_host {
-            self.set_host_background(
-                attached,
-                &xproto::ChangeWindowAttributesAux::new().background_pixel(attached.host_pixel),
-            );
+        if next.keeps_page_below() != kept {
+            self.set_page_background(attached);
         }
         if steps.repaint {
-            for window in [attached.container, attached.view] {
-                self.xcb.clear_area(true, window, 0, 0, 0, 0).log_err();
-            }
+            self.xcb
+                .clear_area(true, attached.view, 0, 0, 0, 0)
+                .log_err();
         }
         if steps.cover_page {
-            self.cover_kept_pixels(attached);
+            self.cover_kept_picture(attached);
         }
         if steps.watch
             && let FirstFrame::Awaited { watch, .. } = &mut attached.first_frame
@@ -270,16 +226,6 @@ impl X11NativeViews {
             *watch = self.arm_frame_watch(attached.view).log_err();
             self.ask_for_a_frame(attached);
         }
-    }
-
-    fn set_host_background(
-        &self,
-        attached: &AttachedView,
-        background: &xproto::ChangeWindowAttributesAux,
-    ) {
-        self.xcb
-            .change_window_attributes(attached.container, background)
-            .log_err();
     }
 
     fn ask_for_a_frame(&self, attached: &AttachedView) {
@@ -422,7 +368,6 @@ mod tests {
         frame: FirstFrame,
         page: Page,
         drew_since_shown: bool,
-        host_open: bool,
         watched: Option<(FrameWatch, bool)>,
         asked: bool,
         notices: Vec<(damage::Damage, u16)>,
@@ -440,7 +385,6 @@ mod tests {
                 frame: FirstFrame::Hidden,
                 page: Page::Hidden,
                 drew_since_shown: false,
-                host_open: false,
                 watched: None,
                 asked: false,
                 notices: Vec::new(),
@@ -451,11 +395,11 @@ mod tests {
         fn key(&self) -> String {
             let age = |damage: damage::Damage| u32::from(self.sequence) - damage;
             format!(
-                "{:?} {:?} {} {} {:?} {} {:?}",
+                "{:?} {} {:?} {} {:?} {} {:?}",
                 std::mem::discriminant(&self.frame),
+                self.frame.keeps_page_below(),
                 self.page,
                 self.drew_since_shown,
-                self.host_open,
                 self.watched.map(|(_, heard)| heard),
                 self.asked,
                 self.notices
@@ -488,7 +432,6 @@ mod tests {
             if steps.drop.is_some() {
                 self.watched = None;
             }
-            self.host_open = (self.host_open || steps.open_host) && !steps.restore_host;
             if steps.repaint || steps.cover_page {
                 assert!(
                     !(covered && next.keeps_page_below()),
@@ -568,11 +511,6 @@ mod tests {
 
         fn holds(&self) {
             assert_eq!(
-                self.host_open,
-                self.frame.keeps_page_below(),
-                "the host's background is out of step: {self:?}"
-            );
-            assert_eq!(
                 self.watched.map(|(watch, _)| watch),
                 self.frame.watch(),
                 "the server and the app disagree on the watch: {self:?}"
@@ -631,10 +569,10 @@ mod tests {
         let mut open = vec![World::new()];
         let mut ended_drawn = false;
         while let Some(world) = open.pop() {
+            world.holds();
             if !seen.insert(world.key()) {
                 continue;
             }
-            world.holds();
             world.settles();
             ended_drawn |= world.frame == FirstFrame::Drawn;
             open.extend(events.iter().filter_map(|event| world.after(*event)));
