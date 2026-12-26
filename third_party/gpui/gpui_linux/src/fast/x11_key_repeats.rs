@@ -43,6 +43,12 @@ fn key_time(event: &KeyPressEvent) -> KeyTime {
     (event.detail, event.time)
 }
 
+fn is_in(keys_from_8_up: &[u8], key: Keycode) -> bool {
+    let byte = usize::from(key / 8).checked_sub(1);
+    let byte = byte.and_then(|at| keys_from_8_up.get(at));
+    byte.is_some_and(|byte| byte & (1 << (key % 8)) != 0)
+}
+
 fn is_after(time: Timestamp, other: Timestamp) -> bool {
     (1..=Timestamp::MAX / 2).contains(&time.wrapping_sub(other))
 }
@@ -52,10 +58,7 @@ impl KeyRepeats {
         match event {
             Event::KeyPress(press) => self.pressed(key_time(press)),
             Event::KeyRelease(release) => self.released(key_time(release)),
-            Event::KeymapNotify(keymap) => self.keys_are(|key| {
-                let byte = keymap.keys[usize::from(key / 8) - 1];
-                byte & (1 << (key % 8)) != 0
-            }),
+            Event::KeymapNotify(keymap) => self.keys_are(|key| is_in(&keymap.keys, key)),
             Event::XinputFocusIn(arrival) | Event::XinputEnter(arrival) => {
                 self.arrived = Some(arrival.time);
             }
@@ -100,7 +103,8 @@ impl KeyRepeats {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyPressEvent, KeyRepeats, KeyTime, Keycode, REMEMBERED, Timestamp};
+    use super::{Event, KeyPressEvent, KeyRepeats, KeyTime, Keycode, REMEMBERED, Timestamp};
+    use x11rb::protocol::xproto::KeymapNotifyEvent;
 
     const K: Keycode = 45;
     const J: Keycode = 44;
@@ -242,6 +246,26 @@ mod tests {
             }
         }
         assert!(marked.iter().all(|repeats| *repeats > 0));
+    }
+
+    #[test]
+    fn the_servers_key_list_is_read_for_every_code_a_program_can_send() {
+        for held in 0..=Keycode::MAX {
+            let mut keys = [0; 31];
+            if held >= 8 {
+                keys[usize::from(held / 8) - 1] = 1 << (held % 8);
+            }
+            let mut repeats = KeyRepeats::default();
+            for sent in 0..=Keycode::MAX {
+                repeats.pressed((sent, 1));
+            }
+            repeats.observe(&Event::KeymapNotify(KeymapNotifyEvent {
+                keys,
+                ..Default::default()
+            }));
+            let left: Vec<Keycode> = repeats.down.iter().copied().collect();
+            assert_eq!(left, if held >= 8 { vec![held] } else { vec![] });
+        }
     }
 
     #[test]
