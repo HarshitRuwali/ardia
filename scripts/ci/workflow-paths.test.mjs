@@ -413,7 +413,7 @@ test("desktop workflows explicitly filter blobs for every sparse checkout", () =
     for (const [id, job] of Object.entries(jobs)) {
       for (const step of job.steps ?? []) {
         if (!step.uses?.startsWith("actions/checkout@") || !step.with?.["sparse-checkout"]) continue;
-        assert.equal(step.with.filter, "blob:none", `${name} ${id}`);
+        assert.match(step.with.filter, /^blob:(none|limit=\d+k)$/, `${name} ${id}`);
       }
     }
   }
@@ -684,6 +684,21 @@ test("GPUI Clippy keeps full main coverage and unifies only warm PR scopes", () 
   }
 });
 
+test("the native macOS tests build incrementally and main's cache carries that state to pull requests", () => {
+  const { macos, bundle } = YAML.parse(workflow("gpui.yml")).jobs;
+  assert.equal(macos.env.CARGO_INCREMENTAL, "1");
+  const find = (match) => macos.steps.findIndex(match);
+  const tests = find((step) => step.name === "Native tests");
+  const stage = find((step) => step.run?.includes("gpui-tests.py stage-macos-incremental"));
+  const save = find((step) => step.uses === "./.github/actions/rust-cache-save");
+  assert.ok(tests >= 0 && tests < stage && stage < save);
+  assert.match(macos.steps[tests].run, /rm -rf target\/debug\/incremental && mkdir -p target\/debug && mv target\/macos-incremental target\/debug\/incremental[\s\S]*gpui-tests\.py "\$\{args\[@\]\}"/);
+  assert.equal(macos.steps[stage].if, "steps.env.outputs.save == 'true'");
+  assert.equal(macos.steps[stage].id, "incremental");
+  assert.equal(macos.steps[save].with.save, "${{ steps.env.outputs.save == 'true' && steps.incremental.outputs.staged == 'true' }}");
+  assert.equal(macos.steps.find((step) => step.id === "warm-bundle").env.CARGO_INCREMENTAL, bundle.env.CARGO_INCREMENTAL);
+});
+
 test("GPUI bundles can reuse native main artifacts and still save their own PR cache", (t) => {
   const { macos, bundle } = YAML.parse(workflow("gpui.yml")).jobs;
   const inputs = (job) => job.steps.find((step) => step.id === "env").with;
@@ -700,7 +715,7 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(save.with.save, "${{ steps.env.outputs.save }}");
   assert.equal(save.with.metal_stamp, check.env.METAL_STAMP);
   assert.equal(save.with.xcode_build, check.env.XCODE);
-  for (const name of ["CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_CODEGEN_UNITS", "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS"]) {
+  for (const name of ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_CODEGEN_UNITS", "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS"]) {
     assert.equal(macos.env[name], bundle.env[name], name);
   }
   assert.equal(macos.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS, "-C link-arg=-Wl,-no_deduplicate");
@@ -764,7 +779,7 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(cleanup.run, prune);
   assert.ok(bundle.steps.indexOf(build) < bundle.steps.indexOf(cleanup));
   assert.equal(base, "gpui-bundle-macos-v2-rust-1.100.0");
-  assert.equal(fallback_base, "gpui-macos-v3-rust-1.100.0");
+  assert.equal(fallback_base, "gpui-macos-v4-rust-1.100.0");
   const restore = step("cache").with["restore-keys"].trim().split("\n");
   assert.match(restore.at(-6), /outputs\.legacy/);
   assert.match(restore.at(-5), /previous_base, inputs.lock_hash/);
@@ -1181,7 +1196,9 @@ test("GPUI macOS and Windows prune every Cargo cache save, including focused tes
     const save = steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
     assert.equal(tests.env.PRUNE_STALE, "${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}");
     assert.match(tests.run, /(?:args|extra)\+=\("\$PRUNE_STALE"\)/);
-    assert.equal(save.with.save, "${{ steps.env.outputs.save }}");
+    assert.equal(save.with.save, name === "macos"
+      ? "${{ steps.env.outputs.save == 'true' && steps.incremental.outputs.staged == 'true' }}"
+      : "${{ steps.env.outputs.save }}");
     if (name === "windows-build") {
       assert.equal(tests.env.FULL_WINDOWS, "${{ needs.plan.outputs.full }}");
       assert.equal(tests.env.UNIFY_CRATES, "${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' || steps.env.outputs.fallback_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}");
@@ -3413,7 +3430,7 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
   const { jobs } = YAML.parse(workflow("windows.yml"));
   const smoke = (job) => jobs[job].steps.find((step) => step.name === "Smoke test and Peek clicks");
   const { run } = smoke("gpui-x64-smoke");
-  assert.equal(smoke("gpui-x64").run, run);
+  assert.equal(smoke("gpui-x64-build").run, run);
   const script = repoFile("scripts/windows/smoke-gpui.ps1");
   assert.match(script, /ARDIA_BACKGROUND"\] = "1"[\s\S]*if \(-not \$loadedTab\)[\s\S]*WriteAllText\(\$ReadyFile[\s\S]*& node @featureArgs/);
   for (const [smokeCode, peekCode] of [[0, 0], [0, 42], [17, 0], [17, 42]]) {
@@ -3455,7 +3472,7 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
 
 const withoutTimes = (script) => `python() { :; }\npython3() { :; }\n${script}`;
 
-test("macOS Cargo saves use fast zstd and keep long-distance frames for gpui-macos-v3", (t) => {
+test("macOS Cargo saves use fast zstd and keep long-distance frames for gpui-macos-v4", (t) => {
   const { steps } = YAML.parse(repoFile(".github/actions/rust-cache-save/action.yml")).runs;
   const save = steps.findIndex((step) => step.uses?.startsWith("actions/cache/save@"));
   const setup = steps[save - 1];
@@ -3466,7 +3483,7 @@ test("macOS Cargo saves use fast zstd and keep long-distance frames for gpui-mac
   const dir = join(temp, "workspace");
   mkdirSync(dir);
   const env = { ...process.env, GITHUB_PATH: join(temp, "path"), RUNNER_TEMP: temp, RUNNER_OS: "macOS",
-    KEY_PREFIX: "gpui-macos-v3-rust-1.100.0",
+    KEY_PREFIX: "gpui-macos-v4-rust-1.100.0",
     CARGO_TARGET_DIR: join(dir, "target"), CARGO_INCREMENTAL: "1", CARGO_NET_OFFLINE: "true" };
   const run = (command, args, extraEnv = {}) => {
     const result = spawnSync(command, args, { cwd: dir, encoding: "utf8", env: { ...env, ...extraEnv } });
@@ -4142,6 +4159,21 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.match(steps[prune].run, /"\$TARGET" "\$APP_PROFILE"/);
     assert.ok(steps[prune].run.includes('du -sh "target/$APP_PROFILE" "target/$TARGET/$APP_PROFILE"'));
   }
+});
+
+test("the shepherd can rebuild main's Windows app cache and reads its age from the marker saved after it", () => {
+  const shepherd = createRequire(import.meta.url)("../../.github/land/shepherd.cjs");
+  const windows = YAML.parse(workflow(shepherd.WINDOWS_WORKFLOW));
+  assert.equal(YAML.parse(workflow("pr-shepherd.yml")).permissions.actions, "write");
+  assert.ok(windows.on.workflow_dispatch.inputs.build.options.includes("x64-app"));
+  const build = windows.jobs["gpui-x64-build"].steps;
+  const save = build.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
+  const record = build.findIndex((step) => step.id === "cache-saved");
+  const upload = build.findIndex((step) => step.with?.name === shepherd.WINDOWS_APP_CACHE_MARKER);
+  assert.ok(save >= 0 && save < record && record < upload, "a run that fails before the cache save never counts as fresh");
+  assert.match(build[record].if, /success\(\) && .*inputs\.version == '' && github\.ref == 'refs\/heads\/main'/, "a release fills another cache");
+  assert.equal(build[upload].if, "steps.cache-saved.outcome == 'success'");
+  assert.equal(build[upload]["continue-on-error"], true, "a lost marker only refreshes the cache sooner");
 });
 
 test("Windows upgrades short-circuit matching rows and still look up reordered or trailing files", () => {
@@ -5890,7 +5922,7 @@ test("engine-series.yml uses blobless sparse checkout, main-only cache save, and
   const checker = steps.find((step) => step.name === "Checker tests");
   assert.equal(checker.if, "steps.since.outputs.run_checker_tests == 'true'");
   const checksRepo = YAML.parse(workflow("checks.yml")).jobs.repo.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
-  assert.equal(checksRepo.filter, "blob:none");
+  assert.equal(checksRepo.filter, "blob:limit=300k");
   const conv = YAML.parse(workflow("conventions.yml")).jobs.conventions.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   assert.equal(conv.filter, "blob:none");
 });
