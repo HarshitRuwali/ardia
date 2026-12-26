@@ -499,6 +499,7 @@ a Windows build needs.
 | `chromium-linux-wayland-hosted-pages.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-wayland-tab-drag.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-accessibility-check-never-blocks.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-lost-zygote-report-waits.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-blink-page-snapshot.patch` | applies | OS-neutral | Shared; adds `CaptureArdiaPageSnapshot` and `RunArdiaHitProbe` to `blink.mojom.Widget` and `RenderWidgetHost` so Windows compiles the Blink Mojo patch and `ac_cli_mojo_hit_probe.{cc,h}`, while browser-side `ac_cli_mojo_snapshot.{cc,h}` follows `ac_cli_page_reader.cc` (`!is_win`) |
 | `chromium-agent-tab-interceptors.patch` | applies | OS-neutral | Shared; hooks `BrowserWebContentsDelegate` and `WebContentsImpl::RunFileChooser` for `ac_cli_tab_interceptors.cc`, which Windows builds and registers in `ardia/win/main.cc` |
 | `chromium-lean-mode-loader-hook.patch` | applies | OS-neutral | Shared; hooks `ChromeContentBrowserClient::WillCreateURLLoaderFactory` for `kDocumentSubResource` so `ardia/win/main.cc` installs `ardia::MaybeProxyLeanURLLoaderFactory` for `Ardia.setLeanMode` |
@@ -532,6 +533,7 @@ a Windows build needs.
 | `chromium-split-view-needs-new-active-tab.patch` | applies | OS-neutral | Shared; the Windows host keeps such a new tab in the background until the app shows it |
 | `chromium-page-storage-open-retry.patch` | applies | OS-neutral | Shared; the same database holds localStorage on Windows, where a scanner can hold one of its files for a moment (#14633) |
 | `chromium-blank-page-embedded-document.patch` | applies | OS-neutral | Shared; the same check is in the Windows build |
+| `chromium-native-hosts-end-after-quit.patch` | left out (`mac,linux`) | POSIX | Ends leftover native messaging hosts with a shell script. Windows has the same gap and needs another way (#16536) |
 
 The plan (`series_win.py`) applies the shared patches marked "applies" in series order, followed by the
 [Windows-only patches](#windows-only-patches) in `series-win`. `test_patch_docs.py` fails when a
