@@ -109,11 +109,8 @@ impl Ids {
 }
 
 fn tid(ids: &mut Ids, s: &BrowserState, profile: &ProfileId, key: &str) -> String {
-    let taken = s
-        .tabs
-        .get(key)
-        .is_some_and(|t| t.profile_id != *profile || t.pin_key() != key);
-    ids.local(false, taken, key)
+    let other = |t: &Arc<Tab>| t.profile_id != *profile || t.pin_key() != key;
+    ids.local(false, s.tabs.get(key).is_some_and(other), key)
 }
 
 fn gid(ids: &mut Ids, s: &BrowserState, profile: &ProfileId, key: &str) -> String {
