@@ -32,7 +32,7 @@ test("no new Python script waits for a thread pool or a file lock that Ctrl-C ca
   for (const [line, misses] of [
     ["with ThreadPoolExecutor(max_workers=2) as pool:", true],
     ["with concurrent.futures.ProcessPoolExecutor() as pool:", true],
-    ["with interruptible.Pool(2) as pool:", false],
+    ["interruptible.at_once(work, items, 2)", false],
     ["fcntl.flock(lock, fcntl.LOCK_EX)", true],
     ["fcntl.flock(lock.fileno(), fcntl.LOCK_SH)", true],
     ["fcntl.flock(lock, fcntl.LOCK_NB | fcntl.LOCK_EX)", false],
@@ -49,5 +49,5 @@ test("no new Python script waits for a thread pool or a file lock that Ctrl-C ca
     return (file.endsWith(".py") || /^#!.*python/.test(source)) && missesInterrupts(source);
   });
   assert.ok(scripts.includes("scripts/linux/package.py"));
-  assert.deepEqual(missing, [], "run pool work in scripts/linux/interruptible.py's Pool, and poll for a file lock with LOCK_NB");
+  assert.deepEqual(missing, [], "run jobs with at_once in scripts/linux/interruptible.py, and poll for a file lock with LOCK_NB");
 });

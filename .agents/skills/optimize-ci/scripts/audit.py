@@ -122,8 +122,7 @@ def daily_run_counts(days):
         return wf, day, kind, data["total_count"]
 
     tasks = [(wf, d, kind, suffix) for wf in PAID_WORKFLOWS for d in dates for kind, suffix in queries]
-    with interruptible.Pool(20) as pool:
-        rows = list(pool.map(count_one, tasks))
+    rows = interruptible.at_once(count_one, tasks, 20)
 
     counts = defaultdict(lambda: defaultdict(dict))
     for wf, day, kind, total in rows:
@@ -206,8 +205,7 @@ def sample_workflow(wf, sample_pr, sample_main, exclude_prefix="", need_kinds=No
     def fetch(run):
         return run, fetch_all_run_jobs(run["id"])
 
-    with interruptible.Pool(16) as pool:
-        fetched = list(pool.map(fetch, selected))
+    fetched = interruptible.at_once(fetch, selected, 16)
 
     by_kind = {}
     for kind in ("pull_request", "main", "other"):
@@ -362,11 +360,12 @@ def run_audit(days, sample_pr, sample_main, exclude_prefix, as_json):
             kind for kind in ("pull_request", "main", "other")
             if sum(counts[wf][d].get(kind, 0) for d in dates) > 0
         }
-    with interruptible.Pool(len(PAID_WORKFLOWS)) as pool:
-        sampled = dict(zip(
-            PAID_WORKFLOWS,
-            pool.map(lambda wf: sample_workflow(wf, sample_pr, sample_main, exclude_prefix, need_by_wf[wf]), PAID_WORKFLOWS),
-        ))
+    sampled = dict(zip(
+        PAID_WORKFLOWS,
+        interruptible.at_once(
+            lambda wf: sample_workflow(wf, sample_pr, sample_main, exclude_prefix, need_by_wf[wf]), PAID_WORKFLOWS, len(PAID_WORKFLOWS),
+        ),
+    ))
     usage, _ = fetch_caches()
 
     wf_monthly = {}

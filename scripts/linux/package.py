@@ -383,23 +383,22 @@ def pack_staged(root, destination=None, version=None, deb=None, appimage=None, r
     if flatpak_repo is not None:
         tasks.append(('Flatpak repo', partial(linux_formats.export_flatpak_repo_from_dir, cpu=cpu, fast=fast), (root, flatpak_repo, version)))
     built = set()
-    pool = interruptible.Pool(len(tasks))
 
-    def make(path, label, build, build_args):
+    def make(job):
+        path, (label, build, build_args) = job
         timed(label, build, build_args)
         built.add(path)
         if ready_dir is not None:
             (ready_dir / f'.ready-{label}').touch()
 
+    jobs = list(zip(outputs, tasks))
     try:
-        if len(tasks) == 1:
-            make(outputs[0], *tasks[0])
+        if len(jobs) == 1:
+            make(jobs[0])
         else:
-            with pool:
-                for future in [pool.submit(make, path, *task) for path, task in zip(outputs, tasks)]:
-                    interruptible.result_of(future)
+            interruptible.at_once(make, jobs, len(jobs))
     except KeyboardInterrupt:
-        interruptible.stop_all(pool.working)
+        interruptible.stop_all(jobs=True)
         for path in outputs:
             if path not in built:
                 discard(path)

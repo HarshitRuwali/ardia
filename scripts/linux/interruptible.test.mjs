@@ -49,6 +49,10 @@ def builder(*_, **options):
             time.sleep(0.6)
 
 
+def stubborn(also):
+    subprocess.run(["sh", "-c", f'trap "" TERM {also}; echo $$ > "$1/$$"; while :; do sleep 0.1; done', "sh", str(busy)])
+
+
 def slow(*_, **__):
     (busy / f"job-{threading.get_ident()}").touch()
     time.sleep(40)
@@ -135,53 +139,51 @@ const WORK_IN_PYTHON = {
 script = load(".agents/skills/optimize-ci/scripts/audit.py")
 script.gh_api = child
 script.daily_run_counts(1)`,
-  "a builder ignores the first signal": `
-interruptible.STOP_SECONDS = 2
-with interruptible.Pool(1) as pool:
-    interruptible.result_of(pool.submit(subprocess.run, ["sh", "-c", 'trap "" TERM; echo $$ > "$1/$$"; while :; do sleep 0.1; done', "sh", str(busy)]))`,
-  "a second Ctrl-C comes while it stops": `
-interruptible.STOP_SECONDS = 2
-def again():
-    time.sleep(0.6)
-    os.kill(os.getpid(), signal.SIGINT)
-def stubborn():
-    threading.Thread(target=again, daemon=True).start()
-    subprocess.run(["sh", "-c", 'trap "" TERM INT; echo $$ > "$1/$$"; while :; do sleep 0.1; done', "sh", str(busy)])
-with interruptible.Pool(1) as pool:
-    interruptible.result_of(pool.submit(stubborn))`,
-  "a builder leaves a child behind that ignores the first signal": `
-interruptible.STOP_SECONDS = 2
-(tmp / "stays").write_text('trap "" TERM; echo $$ > "$1/$$"; while :; do sleep 0.1; done')
-with interruptible.Pool(1) as pool:
-    interruptible.result_of(pool.submit(subprocess.run, ["sh", "-c", 'sh "$1" "$2" & wait', "sh", str(tmp / "stays"), str(busy)]))`,
-  "a job is still being submitted": `
-class Interrupted(set):
-    def add(self, future):
-        while not list(busy.iterdir()):
-            time.sleep(0.01)
-        raise KeyboardInterrupt
-def falls_back():
-    try:
-        builder()
-    except subprocess.CalledProcessError:
-        builder(half=scratch / "package")
-pool = interruptible.Pool(2)
-pool.futures = Interrupted()
-try:
-    with pool:
-        pool.submit(falls_back)
-except KeyboardInterrupt:
-    interruptible.stop_all(pool.working)
-    (scratch / "package").unlink(missing_ok=True)
-    raise`,
   "audit.py asks GitHub": `
 script = load(".agents/skills/optimize-ci/scripts/audit.py")
 script.gh_api = slow
 script.daily_run_counts(1)`,
-  "a pool whose job failed waits for the others": `
-with interruptible.Pool(2) as pool:
-    pool.submit(child)
-    raise ValueError("a job failed")`,
+  "a builder ignores the first signal": `
+interruptible.STOP_SECONDS = 2
+interruptible.at_once(stubborn, [""], 1)`,
+  "a second Ctrl-C comes while it stops": `
+interruptible.STOP_SECONDS = 2
+def again():
+    time.sleep(0.9)
+    os.kill(os.getpid(), signal.SIGINT)
+threading.Thread(target=again, daemon=True).start()
+interruptible.at_once(stubborn, ["INT"], 1)`,
+  "a builder leaves a child behind that ignores the first signal": `
+interruptible.STOP_SECONDS = 2
+(tmp / "stays").write_text('trap "" TERM; echo $$ > "$1/$$"; while :; do sleep 0.1; done')
+interruptible.at_once(lambda _: subprocess.run(["sh", "-c", 'sh "$1" "$2" & wait', "sh", str(tmp / "stays"), str(busy)]), [1], 1)`,
+  "jobs are still being submitted and haven't started their builders": `
+submit = interruptible.concurrent.futures.ThreadPoolExecutor.submit
+def interrupted(*job):
+    submit(*job)
+    while not list(busy.iterdir()):
+        time.sleep(0.01)
+    raise KeyboardInterrupt
+def job(_):
+    (busy / "job").touch()
+    time.sleep(0.8)
+    try:
+        builder()
+    except subprocess.CalledProcessError:
+        builder(half=scratch / "package")
+interruptible.concurrent.futures.ThreadPoolExecutor.submit = interrupted
+try:
+    interruptible.at_once(job, [1, 2], 2)
+except KeyboardInterrupt:
+    interruptible.stop_all(jobs=True)
+    (scratch / "package").unlink(missing_ok=True)
+    raise`,
+  "one job failed and another still runs": `
+def job(fails):
+    if fails:
+        raise ValueError("a job failed")
+    child()
+interruptible.at_once(job, [True, False], 2)`,
 };
 
 for (const [name, body] of Object.entries(WORK_IN_PYTHON))
@@ -189,26 +191,25 @@ for (const [name, body] of Object.entries(WORK_IN_PYTHON))
     await interrupted(t, body);
   });
 
-test("a pool keeps order, passes errors on, cancels what a failed map left and keeps no finished result", { skip }, async (t) => {
+test("Ctrl-C starts no job that was still queued", { skip }, async (t) => {
+  const { tmp } = await interrupted(t, "interruptible.at_once(child, range(40), 4)", { jobs: 4 });
+  assert.equal(readdirSync(join(tmp, "busy")).length, 4);
+});
+
+test("jobs keep their order, and a failure is passed on once running jobs are done and drops the queued ones", { skip }, async (t) => {
   const { output } = await interrupted(t, `
 ran = []
 def work(n):
+    time.sleep(0.02 * (3 - n % 3))
     ran.append(n)
     if n == 3:
         raise TimeoutError("three")
-    time.sleep(0.01 * (3 - n % 3))
     return n
-with interruptible.Pool(4) as pool:
-    print(list(pool.map(work, [0, 1, 2])))
-    late = pool.submit(work, 5)
-    print([future.result() for future in interruptible.completed([late])])
-print(len(pool.futures), len(pool.working))
+print(interruptible.at_once(work, [0, 1, 2], 3))
 try:
-    with interruptible.Pool(1) as pool:
-        for _ in pool.map(work, range(3, 60)):
-            pass
+    interruptible.at_once(work, range(3, 60), 2)
 except TimeoutError as error:
-    print("raised", error, len(ran) < 60)
-interruptible.result_of(interruptible.Pool(1).submit(slow))`);
-  assert.equal(output, "[0, 1, 2]\n[5]\n0 0\nraised three True\n");
+    print("raised", error, 4 in ran, len(ran) < 60)
+interruptible.at_once(slow, [1], 1)`);
+  assert.equal(output, "[0, 1, 2]\nraised three True True\n");
 });
