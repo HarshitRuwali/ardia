@@ -784,6 +784,7 @@ impl AppCoordinator {
         self.note_shown_tab_closing(engine_tab);
         self.drop_tab_held_prompts(engine_tab);
         let capturing = (self.bridge.lock().tab_runtime.get(tab)).is_some_and(|r| r.capturing());
+        let view = self.held_page_view(engine_tab).map(|view| view.token());
         self.unbind_tab(tab);
         let confirmed = {
             let mut bridge = self.bridge.lock();
@@ -798,11 +799,8 @@ impl AppCoordinator {
                 false
             }
         };
-        if capturing {
-            self.close_left_page(tab, engine_tab, confirmed, engine);
-        } else {
-            self.leave_chromium_page(tab, engine_tab, confirmed, engine);
-        }
+        let view = view.filter(|_| !capturing);
+        self.leave_chromium_page(tab, view, engine_tab, confirmed, engine);
     }
 
     fn refresh_profile_bindings(&self, state: &BrowserState) {
@@ -1374,6 +1372,7 @@ impl AppCoordinator {
         for (tab, engine_tab) in &live {
             if !before.contains(tab) {
                 let _ = engine.note_shown(*engine_tab, true);
+                self.read_picture_theme_when_shown(tab);
                 let _ = engine.tab_command(*engine_tab, ardia_engine::TabCommand::NoteInShownSlot);
                 let _ = engine.tab_command(*engine_tab, ardia_engine::TabCommand::LoadIfNeeded);
             }
@@ -9686,7 +9685,10 @@ mod tests {
                     None,
                 ))),
                 new_tab: true,
-                theme_stale: true,
+                theme: crate::page_theme::PageTheme {
+                    stale: true,
+                    ..Default::default()
+                },
                 home: crate::coordinator::TabHomeState {
                     pending_auto_home: true,
                     document: Some(crate::coordinator::HomeDocument {
@@ -9799,7 +9801,7 @@ mod tests {
                 },
             );
             let runtime = bridge.runtime_mut(tab);
-            runtime.engine.theme_stale = true;
+            runtime.engine.theme.stale = true;
             runtime.launch_card = true;
             runtime.closing = true;
             bridge.set_link_peek(tab, Instant::now());
@@ -9808,7 +9810,7 @@ mod tests {
         assert!(bridge.tab_icons.contains_key(&open_tab));
         assert!(!bridge.tab_icons.contains_key(&closed_tab));
         let kept = &bridge.tab_runtime[&open_tab];
-        assert!(kept.engine.theme_stale);
+        assert!(kept.engine.theme.stale);
         assert!(kept.launch_card);
         assert!(kept.has_link_peek());
         assert_eq!(bridge.link_peek_count, 1);

@@ -951,6 +951,11 @@ impl X11Client {
                 }
             }
         }
+        for window in self.0.borrow().windows.values() {
+            if window.window.native_views.events_read() {
+                window.window.frame_demand.request();
+            }
+        }
         Ok(())
     }
 

@@ -2755,6 +2755,10 @@ mod linux_host {
                 host.pump_for(Duration::from_millis(100));
             };
             let on_screen = || color_at(engine, xid, center);
+            let wakes_the_host = || {
+                engine.clear_area(true, xid, 0, 0, 1, 1).unwrap();
+                engine.sync().unwrap();
+            };
 
             shows(&[old_id]);
             assert_eq!(
@@ -2873,8 +2877,13 @@ mod linux_host {
                         scale,
                     ));
                 };
-                let hole_at =
-                    |top| shape_page(engine, *new, &[[0, 0, width, top], [0, top + 20, width, height]]);
+                let hole_at = |top| {
+                    shape_page(
+                        engine,
+                        *new,
+                        &[[0, 0, width, top], [0, top + 20, width, height]],
+                    )
+                };
                 asked_to_draw(engine, *new);
                 match change {
                     "shape" => hole_at(100),
@@ -2892,10 +2901,12 @@ mod linux_host {
                 );
                 if change == "shape" {
                     hole_at(60);
+                    hole_at(80);
                 }
                 page_draws(engine, *new, OLD_PAGE);
                 if change == "place" {
                     both_at(PAGE);
+                    wakes_the_host();
                 }
                 host.pump_for(Duration::from_millis(100));
                 assert_eq!(
@@ -2908,8 +2919,47 @@ mod linux_host {
                 shows(&[old_id, new_id]);
                 assert_eq!(window.native_view_frame_shown(*new_id), Some(false));
             }
-            shape_page(engine, *new, &[[0, 0, width, height]]);
+            let hole = [[0, 0, width, 20], [0, 60, width, height - 60]];
+            shape_page(engine, *new, &hole);
+            assert_eq!(
+                color_at(engine, xid, (center.0, (top + 40) as i16)),
+                OLD_PAGE,
+                "a hole opening in the next page shows the old one"
+            );
+            unshape_page(engine, *new);
             host.pump_for(Duration::from_millis(100));
+
+            page_draws(engine, *new, NEW_PAGE);
+            window.draw(&scene_with_pages(&[(*new_id, PAGE)], scale));
+            wakes_the_host();
+            host.pump_for(Duration::from_millis(100));
+            assert_eq!(
+                (window.native_view_frame_shown(*new_id), on_screen()),
+                (Some(true), NEW_PAGE),
+                "a frame read after the old page went is not wiped"
+            );
+            shows(&[old_id]);
+            page_draws(engine, *old, OLD_PAGE);
+            host.pump_until(
+                || window.native_view_frame_shown(*old_id) == Some(true),
+                "the old page to draw again",
+            );
+
+            shows(&[old_id, new_id]);
+            engine.unmap_window(xid).unwrap().check().unwrap();
+            host.pump_until(|| !is_viewable(engine, *new), "the window to go away");
+            host.pump_for(Duration::from_millis(50));
+            page_draws(engine, root, NEW_PAGE);
+            engine.map_window(xid).unwrap().check().unwrap();
+            assert_eq!(
+                on_screen(),
+                HOST_BACKGROUND,
+                "a switch interrupted by hiding the window comes back on a background"
+            );
+            engine.clear_area(false, root, 0, 0, 0, 0).unwrap();
+            host.pump_for(Duration::from_millis(50));
+            shows(&[old_id]);
+            shows(&[old_id, new_id]);
 
             asked_to_draw(engine, *new);
             let card = [PAGE[0], PAGE[1], PAGE[2] / 2., PAGE[3] / 2.];
@@ -2965,11 +3015,37 @@ mod linux_host {
 
             shows(&[new_id, third_id]);
             assert_eq!(on_screen(), NEW_PAGE);
-            shows(&[third_id]);
+            window.draw(&scene_with_pages(&[(*third_id, PAGE)], scale));
+            let menu = engine.generate_id().unwrap();
+            engine
+                .create_window(
+                    x11rb::COPY_DEPTH_FROM_PARENT,
+                    menu,
+                    xid,
+                    center.0 - 20,
+                    center.1 - 20,
+                    40,
+                    40,
+                    0,
+                    xproto::WindowClass::INPUT_OUTPUT,
+                    x11rb::COPY_FROM_PARENT,
+                    &xproto::CreateWindowAux::new(),
+                )
+                .unwrap();
+            engine.map_window(menu).unwrap();
+            engine.sync().unwrap();
+            host.pump_for(Duration::from_millis(20));
+            engine.destroy_window(menu).unwrap().check().unwrap();
+            wakes_the_host();
+            host.pump_for(Duration::from_millis(20));
             assert_eq!(
-                on_screen(),
-                HOST_BACKGROUND,
-                "a page that never draws doesn't leave the old one on screen"
+                window.native_view_frame_shown(*third_id),
+                Some(false),
+                "a menu closing over the next page is not the page drawing"
+            );
+            host.pump_until(
+                || on_screen() == HOST_BACKGROUND,
+                "a page that never draws to stop showing the old one",
             );
             assert_eq!(window.native_view_frame_shown(*third_id), Some(false));
             page_draws(engine, *third, OLD_PAGE);
@@ -2982,6 +3058,14 @@ mod linux_host {
             let hole = [[0, 0, width, height - 40], [0, height - 40, width / 2, 40]];
             shape_page(engine, *new, &hole);
             host.pump_for(Duration::from_millis(100));
+            shows(&[]);
+            shows(&[new_id]);
+            assert_eq!(
+                on_screen(),
+                HOST_BACKGROUND,
+                "a page with a hole and none below it starts on its background"
+            );
+            shows(&[third_id]);
             let third_draws = || {
                 page_draws(engine, *third, OLD_PAGE);
                 host.pump_until(
@@ -3009,10 +3093,18 @@ mod linux_host {
             }
             shows(&[third_id, new_id]);
             shows(&[new_id]);
-            assert_eq!(
-                on_screen(),
-                HOST_BACKGROUND,
-                "a page with a hole that never draws doesn't leave the old one on screen"
+            wakes_the_host();
+            host.pump_until(
+                || on_screen() == HOST_BACKGROUND,
+                "a page with a hole that never draws to stop showing the old one",
+            );
+            let corner = [[0, 0, width / 2 + 20, height / 2 + 20]];
+            shape_page(engine, *new, &corner);
+            host.pump_for(Duration::from_millis(100));
+            page_draws(engine, *new, NEW_PAGE);
+            host.pump_until(
+                || window.native_view_frame_shown(*new_id) == Some(true),
+                "the frame of a page that mostly can't be seen to be noticed",
             );
             unshape_page(engine, *new);
             shows(&[third_id]);

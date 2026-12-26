@@ -888,6 +888,9 @@ impl X11NativeViews {
         self.window_mapped.set(mapped);
         for attached in self.views.borrow_mut().iter_mut() {
             self.settle_background(attached);
+            if attached.first_frame.keeps_page_below() {
+                self.set_backgrounds(attached);
+            }
         }
         self.xcb.flush().log_err();
     }
@@ -989,14 +992,15 @@ impl X11NativeViews {
         }
         attached.host_pixel = pixel;
         if attached.watches_frames {
-            self.set_page_background(attached);
+            self.set_backgrounds(attached);
+        } else {
+            self.xcb
+                .change_window_attributes(
+                    attached.container,
+                    &xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
+                )
+                .log_err();
         }
-        self.xcb
-            .change_window_attributes(
-                attached.container,
-                &xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
-            )
-            .log_err();
         self.xcb
             .clear_area(false, attached.container, 0, 0, 0, 0)
             .log_err();
