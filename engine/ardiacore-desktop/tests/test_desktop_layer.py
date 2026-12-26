@@ -3608,12 +3608,17 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('return NewPage(parent, profile);', page)
 
     def test_a_closing_window_keeps_its_tabs_until_they_are_gone(self):
-        refresh = patch_function(self.patch, '+  void Refresh() {')
-        self.assertIn('if (closing_.contains(place.app_window) && model.contents.contains(tab)) {', refresh)
-        keep = refresh.index('policy::KeepClosingWindows(announced_, closing_tabs, after);')
-        self.assertLess(keep, refresh.index('policy::Diff(announced_, after, arrived_);'))
-        self.assertIn('places.try_emplace(tab, last_place_.at(tab));', refresh)
-        self.assertLess(refresh.index('last_place_ = std::move(places);'), refresh.index('std::erase_if(closing_, '))
+        text = self.patch
+        forget = text[text.index('+  void Forget(uint64_t app_window) {'):]
+        forget = forget[:forget.index('\n+  }\n+\n')]
+        self.assertIn('leaving_[tab] = {place, contents->second};', forget)
+        for keyed_by_handle in ('closing_.erase(app_window)', 'std::erase_if(window_ids_', 'std::erase_if(placed_in_'):
+            self.assertIn(keyed_by_handle, forget)
+        refresh = text[text.index('+  void Refresh() {'):text.index('+  void ScheduleRefresh(')]
+        self.assertLess(refresh.index('policy::KeepClosingWindows(announced_, leaving_tabs, after);'),
+                        refresh.index('policy::Diff(announced_, after, arrived_);'))
+        removed = text[text.index('ardia_closing ='):]
+        self.assertLess(removed.index('DispatchTabRemovedEvent('), removed.index('ardia_app_windows::TabGone(web_contents);'))
 
     def test_window_bounds_are_dips_on_the_screen(self):
         bounds = self.host[self.host.index('gfx::Rect ExtensionWindows::BoundsOf('):]
