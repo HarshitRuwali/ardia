@@ -629,6 +629,12 @@ mod linux_host {
                 &host, &platform, &engine,
             );
             a_window_opened_without_focus_goes_below_the_one_used_last(&host, &platform, &engine);
+            a_page_with_a_hole_comes_back_with_its_window_on_a_background(
+                &host, &platform, &engine,
+            );
+            a_window_opened_by_a_press_tells_the_window_manager_when_it_was(
+                &host, &platform, &engine,
+            );
         }
         quit_asks_the_host(&host, &platform);
 
@@ -1215,6 +1221,14 @@ mod linux_host {
             (&*inputs, &*focused),
         );
         a_moving_hole_repaints_only_its_own_part_of_a_rounded_page(
+            host,
+            engine,
+            window.as_ref(),
+            (xid, container, page),
+            page_id,
+            scale,
+        );
+        a_page_that_widens_under_a_hole_keeps_its_picture(
             host,
             engine,
             window.as_ref(),
@@ -2035,7 +2049,7 @@ mod linux_host {
 
     const HOLE_ROWS: i32 = 28;
 
-    fn band_cut(top: i32, [left, right, width, height]: [i32; 4]) -> Vec<[i32; 4]> {
+    fn band_cut(top: i32, hole: [i32; 4]) -> Vec<[i32; 4]> {
         const INSETS: [i32; 8] = [6, 4, 3, 2, 2, 1, 1, 0];
         let body = HOLE_ROWS as usize - 2 * INSETS.len();
         let insets = INSETS
@@ -2044,6 +2058,10 @@ mod linux_host {
             .chain(std::iter::repeat_n(0, body))
             .chain(INSETS.iter().rev().copied())
             .collect::<Vec<_>>();
+        cut_rows(top, hole, &insets)
+    }
+
+    fn cut_rows(top: i32, [left, right, width, height]: [i32; 4], insets: &[i32]) -> Vec<[i32; 4]> {
         let mut kept = vec![[0, 0, width, top]];
         for (row, inset) in insets.iter().enumerate() {
             let y = top + row as i32;
@@ -2174,6 +2192,263 @@ mod linux_host {
             || at((left, top + height - 1)) == container,
             "the page to be square again",
         );
+    }
+
+    fn a_page_that_widens_under_a_hole_keeps_its_picture(
+        host: &PollLoop,
+        engine: &RustConnection,
+        window: &dyn PlatformWindow,
+        (xid, container, page): (xproto::Window, xproto::Window, xproto::Window),
+        page_id: NativeViewId,
+        scale: f32,
+    ) {
+        const PILL: i32 = 34;
+        const INK: u32 = 0x336699;
+        let insets = (0..PILL)
+            .map(|row| {
+                let radius = PILL as f32 / 2.;
+                let away = row as f32 + 0.5 - radius;
+                (radius - (radius * radius - away * away).sqrt()) as i32
+            })
+            .collect::<Vec<_>>();
+        let slot = |grown: f32| [PAGE[0], PAGE[1], PAGE[2] + grown, PAGE[3]];
+        let show = |rect: [f32; 4]| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(PaintNativeView::new(
+                page_id,
+                HitboxId::placeholder(),
+                scaled(rect, scale),
+                ContentMask {
+                    bounds: scaled([0., 0., 800., 600.], scale),
+                },
+                Hsla::default(),
+            ));
+            scene.finish();
+            window.draw(&scene);
+            host.pump_until(
+                || rect_in(engine, page, xid) == device(rect, scale),
+                "the page to take its slot",
+            );
+        };
+        let cut = |rect: [f32; 4]| {
+            let [left, top, width, height] = device(rect, scale);
+            let hole = [width / 2 - 40, width / 2 + 40, width, height];
+            let above = height - PILL - 20;
+            shape_page(engine, page, &cut_rows(above, hole, &insets));
+            let at = |x: i32, y: i32| child_at(engine, xid, (left + x) as i16, (top + y) as i16);
+            host.pump_until(
+                || {
+                    at(width / 2 + 30, above + PILL / 2) == x11rb::NONE
+                        && at(width - 2, 2) == container
+                },
+                "the hole to follow the page",
+            );
+            host.pump_for(Duration::from_millis(20));
+        };
+        let attributes = xproto::ChangeWindowAttributesAux::new;
+        let listens = engine
+            .get_window_attributes(page)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .your_event_mask;
+        engine
+            .change_window_attributes(
+                page,
+                &attributes()
+                    .event_mask(listens | xproto::EventMask::EXPOSURE)
+                    .bit_gravity(xproto::Gravity::NORTH_WEST),
+            )
+            .unwrap();
+        let ink = engine.generate_id().unwrap();
+        engine
+            .create_gc(ink, page, &xproto::CreateGCAux::new().foreground(INK))
+            .unwrap();
+        let paint = || {
+            let whole = x11_rect([0, 0, 2000, 2000]);
+            engine.poly_fill_rectangle(page, ink, &[whole]).unwrap();
+            engine.sync().unwrap();
+        };
+        let [_, _, width, height] = device(PAGE, scale);
+        let shown = || {
+            let pixel = engine
+                .get_image(
+                    xproto::ImageFormat::Z_PIXMAP,
+                    page,
+                    (width * 3 / 4) as i16,
+                    (height / 3) as i16,
+                    1,
+                    1,
+                    u32::MAX,
+                )
+                .unwrap()
+                .reply()
+                .expect("the page is on screen")
+                .data;
+            u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0])
+        };
+        let wiped = || {
+            paint();
+            engine.clear_area(false, page, 0, 0, 0, 0).unwrap();
+            engine.sync().unwrap();
+            shown() != INK
+        };
+
+        show(slot(0.));
+        assert!(wiped(), "a page without a hole has a background");
+        cut(slot(0.));
+        paint();
+        for grown in [9., 30., 52.] {
+            show(slot(grown));
+            cut(slot(grown));
+            assert_eq!(
+                shown(),
+                INK,
+                "a page {grown} wider keeps its picture beside the hole"
+            );
+        }
+        assert!(!wiped(), "nothing wipes a page with a hole");
+
+        window.draw(&Scene::default());
+        host.pump_until(|| !is_viewable(engine, page), "the page to hide");
+        host.pump_for(Duration::from_millis(50));
+        let under = engine.generate_id().unwrap();
+        engine
+            .create_gc(
+                under,
+                xid,
+                &xproto::CreateGCAux::new().foreground(0xFF00_0000 | INK),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        let whole = x11_rect([0, 0, 2000, 2000]);
+        engine.poly_fill_rectangle(xid, under, &[whole]).unwrap();
+        engine.map_window(container).unwrap().check().unwrap();
+        assert_ne!(
+            shown(),
+            INK,
+            "a page that hid with its hole open comes back over what was on screen"
+        );
+        engine.unmap_window(container).unwrap().check().unwrap();
+        engine.free_gc(under).unwrap();
+        unshape_page(engine, page);
+        host.pump_for(Duration::from_millis(20));
+        show(slot(0.));
+        assert!(wiped(), "a page that was hidden has its background again");
+        cut(slot(0.));
+        assert!(!wiped(), "a new hole keeps the picture again");
+        unshape_page(engine, page);
+        host.pump_for(Duration::from_millis(50));
+        assert!(wiped(), "a closed hole gives the background back");
+
+        engine.free_gc(ink).unwrap();
+        engine
+            .change_window_attributes(
+                page,
+                &attributes()
+                    .event_mask(listens)
+                    .bit_gravity(xproto::Gravity::BIT_FORGET),
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        window.draw(&scene_with_page(page_id, scale));
+        host.pump_for(Duration::from_millis(20));
+        engine_events(engine);
+    }
+
+    fn a_page_with_a_hole_comes_back_with_its_window_on_a_background(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        const INK: u32 = 0x336699;
+        let (window, xid) = open_window(platform, 64);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let scale = window.scale_factor();
+        let page = create_page(engine);
+        let id = NativeViewId::for_test(64);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+        window.draw(&scene_with_page(id, scale));
+        host.pump_until(|| is_viewable(engine, page), "the page to show");
+        let [left, top, width, height] = device(PAGE, scale);
+        shape_page(
+            engine,
+            page,
+            &[[0, 0, width, height - 40], [0, height - 20, width, 20]],
+        );
+        host.pump_until(
+            || child_at(engine, xid, (left + 5) as i16, (top + height - 30) as i16) == x11rb::NONE,
+            "the hole to open",
+        );
+        host.pump_for(Duration::from_millis(20));
+
+        let brush = |target: xproto::Window| {
+            let ink = engine.generate_id().unwrap();
+            engine
+                .create_gc(ink, target, &xproto::CreateGCAux::new().foreground(INK))
+                .unwrap()
+                .check()
+                .unwrap();
+            ink
+        };
+        let whole = x11_rect([0, 0, 2000, 2000]);
+        let on_page = brush(page);
+        let shown = || {
+            let pixel = engine
+                .get_image(
+                    xproto::ImageFormat::Z_PIXMAP,
+                    page,
+                    (width / 2) as i16,
+                    (height / 3) as i16,
+                    1,
+                    1,
+                    u32::MAX,
+                )
+                .unwrap()
+                .reply()
+                .expect("the page is on screen")
+                .data;
+            u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0])
+        };
+        let keeps_its_picture = || {
+            engine.poly_fill_rectangle(page, on_page, &[whole]).unwrap();
+            engine.clear_area(false, page, 0, 0, 0, 0).unwrap();
+            engine.sync().unwrap();
+            shown() == INK
+        };
+        assert!(
+            keeps_its_picture(),
+            "a shown page with a hole keeps its picture"
+        );
+
+        engine.unmap_window(xid).unwrap().check().unwrap();
+        host.pump_until(|| !is_viewable(engine, page), "the window to go away");
+        host.pump_for(Duration::from_millis(50));
+        let root = engine.setup().roots[0].root;
+        let on_root = brush(root);
+        engine.poly_fill_rectangle(root, on_root, &[whole]).unwrap();
+        engine.map_window(xid).unwrap().check().unwrap();
+        assert_ne!(
+            shown(),
+            INK,
+            "a page comes back with its window over what was on screen"
+        );
+        host.pump_for(Duration::from_millis(50));
+        assert!(
+            keeps_its_picture(),
+            "a page keeps its picture again once its window is back"
+        );
+
+        engine.free_gc(on_page).unwrap();
+        engine.free_gc(on_root).unwrap();
+        engine.clear_area(false, root, 0, 0, 0, 0).unwrap();
+        drop(attachment);
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+        engine.destroy_window(page).unwrap();
+        engine.sync().unwrap();
     }
 
     fn x11_rect([x, y, width, height]: [i32; 4]) -> xproto::Rectangle {
@@ -3272,6 +3547,94 @@ mod linux_host {
         redirect(xproto::EventMask::NO_EVENT);
         focus_window(host, engine, root);
         drop(third);
+        host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_window_opened_by_a_press_tells_the_window_manager_when_it_was(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let root = engine.setup().roots[0].root;
+        let user_time = atom(engine, b"_NET_WM_USER_TIME");
+        let opened_at = |id, focus, kind| {
+            let params = WindowParams {
+                focus,
+                kind,
+                ..window_params()
+            };
+            let (_window, xid) = open_window_with(platform, id, params);
+            engine.sync().unwrap();
+            let cookie = engine
+                .get_property(false, xid, user_time, xproto::AtomEnum::CARDINAL, 0, 1)
+                .unwrap();
+            cookie.reply().unwrap().value32().and_then(|mut v| v.next())
+        };
+        let (_settings, settings) = open_window(platform, 9301);
+        host.pump_for(Duration::from_millis(50));
+        focus_window(host, engine, settings);
+        assert_eq!(opened_at(9302, true, WindowKind::Normal), None);
+
+        let presses =
+            xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::KEY_PRESS);
+        engine.change_window_attributes(settings, &presses).unwrap();
+        engine_events(engine);
+        press_key(engine);
+        host.pump_for(Duration::from_millis(50));
+        let pressed = engine_events(engine)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::KeyPress(press) => Some(press.time),
+                _ => None,
+            });
+        assert!(pressed.is_some(), "the focused window heard the key");
+        for (id, kind) in (9303..).zip([WindowKind::Normal, WindowKind::Floating]) {
+            assert_eq!(opened_at(id, true, kind), pressed);
+        }
+        assert_eq!(opened_at(9305, true, WindowKind::PopUp), None);
+        assert_eq!(
+            opened_at(9306, false, WindowKind::Normal),
+            Some(0),
+            "a window opened without focus still asks to be left behind"
+        );
+
+        focus_window(host, engine, root);
+        assert_eq!(opened_at(9307, true, WindowKind::Normal), None);
+        focus_window(host, engine, settings);
+        assert_eq!(
+            opened_at(9308, true, WindowKind::Normal),
+            None,
+            "the keyboard left the window after the press and came back"
+        );
+        click_at(engine, settings, 40, 40);
+        host.pump_for(Duration::from_millis(50));
+        let clicked = opened_at(9309, true, WindowKind::Normal);
+        assert!(
+            clicked.is_some() && clicked != pressed,
+            "a click counts as a press does: {clicked:?}"
+        );
+
+        let (browser, browser_xid) = open_window(platform, 9310);
+        let page = create_page(engine);
+        let id = NativeViewId::for_test(93);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { browser.attach_native_view(id, view) }.expect("a page attaches");
+        browser.draw(&scene_with_page(id, browser.scale_factor()));
+        host.pump_until(|| is_viewable(engine, page), "the page to show");
+        focus_window(host, engine, browser_xid);
+        click_at(engine, browser_xid, 40, 40);
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(
+            opened_at(9311, true, WindowKind::Normal),
+            None,
+            "a window with a page does not hear the presses made in the page"
+        );
+
+        focus_window(host, engine, root);
+        drop(attachment);
+        drop(browser);
+        engine.destroy_window(page).unwrap();
+        engine.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
     }
 

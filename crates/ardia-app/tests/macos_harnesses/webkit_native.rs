@@ -407,6 +407,79 @@ mod macos {
         let _ = wait(10, || content_rules::state()["loading"].is_null());
     }
 
+    fn processor_seconds(process: u32) -> Option<f64> {
+        let told = std::process::Command::new("/bin/ps")
+            .args(["-o", "cputime=", "-p", &process.to_string()])
+            .output()
+            .ok()?;
+        let told = String::from_utf8(told.stdout).ok()?;
+        told.trim().split(':').try_fold(0.0, |total, part| {
+            Some(total * 60.0 + part.replace(',', ".").parse::<f64>().ok()?)
+        })
+    }
+
+    fn a_helper_ends_with_ardia_in_the_middle_of_a_list(run: &mut Run, _base: &str) {
+        use std::os::unix::process::CommandExt;
+        let store = std::env::temp_dir()
+            .join(format!("ardia-webkit-native-{}", std::process::id()))
+            .join("orphan")
+            .join("Store");
+        let _ = std::fs::create_dir_all(&store);
+        let rules: Vec<String> = (0..60_000)
+            .map(|n| {
+                format!(
+                    r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"host{n}[a-z]+/path{n}"}}}}"#
+                )
+            })
+            .collect();
+        let json = format!("[{}]", rules.join(","));
+        let ended = std::env::current_exe()
+            .and_then(|program| {
+                std::process::Command::new(program)
+                    .arg0("ardia-content-rules")
+                    .arg(&store)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+            })
+            .and_then(|mut helper| {
+                let missing = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+                let mut requests = helper.stdin.take().ok_or_else(missing)?;
+                let mut answers = helper.stdout.take().ok_or_else(missing)?;
+                let mut ready = [0; 2];
+                answers.read_exact(&mut ready)?;
+                for text in ["orphan", json.as_str()] {
+                    requests.write_all(&(text.len() as u64).to_le_bytes())?;
+                    requests.write_all(text.as_bytes())?;
+                }
+                let sent = processor_seconds(helper.id()).ok_or_else(missing)?;
+                let compiling = wait(60, || {
+                    processor_seconds(helper.id()).is_some_and(|now| now >= sent + 0.1)
+                });
+                drop(requests);
+                let gone = wait(10, || {
+                    helper.try_wait().is_ok_and(|status| status.is_some())
+                });
+                if !gone {
+                    let _ = helper.kill();
+                }
+                let mut answered = Vec::new();
+                answers.read_to_end(&mut answered)?;
+                let left_in_order = helper.wait()?.success();
+                Ok(ready == *b"R\x01" && compiling && gone && answered.is_empty() && left_in_order)
+            });
+        let left = std::fs::read_dir(&store).map_or(0, |files| {
+            files
+                .flatten()
+                .filter(|file| file.file_name().to_string_lossy().contains("orphan"))
+                .count()
+        });
+        run.check(
+            "a helper ends with Ardia in the middle of a list and leaves no list behind",
+            ended.is_ok_and(|ended| ended) && left == 0,
+        );
+    }
+
     fn quitting_while_the_helper_works_counts_as_no_crash(run: &mut Run, _base: &str) {
         let settled = wait(20, || {
             let rules = content_rules::state();
@@ -1343,6 +1416,116 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let text: Option<Retained<NSString>> =
                 url.and_then(|url| msg_send![&*url, absoluteString]);
             text.map_or_else(String::new, |text| text.to_string())
+        }
+    }
+
+    fn history_entry(web: &WKWebView, place: isize) -> Option<Retained<AnyObject>> {
+        unsafe {
+            let list: Retained<AnyObject> = msg_send![web, backForwardList];
+            msg_send![&*list, itemAtIndex: place]
+        }
+    }
+
+    fn a_history_step_over_a_running_load_keeps_its_place(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        type StepBy = fn(&TabId, &WKWebView);
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-history-step");
+        let opened = page::open(spec(&tab, format!("{base}/strict"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        let settled_on = |path: &str| {
+            !services::page_loading(&tab)
+                && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
+        };
+        let ready = opened && window.is_some() && wait(20, || settled_on("/strict"));
+        let arrives = |path: &str, go: &dyn Fn()| {
+            let before = page::document_count(&tab);
+            go();
+            wait(10, || {
+                page::document_count(&tab) > before && settled_on(path)
+            })
+        };
+        let other_site = format!("http://localhost:{}/pending", server.port);
+        let steps: [(&str, bool, StepBy); 5] = [
+            ("Back", false, |tab, _| page::go_back(tab)),
+            ("Forward", true, |tab, _| page::go_forward(tab)),
+            ("a swipe back", false, |_, web| {
+                let _: Option<Retained<AnyObject>> = unsafe { msg_send![web, goBack] };
+            }),
+            ("a swipe forward", true, |_, web| {
+                let _: Option<Retained<AnyObject>> = unsafe { msg_send![web, goForward] };
+            }),
+            ("a page's own step back", false, |tab, _| {
+                page::evaluate(tab, "history.back()", Box::new(|_| {}));
+            }),
+        ];
+        for (name, forward, step) in steps {
+            let (first, second) = ("/restored-held", "/theme");
+            let mut placed =
+                ready && arrives(first, &|| page::load(&tab, &format!("{base}{first}")));
+            placed &= arrives(second, &|| page::load(&tab, &format!("{base}{second}")));
+            if forward {
+                placed &= arrives(first, &|| page::go_back(&tab));
+            }
+            let web = page::web_of(&tab).expect("an open page");
+            let target = history_entry(&web, if forward { 1 } else { -1 });
+            let path = if forward { second } else { first };
+            page::load(&tab, &other_site);
+            let running = wait(10, || server.pending.lock().is_ok_and(|p| p.is_some()));
+            if let Ok(mut requests) = server.requests.lock() {
+                requests.remove(path);
+            }
+            let on_target = || {
+                target.is_some()
+                    && history_entry(&web, 0).as_ref().map(Retained::as_ptr)
+                        == target.as_ref().map(Retained::as_ptr)
+            };
+            let before = event_count(&seen);
+            let came = arrives(path, &|| step(&tab, &web));
+            let kept = came && wait(5, || on_target() && settled_on(path));
+            pump(Duration::from_millis(200));
+            let kept = kept && on_target() && settled_on(path);
+            if !kept {
+                eprintln!("{name}: came={came}, {}", load_state(&tab));
+            }
+            run.check(
+                &format!("{name} over a load from another site keeps the page's place in history"),
+                placed && running && kept,
+            );
+            let reported = seen.lock().is_ok_and(|events| {
+                let mut commits = events
+                    .iter()
+                    .skip(before)
+                    .filter_map(|(_, event)| match event {
+                        WebKitEvent::Committed { url, .. } => Some(url.ends_with(path)),
+                        _ => None,
+                    });
+                commits.next() == Some(true) && commits.all(|right| right)
+            });
+            run.check(
+                &format!(
+                    "{name} over a running load reports only the address of the page it shows"
+                ),
+                reported,
+            );
+            if name == "Back" {
+                run.check(
+                    "Back over a running load shows an uncached page without asking for it again",
+                    kept && !requested(server, path),
+                );
+                run.check(
+                    "Forward after that goes to the page that was left",
+                    arrives(second, &|| page::go_forward(&tab)),
+                );
+            }
+            drop(server.pending.lock().expect("pending request").take());
+        }
+        page::close(&tab);
+        if let Some(window) = window {
+            let _: () = unsafe { msg_send![&*window, close] };
         }
     }
 
@@ -2670,8 +2853,10 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         helpers_that_keep_dying_leave_the_next_start_free_to_compile(base),
         quitting_while_the_helper_works_counts_as_no_crash(base),
         a_page_left_on_screen_leaves_its_reopened_tab_alone(base),
+        a_helper_ends_with_ardia_in_the_middle_of_a_list(base),
         theme_removals_resample_the_page(base),
         an_early_stop_ends_only_the_load_it_was_pressed_for(base, server),
+        a_history_step_over_a_running_load_keeps_its_place(base, server),
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(base, server),
         webkit_switch_frame_follows_native_visibility(base),
         worker_opener_follows_native_visibility(base),
