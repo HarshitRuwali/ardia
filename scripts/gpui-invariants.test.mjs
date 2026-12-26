@@ -675,7 +675,10 @@ test("Linux hands a window move to the window manager only after a held drag pas
   const waylandClient = production(read(`${linux}/linux/wayland/client.rs`));
   assert.match(waylandClient, /state\.fast_move_gate\.pressed\(/);
   assert.match(waylandClient, /if button == MouseButton::Left && button_state == wl_pointer::ButtonState::Released\s*\{\s*state\.fast_move_gate\.released\(\);\s*state\.fast_move_press = None;\s*\}\s*if state\.mouse_focused_window\.is_none\(\)/, "a left release disarms the gate even over a native view");
-  assert.match(waylandClient, /wl_pointer::Event::Leave \{ \.\. \} => \{\s*drop\(state\);\s*this\.pointer_left\(\);\s*\}/);
+  assert.match(waylandClient, /wl_pointer::Event::Leave \{ \.\. \} => \{\s*drop\(state\);\s*this\.pointer_left_surface\(\);\s*\}/);
+  assert.match(waylandClient, /state\.held_pointer\.left\(held\)\s*\};\s*if exits \{\s*self\.pointer_left\(\);\s*\}/, "leaving with no button held ends at once");
+  assert.match(waylandClient, /state\.held_pointer\.batch_ended\(\)\)\s*\{\s*self\.pointer_left\(\);\s*\}/, "a held button that left and entered nothing, as when the compositor takes over a move, ends with its batch");
+  assert.match(waylandClient, /Enter::ExitThenFresh => self\.pointer_left\(\),/, "a held button that enters another window ends first");
   const pointerLeft = block(waylandClient, /fn pointer_left\(&self\) \{([\s\S]*?)\n    \}/, "WaylandClientStatePtr::pointer_left");
   assert.match(pointerLeft, /state\.fast_move_gate\.released\(\);\s*state\.fast_move_press = None;/, "leaving the surface, or losing the seat's pointer, drops a pending move");
   assert.match(read("crates/ardia-ui/src/sidebar/header/press_to_drag.rs"), /super::move_window_after_drag\(window\);/, "PressToDrag starts its move only after its own drag, so it must not be gated a second time in another coordinate space");
@@ -4035,12 +4038,18 @@ function guardsMadeTooEarly(text, elsewhere = []) {
   });
 }
 
+const gpuiRustPaths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "third_party/gpui/*.rs"], { cwd: root, encoding: "utf8" })
+  .split("\0").filter((path) => path && existsSync(join(root, path)));
+
 test("then_some never makes a value that cleans up when it is dropped (#16332)", () => {
-  const gpuiRustPaths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "third_party/gpui/*.rs"], { cwd: root, encoding: "utf8" })
-    .split("\0").filter((path) => path && existsSync(join(root, path)));
   assert.ok(gpuiRustPaths.length > 0);
   const early = guardsMadeTooEarlyIn([...crateRustPaths, ...gpuiRustPaths].map((path) => ({ path, text: read(path) })));
   assert.deepEqual(early, [], "then_some makes its value before it checks, so a refused one still runs its cleanup: return None first");
+});
+
+test("nothing unloads a keyboard layout, because Windows shares them between programs (#17201)", () => {
+  const unloading = [...crateRustPaths, ...gpuiRustPaths].filter((path) => /\bUnloadKeyboardLayout\b/.test(withoutComments(read(path))));
+  assert.deepEqual(unloading, [], "leave the layout loaded: another test program may be typing with it");
 });
 
 test("the early guard check follows a guard into the other files of its crate", () => {
@@ -6654,6 +6663,43 @@ test("only a worker asks the battery driver for the power state", () => {
   assert.equal(broken("crates/ardia-app/src/telemetry_events.rs", "crate::system_state::current_for(false)", "crate::system_state::read()").length, 1);
 });
 
+test("WebKit parses content rule lists in the helper process, never on the app's main thread", () => {
+  const folder = "crates/ardia-webkit/src";
+  const compile = /compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler|compileContentRuleListForIdentifier:/g;
+  const problems = (changed = {}) => {
+    const text = (path) => changed[path] ?? production(read(path));
+    const compiling = text(`${folder}/content_rules/mac/compiling.rs`);
+    const found = [];
+    for (const path of rust(folder)) {
+      const calls = [...text(path).matchAll(compile)].length;
+      const allowed = { [`${folder}/content_rules/mac/compiling.rs`]: 1, [`${folder}/site_settings/macos.rs`]: 1 }[path] ?? 0;
+      if (calls !== allowed) found.push(`${path} compiles ${calls} times, not ${allowed}`);
+    }
+    if (!/fn compile_here\([^{]*\{\s*unsafe \{\s*store\.compileContentRuleList/.test(compiling)) found.push("compile_here holds the one call");
+    if ([...compiling.matchAll(/\bcompile_here\(/g)].length !== 5) found.push("a new caller of compile_here");
+    if (!/let Some\(helper\) = &self\.helper else \{\s*return compile_here\(/.test(compiling)) found.push("without a folder to share, the app compiles");
+    if (!/Outcome::Unavailable\(json\) => compile_here\(/.test(compiling)) found.push("without a helper, the app compiles");
+    if (/Outcome::(Stored\(\w+\)|Refused\(\w+\)|Ended) => compile_here\(/.test(compiling)) found.push("a list the helper answered compiles again in the app");
+    if (!/fn look_up_stored\([\s\S]*?Err\(problem\) => \{\s*log::warn!\([^;]*;\s*compile_here\(&store, &name, &json, answer\);\s*\}/.test(compiling)) found.push("a stored list that doesn't load compiles again, it never counts as refused");
+    if (!/Some\(Failure::Ended\)\) \{\s*compile_again\(rulesets\.to_vec\(\), wanted\);\s*return;/.test(compiling)) found.push("after a helper that died, another one tries, up to the guard's limit");
+    if (!/Err\(Failure::Ended\) => return self\.step_again\(\),/.test(text(`${folder}/content_rules/mac/isolation.rs`))) found.push("a helper that died never counts against the person's own filters");
+    const main = text("crates/ardia-app/src/main.rs");
+    if (!/fn main\(\) \{\s*ardia_app::enter_pty_if_requested\(\);\s*ardia_app::enter_content_rules_if_requested\(\);\s*let code = ardia_app::run\(/.test(main)) found.push("the helper starts before Ardia does");
+    return found;
+  };
+  assert.deepEqual(problems(), []);
+  const compiling = `${folder}/content_rules/mac/compiling.rs`;
+  const source = production(read(compiling));
+  for (const [path, text] of [
+    [compiling, source.replace("Outcome::Ended => answer(Err(Failure::Ended)),", "Outcome::Ended => compile_here(&store, &name, \"\", answer),")],
+    [compiling, source.replace("compile_again(rulesets.to_vec(), wanted);", "")],
+    [compiling, source.replace("compile_here(&store, &name, &json, answer);\n        }", "answer(Err(problem));\n        }")],
+    [`${folder}/content_rules/mac/isolation.rs`, production(read(`${folder}/content_rules/mac/isolation.rs`)).replace("Err(Failure::Ended) => return self.step_again(),", "Err(Failure::Ended) => false,")],
+    [`${folder}/content_rules/mac.rs`, `${production(read(`${folder}/content_rules/mac.rs`))}\nfn again() { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(None, None, None); }\n`],
+    ["crates/ardia-app/src/main.rs", production(read("crates/ardia-app/src/main.rs")).replace("    ardia_app::enter_content_rules_if_requested();\n", "")],
+  ]) assert.notDeepEqual(problems({ [path]: text }), [], path);
+});
+
 test("every parking queue the watchdog ages holds an ardia_profile gate for each waiter", () => {
   const holds = [
     ["crates/ardia-ui/src/omnibox/index.rs", "OmniboxIndex", /pending\.held\.get_or_insert_with\(\|\| hold\(Gate::OmniboxIndex\)\);/],
@@ -7542,4 +7588,20 @@ test("X11 key presses say whether they are repeats", () => {
     const hears = source.match(/EventMask::KEY_PRESS\b/g) ?? [];
     assert.equal((source.match(/EventMask::KEYMAP_STATE\b/g) ?? []).length, hears.length, `${file}: a window that hears keys must hear which are down, or a lost release makes the next press a repeat`);
   }
+});
+
+test("a Wayland drag stays with its window until the button is released (#17098)", () => {
+  const client = production(read(waylandClient));
+  const window = production(read("third_party/gpui/gpui_linux/src/linux/wayland/window.rs"));
+  const leave = block(client, /wl_pointer::Event::Leave \{ \.\. \} => \{([\s\S]*?)\n            \}/, "the pointer's Leave");
+  assert.match(leave, /this\.pointer_left_surface\(\);/, "GNOME 49 and newer send Leave in the middle of a drag, so it can't end the drag by itself");
+  assert.doesNotMatch(leave, /pointer_left\(\)/);
+  assert.match(client, /state\.button_pressed = Some\(button\);\s*if let Some\(window\) = &state\.mouse_focused_window \{\s*window\.keep_pointer\(true\);/, "a press takes the pointer over the window's pages");
+  assert.equal([...client.matchAll(/\.keep_pointer\(false\)/g)].length, 3, "a release, an exit and a fresh Enter each give the pages their input back");
+  assert.match(window, /if !keeps_pointer \{\s*apply_input_region\(/, "a frame drawn during a drag leaves the pages out of the pointer's way");
+  assert.match(client, /if state\.held_pointer\.ignores_button\(\s*button_state == wl_pointer::ButtonState::Released\s*&& linux_button_to_gpui\(button\) == state\.button_pressed,\s*\) => \{\}/, "over a page, only the release of the button that drags ends the drag");
+  assert.match(client, /state\.page_pointer = page;\s*state\.dragged_over_page\(local\);/, "a drag that enters a page notes where, so a release there isn't sent to where the pointer left the window");
+  assert.match(client, /wl_pointer::Event::Motion \{[^}]*\} if state\.held_pointer\.over_page\(\) => \{\s*state\.dragged_over_page\(/, "and so does each move over it");
+  assert.match(client, /if let Some\(position\) = page\.window_position\(\) \{\s*self\.mouse_location = Some\(position\);/);
+  assert.match(client, /let page = client\.borrow_mut\(\)\.page_pointer\.take\(\);\s*self\.pointer_left\(\);\s*client\.borrow_mut\(\)\.page_pointer = page;/, "a release over a page keeps the page and the place on it for the next press");
 });
