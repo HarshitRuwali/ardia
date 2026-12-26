@@ -382,19 +382,26 @@ def pack_staged(root, destination=None, version=None, deb=None, appimage=None, r
         tasks.append(('Flatpak', partial(linux_formats.build_flatpak_from_dir, cpu=cpu), (root, flatpak, version)))
     if flatpak_repo is not None:
         tasks.append(('Flatpak repo', partial(linux_formats.export_flatpak_repo_from_dir, cpu=cpu, fast=fast), (root, flatpak_repo, version)))
-    futures = {}
+    built = set()
+    pool = interruptible.Pool(len(tasks))
+
+    def make(path, label, build, build_args):
+        timed(label, build, build_args)
+        built.add(path)
+        if ready_dir is not None:
+            (ready_dir / f'.ready-{label}').touch()
+
     try:
         if len(tasks) == 1:
-            timed(*tasks[0], ready_dir=ready_dir)
+            make(outputs[0], *tasks[0])
         else:
-            with interruptible.Pool(len(tasks), stop=interruptible.stop_children) as pool:
-                for path, task in zip(outputs, tasks):
-                    futures[path] = pool.submit(timed, *task, ready_dir=ready_dir)
-                for future in futures.values():
+            with pool:
+                for future in [pool.submit(make, path, *task) for path, task in zip(outputs, tasks)]:
                     interruptible.result_of(future)
     except KeyboardInterrupt:
+        interruptible.stop_all(pool.working)
         for path in outputs:
-            if path not in futures or not finished(futures[path]):
+            if path not in built:
                 discard(path)
         raise
     return destination or outputs[0]
@@ -406,10 +413,6 @@ def package(output, app_lib, destination=None, content_blocker=None, version=Non
         return pack_staged(root, destination, version, deb, appimage, rpm, flatpak, xz_level, fast, flatpak_repo, cpu=cpu)
 
 
-def finished(future):
-    return future.done() and not future.cancelled() and future.exception() is None
-
-
 def discard(path):
     if path.is_dir():
         shutil.rmtree(path, ignore_errors=True)
@@ -417,12 +420,10 @@ def discard(path):
         path.unlink(missing_ok=True)
 
 
-def timed(label, build, build_args, ready_dir=None):
+def timed(label, build, build_args):
     started = time.monotonic()
     result = build(*build_args)
     print(f'package.py: {label} built in {time.monotonic() - started:.1f}s', file=sys.stderr, flush=True)
-    if ready_dir is not None:
-        (ready_dir / f'.ready-{label}').touch()
     return result
 
 

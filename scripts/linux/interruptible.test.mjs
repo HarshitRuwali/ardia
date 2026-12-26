@@ -43,7 +43,10 @@ def child(*_, half=None, **__):
 
 def builder(*_, **options):
     with tempfile.TemporaryDirectory(dir=scratch):
-        child(**options)
+        try:
+            child(**options)
+        finally:
+            time.sleep(0.6)
 
 
 def slow(*_, **__):
@@ -110,6 +113,17 @@ script.pack_staged(staged, out / "a.tar.xz", "1.0.0", deb=out / "a.deb", appimag
   assert.deepEqual(readdirSync(join(tmp, "out")), ["a.AppImage"]);
 });
 
+test("Ctrl-C the moment a package is marked ready keeps the package", { skip }, async (t) => {
+  const { tmp } = await interrupted(t, `${STAGED}
+class Ready:
+    def __truediv__(self, name):
+        return self
+    def touch(self):
+        raise KeyboardInterrupt
+script.pack_staged(staged, version="1.0.0", appimage=out / "a.AppImage", ready_dir=Ready())`);
+  assert.deepEqual(readdirSync(join(tmp, "out")), ["a.AppImage"]);
+});
+
 test("Ctrl-C while the only package is built stops it and leaves nothing", { skip }, async (t) => {
   const { tmp } = await interrupted(t, `${STAGED}
 script.pack_staged(staged, version="1.0.0", deb=out / "a.deb")`, { wakes: true });
@@ -123,17 +137,23 @@ script.gh_api = child
 script.daily_run_counts(1)`,
   "a builder ignores the first signal": `
 interruptible.STOP_SECONDS = 2
-with interruptible.Pool(1, stop=interruptible.stop_children) as pool:
+with interruptible.Pool(1) as pool:
     interruptible.result_of(pool.submit(subprocess.run, ["sh", "-c", 'trap "" TERM; echo $$ > "$1/$$"; while :; do sleep 0.1; done', "sh", str(busy)]))`,
   "a second Ctrl-C comes while it stops": `
+interruptible.STOP_SECONDS = 2
 def again():
-    time.sleep(1)
+    time.sleep(0.6)
     os.kill(os.getpid(), signal.SIGINT)
 def stubborn():
     threading.Thread(target=again, daemon=True).start()
-    subprocess.run(["sh", "-c", 'trap "" TERM INT; : > "$1/job"; while :; do sleep 0.1; done', "sh", str(busy)])
+    subprocess.run(["sh", "-c", 'trap "" TERM INT; echo $$ > "$1/$$"; while :; do sleep 0.1; done', "sh", str(busy)])
 with interruptible.Pool(1) as pool:
     interruptible.result_of(pool.submit(stubborn))`,
+  "a builder leaves a child behind that ignores the first signal": `
+interruptible.STOP_SECONDS = 2
+(tmp / "stays").write_text('trap "" TERM; echo $$ > "$1/$$"; while :; do sleep 0.1; done')
+with interruptible.Pool(1) as pool:
+    interruptible.result_of(pool.submit(subprocess.run, ["sh", "-c", 'sh "$1" "$2" & wait', "sh", str(tmp / "stays"), str(busy)]))`,
   "a job is still being submitted": `
 class Interrupted(set):
     def add(self, future):
@@ -145,11 +165,13 @@ def falls_back():
         builder()
     except subprocess.CalledProcessError:
         builder(half=scratch / "package")
+pool = interruptible.Pool(2)
+pool.futures = Interrupted()
 try:
-    with interruptible.Pool(2, stop=interruptible.stop_children) as pool:
-        pool.futures = Interrupted()
+    with pool:
         pool.submit(falls_back)
 except KeyboardInterrupt:
+    interruptible.stop_all(pool.working)
     (scratch / "package").unlink(missing_ok=True)
     raise`,
   "audit.py asks GitHub": `
@@ -157,8 +179,8 @@ script = load(".agents/skills/optimize-ci/scripts/audit.py")
 script.gh_api = slow
 script.daily_run_counts(1)`,
   "a pool whose job failed waits for the others": `
-with interruptible.Pool(2, stop=interruptible.stop_children) as pool:
-    pool.submit(builder)
+with interruptible.Pool(2) as pool:
+    pool.submit(child)
     raise ValueError("a job failed")`,
 };
 

@@ -36,9 +36,8 @@ def results_of(futures):
 
 
 class Pool:
-    def __init__(self, workers, stop=None):
+    def __init__(self, workers):
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
-        self.stop = stop
         self.futures = set()
         self.working = set()
 
@@ -63,57 +62,54 @@ class Pool:
         return self
 
     def __exit__(self, kind, error, trace):
-        if kind is not None and issubclass(kind, KeyboardInterrupt):
-            self.abandon()
-            return
+        interrupted = kind is not None and issubclass(kind, KeyboardInterrupt)
         try:
-            for _ in completed(list(self.futures)):
+            for _ in completed([] if interrupted else list(self.futures)):
                 pass
-            self.executor.shutdown()
         except KeyboardInterrupt:
-            self.abandon()
+            interrupted = True
             raise
-
-    def abandon(self):
-        self.executor.shutdown(wait=False, cancel_futures=True)
-        end = time.monotonic() + STOP_SECONDS
-        while self.stop and time.monotonic() < end:
-            self.stop(signal.SIGTERM if time.monotonic() < end - STOP_SECONDS / 2 else signal.SIGKILL)
-            time.sleep(CHECK_SECONDS)
-            if not self.working:
-                return
+        finally:
+            self.executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
 
-def stop_children(number=signal.SIGTERM):
+def processes():
     try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True, timeout=2).stdout
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], stdout=subprocess.PIPE, text=True, timeout=2).stdout
     except (OSError, subprocess.SubprocessError):
-        return False
-    children, ended = {}, set()
-    for pid, parent, state in (line.split(None, 2) for line in listed.splitlines()):
-        children.setdefault(int(parent), []).append(int(pid))
-        if state.startswith("Z"):
-            ended.add(int(pid))
-    tree = [os.getpid()]
-    for parent in tree:
-        tree += children.get(parent, [])
-    found = False
-    for pid in tree[1:]:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, number)
-            found = found or pid not in ended
-    return found
+        return {}
+    rows = (line.split(None, 3) for line in listed.splitlines())
+    return {int(pid): (int(parent), started) for pid, parent, state, started in rows if not state.startswith("Z")}
+
+
+def stop_all(working=()):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    known = set()
+    end = time.monotonic() + STOP_SECONDS
+    while time.monotonic() < end:
+        listed = processes()
+        tree = [os.getpid()]
+        for parent in tree:
+            tree += [pid for pid, (above, _) in listed.items() if above == parent]
+        known.update((pid, listed[pid][1]) for pid in tree[1:])
+        found = False
+        for pid, started in known:
+            if pid in listed and listed[pid][1] == started:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGTERM if time.monotonic() < end - STOP_SECONDS / 2 else signal.SIGKILL)
+                    found = True
+        if not found and not working:
+            return
+        time.sleep(CHECK_SECONDS)
 
 
 def run(main):
     try:
         return main()
     except KeyboardInterrupt:
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        end = time.monotonic() + 2
-        while stop_children() and time.monotonic() < end:
-            time.sleep(CHECK_SECONDS / 4)
+        stop_all()
         sys.stdout.flush()
         sys.stderr.flush()
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         signal.raise_signal(signal.SIGINT)
         sys.exit(130)
