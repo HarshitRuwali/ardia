@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui::{Context, KeyDownEvent, KeyUpEvent, Subscription, Task, Window};
+use gpui::{
+    Context, InteractiveElement, KeyDownEvent, KeyUpEvent, Subscription, Task, Window,
+};
 
 use super::SettingsWindowView;
 use crate::keybindings::CloseWhenReleased;
@@ -19,8 +21,14 @@ struct Closing {
     _release_never_came: Task<()>,
 }
 
+pub(super) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<SettingsWindowView>) -> E {
+    root.capture_key_down(cx.listener(SettingsWindowView::note_key_down))
+        .capture_key_up(cx.listener(SettingsWindowView::key_released))
+        .on_action(cx.listener(SettingsWindowView::close_when_released))
+}
+
 impl SettingsWindowView {
-    pub(super) fn close_when_released(
+    fn close_when_released(
         &mut self,
         _: &CloseWhenReleased,
         window: &mut Window,
@@ -44,7 +52,7 @@ impl SettingsWindowView {
         });
     }
 
-    pub(super) fn note_key_down(
+    fn note_key_down(
         &mut self,
         event: &KeyDownEvent,
         _: &mut Window,
@@ -59,7 +67,7 @@ impl SettingsWindowView {
         }
     }
 
-    pub(super) fn key_released(
+    fn key_released(
         &mut self,
         event: &KeyUpEvent,
         window: &mut Window,

@@ -2713,7 +2713,7 @@ impl SettingsWindowView {
             .capture_any_mouse_down(cx.listener(|view, _: &gpui::MouseDownEvent, _, _| {
                 view.away = false;
             }))
-            .capture_key_down(cx.listener(Self::note_key_down))
+            .map(|root| close_key::listen(root, cx))
             .size_full()
             .relative()
             .flex()
@@ -2724,8 +2724,6 @@ impl SettingsWindowView {
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
             .on_action(cx.listener(Self::on_dismiss))
-            .on_action(cx.listener(Self::close_when_released))
-            .capture_key_up(cx.listener(Self::key_released))
             .when(self.recording.is_some(), |this| {
                 this.capture_any_mouse_down(cx.listener(
                     |view, event: &gpui::MouseDownEvent, _, cx| {
