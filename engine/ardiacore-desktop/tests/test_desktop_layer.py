@@ -1293,6 +1293,7 @@ int main() {
 }
 """)
 
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_each_devtools_window_opens_on_the_panel_picked_for_its_tab(self):
         source = (REPO / 'engine/chromium/src/chrome/browser/ardia/ac_page_commands.cc').read_text()
         start = source.index('static void ShowDevToolsPanelIn(')

@@ -4100,6 +4100,8 @@ void TestDesktopDevToolsPanel() {
     shown(a.get(), ignored);
   }
   assert(sent.empty());
+  shown(a.get(), "DevTools_PanelShown_elements");
+  assert(sent.empty());
   shown(a.get(), "DevTools_PanelShown_console");
   expect("a", true, "console");
   DevToolsWindow::windows[b.get()] = &second;
