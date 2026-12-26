@@ -3614,6 +3614,7 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('leaving_[tab] = {place, contents->second};', forget)
         for keyed_by_handle in ('closing_.erase(app_window)', 'std::erase_if(window_ids_', 'std::erase_if(placed_in_'):
             self.assertIn(keyed_by_handle, forget)
+        self.assertGreater(forget.index('Invalidate();'), forget.index('app_windows_.erase(app_window);'))
         refresh = text[text.index('+  void Refresh() {'):text.index('+  void ScheduleRefresh(')]
         self.assertLess(refresh.index('policy::KeepClosingWindows(announced_, leaving_tabs, after);'),
                         refresh.index('policy::Diff(announced_, after, arrived_);'))

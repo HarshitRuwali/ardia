@@ -924,7 +924,7 @@ new file mode 100644
 index 0000000..64fdc13
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.cc
-@@ -0,0 +1,1566 @@
+@@ -0,0 +1,1567 @@
 +#include "chrome/browser/extensions/ardia_app_windows.h"
 +
 +#include <algorithm>
@@ -1375,6 +1375,7 @@ index 0000000..64fdc13
 +    membership_.Forget(app_window);
 +    app_windows_.erase(app_window);
 +    std::erase(focus_order_, app_window);
++    Invalidate();
 +    ScheduleRefresh(base::TimeDelta());
 +  }
 +
