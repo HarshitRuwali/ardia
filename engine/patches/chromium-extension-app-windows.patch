@@ -1366,7 +1366,7 @@ index 0000000..64fdc13
 +        }
 +      }
 +      std::erase_if(window_ids_, [app_window](const auto& entry) {
-+        return entry.first.app_window == app_window;
++        return entry.first.first == app_window;
 +      });
 +      std::erase_if(placed_in_, [app_window](const auto& entry) {
 +        return entry.second == app_window;
