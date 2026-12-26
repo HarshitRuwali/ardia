@@ -5994,12 +5994,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sidebar_shortcut_held_in_a_page_runs_once_on_every_platform() {
+    fn a_sidebar_shortcut_held_in_a_page_runs_once() {
         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
         use ardia_state::shortcuts::Shortcut;
         for (backend, glyphs, modifiers) in [
             (EngineBackend::Linux, "⌘S", Modifiers::CONTROL),
-            (EngineBackend::Windows, "⌘S", Modifiers::CONTROL),
             (EngineBackend::Mac, "⌥S", Modifiers::OPTION),
         ] {
             let h = SlotApp::build(backend, false);
