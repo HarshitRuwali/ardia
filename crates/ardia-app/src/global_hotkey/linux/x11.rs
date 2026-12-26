@@ -289,7 +289,6 @@ impl X11 {
             log::warn!("the global shortcut thread didn't start: {problem}");
             return None;
         }
-        PAGE_PRESSES.key_is_up();
         Some(X11 {
             connection,
             root,

@@ -32,7 +32,7 @@ impl PagePresses {
     pub fn still_held(&self, engine_says_repeat: bool) -> bool {
         let now = self.key_ups.load(Ordering::Acquire);
         let before = self.at_last_press.swap(now, Ordering::AcqRel);
-        engine_says_repeat && now != 0 && now == before
+        engine_says_repeat && now == before
     }
 }
 
@@ -49,7 +49,8 @@ mod tests {
     #[test]
     fn a_page_press_is_a_repeat_only_while_its_key_was_never_seen_up() {
         let presses = PagePresses::new();
-        assert!(!presses.still_held(true), "nobody watches the key");
+        assert!(!presses.still_held(false));
+        assert!(presses.still_held(true), "nobody watches the key");
         presses.key_is_up();
         assert!(!presses.still_held(false));
         assert!(presses.still_held(true) && presses.still_held(true));
