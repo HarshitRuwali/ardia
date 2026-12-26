@@ -4,6 +4,7 @@ use ardia_state::actions::{Action, GroupPlace, PageUpdate};
 use ardia_state::closed::MAX_CLOSED_TABS;
 use ardia_state::groups;
 use ardia_state::model::{Orientation, TabPin};
+use ardia_state::tabs::PinnedFavicon;
 use ardia_state::windows::WindowKind;
 use ardia_state::{GroupId, IdGen, ProfileId, TabId, WindowId};
 use std::collections::HashSet;
@@ -1086,11 +1087,20 @@ fn one_move_that_removes_more_pages_than_recently_closed_holds_keeps_them_all() 
             moving.push(copy_in(&w, &one));
         }
         moving.extend(urls.iter().map(|url| w.tab_in(&two, &work, url)));
+        for id in &moving {
+            let tab = Arc::make_mut(&mut w.state.tabs).get_mut(id);
+            Arc::make_mut(tab.expect("a tab")).pinned_favicon = Some(Arc::new(PinnedFavicon {
+                host: "old.test".into(),
+                icon: None,
+            }));
+        }
         to_profile(&mut w, moving, &other, true);
         urls.extend((0..pins).map(|i| format!("https://own{i}.test/")));
         let closed = w.state.closed.tabs.iter();
         let listed: HashSet<String> = closed.map(|c| c.tab.url.clone()).collect();
         assert_eq!(listed, urls, "{pins}");
+        let mut closed = w.state.closed.tabs.iter();
+        assert!(closed.all(|c| c.tab.pinned_favicon.is_none()), "{pins}");
     }
 }
 

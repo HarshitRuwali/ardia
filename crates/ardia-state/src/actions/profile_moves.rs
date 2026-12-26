@@ -84,6 +84,7 @@ impl Tx<'_> {
                 let mut page = (**t).clone();
                 page.pin = None;
                 page.pinned_url = None;
+                page.pinned_favicon = None;
                 page.pin_key = None;
                 ClosedTab {
                     tab_id: Some(t.id.clone()).filter(|id| !self.s.tabs.contains_key(id)),
