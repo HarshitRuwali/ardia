@@ -42,18 +42,24 @@ impl ExtensionWindow {
 }
 
 const PENDING_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5);
+const CREATE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 struct PendingDone {
     request: String,
     awaits: Option<ExtensionWindowState>,
     from: Option<ExtensionWindowState>,
     awaits_focus: bool,
+    created: Option<Vec<TabId>>,
     noted: std::time::Instant,
 }
 
 impl PendingDone {
     fn expired(&self, now: std::time::Instant) -> bool {
         now.saturating_duration_since(self.noted) >= PENDING_LIFETIME
+    }
+
+    fn waited_enough(&self, now: std::time::Instant) -> bool {
+        self.created.is_some() && now.saturating_duration_since(self.noted) >= CREATE_WAIT
     }
 
     fn settled_by(&self, look: ExtensionWindowState, focused: bool) -> bool {
@@ -98,6 +104,12 @@ fn engine_tab_order(
         )
         .collect();
     (order, pinned_count)
+}
+
+fn expects_page(state: &BrowserState, tab: &TabId) -> bool {
+    state.tab(tab.as_str()).is_some_and(|tab| {
+        !crate::tab_lifecycle::is_blank_new_tab(tab) && !ardia_ui::pages::is_internal(&tab.url)
+    })
 }
 
 fn saved_look(window: &BrowserWindow) -> ExtensionWindowState {
@@ -149,7 +161,16 @@ impl AppCoordinator {
         request: &str,
         awaits: Option<ExtensionWindowState>,
         awaits_focus: bool,
+        created: Option<Vec<TabId>>,
     ) {
+        if created.is_some() {
+            self.later_under(
+                "ardia-extension-window",
+                crate::counted::token(),
+                CREATE_WAIT,
+                AppCoordinator::sync_extension_windows_now,
+            );
+        }
         let mut bridge = self.bridge.lock();
         let from = bridge.extension_windows.looks.get(window).copied();
         bridge
@@ -162,8 +183,17 @@ impl AppCoordinator {
                 awaits,
                 from,
                 awaits_focus,
+                created,
                 noted: std::time::Instant::now(),
             });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn let_extension_creates_wait_enough(&self) {
+        let mut bridge = self.bridge.lock();
+        for pending in bridge.extension_windows.done.values_mut().flatten() {
+            pending.noted -= CREATE_WAIT;
+        }
     }
 
     pub(crate) fn want_window_look(&self, window: &WindowId, look: ExtensionWindowState) {
@@ -327,7 +357,13 @@ impl AppCoordinator {
                         .into_iter()
                         .flatten()
                         .filter(|pending| {
-                            pending.settled_by(wanted.state, platform_focused.as_ref() == Some(id))
+                            let shown = platform_focused.as_ref() == Some(id);
+                            pending.waited_enough(now)
+                                || pending.settled_by(wanted.state, shown)
+                                    && pending.created.iter().flatten().all(|tab| {
+                                        bridge.tabs.by_left(tab).is_some()
+                                            || !expects_page(state, tab)
+                                    })
                         })
                         .map(|pending| pending.request.clone())
                         .collect();

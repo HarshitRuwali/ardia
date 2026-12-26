@@ -179,7 +179,7 @@ impl AppCoordinator {
             return Err("a Little Ardia window holds only its own tab".into());
         }
         self.move_tabs_into(&window, &tabs, before)?;
-        self.note_extension_request_done(&window, request, None, false);
+        self.note_extension_request_done(&window, request, None, false, None);
         Ok(())
     }
 
@@ -327,7 +327,13 @@ impl AppCoordinator {
             self.want_window_look(&window, look);
         }
         let awaits = awaits.filter(|look| *look != ExtensionWindowState::Minimized);
-        self.note_extension_request_done(&window, request, awaits, wanted.focused);
+        let opened = still_open
+            .window(window.as_str())
+            .map_or_else(Vec::new, |made| {
+                let new = made.tab_ids.iter().filter(|tab| !tabs.contains(tab));
+                new.cloned().collect()
+            });
+        self.note_extension_request_done(&window, request, awaits, wanted.focused, Some(opened));
         Ok(())
     }
 
@@ -399,7 +405,7 @@ impl AppCoordinator {
             self.want_window_look(&window, look);
         }
         let awaits = look.filter(|look| *look != ExtensionWindowState::Minimized);
-        self.note_extension_request_done(&window, request, awaits, focused == Some(true));
+        self.note_extension_request_done(&window, request, awaits, focused == Some(true), None);
         Ok(())
     }
 
