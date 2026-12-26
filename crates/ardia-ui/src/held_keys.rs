@@ -1,7 +1,7 @@
 use ardia_state::commands::Command;
 use gpui::{AnyWindowHandle, App, InputPreference, Subscription};
 
-use crate::keybindings::RunCommand;
+use crate::keybindings::{CloseWhenReleased, RunCommand};
 
 pub fn runs_once_per_press(id: &str) -> bool {
     id == Command::SearchWithLittleArdia.key()
@@ -19,8 +19,13 @@ pub fn ignore_repeats_of_toggles(cx: &mut App) {
             .bindings_for_input(pressed, &event.context_stack);
         let toggles = bindings
             .first()
-            .and_then(|binding| binding.action().as_any().downcast_ref::<RunCommand>())
-            .is_some_and(|run| runs_once_per_press(&run.id));
+            .map(|binding| binding.action().as_any())
+            .is_some_and(|action| {
+                action.is::<CloseWhenReleased>()
+                    || action
+                        .downcast_ref::<RunCommand>()
+                        .is_some_and(|run| runs_once_per_press(&run.id))
+            });
         if toggles {
             cx.stop_propagation();
         }

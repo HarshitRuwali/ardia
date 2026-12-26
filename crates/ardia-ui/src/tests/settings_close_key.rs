@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use ardia_state::settings::SettingsPatch;
-use gpui::{KeyUpEvent, Keystroke, SharedString, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{
+    KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, SharedString, TestAppContext,
+    VisualTestContext, WindowHandle,
+};
 
 use super::support::{OpenWindow, open_settings, send_settings_command as send};
 use crate::mock::MockUiHost;
@@ -34,6 +37,21 @@ impl<'a> Desk<'a> {
         if self.is_open() {
             self.cx.simulate_keystrokes(self.settings.into(), keys);
         }
+    }
+
+    fn held(&mut self, keys: &'static str) {
+        if !self.is_open() {
+            return;
+        }
+        let event = PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse(keys).expect("a key"),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        self.visual(|cx| {
+            let left = cx.update(|window, cx| window.dispatch_event(event, cx).propagate);
+            assert!(!left, "a repeat of {keys} types nothing");
+        });
     }
 
     fn up(&mut self, key: &'static str) {
@@ -96,7 +114,7 @@ fn ctrl_w_closes_settings_when_the_key_comes_up_and_no_tab(cx: &mut TestAppConte
     let tabs = desk.tabs();
     desk.down("ctrl-w");
     for _ in 0..40 {
-        desk.down("ctrl-w");
+        desk.held("ctrl-w");
         assert!(desk.is_open(), "a held key's repeats stay in Settings");
     }
     desk.up("ctrl-w");
@@ -111,7 +129,10 @@ fn ctrl_let_go_first_types_nothing_and_still_closes(cx: &mut TestAppContext) {
     desk.down("d o");
     desk.up("o");
     assert_eq!(desk.query(), "do", "the search field has the keyboard");
-    desk.down("ctrl-w w w w");
+    desk.down("ctrl-w");
+    for _ in 0..3 {
+        desk.held("w");
+    }
     assert_eq!(desk.query(), "do");
     assert!(desk.is_open());
     desk.up("w");
@@ -145,19 +166,34 @@ fn settings_left_with_the_key_down_stays_and_the_next_press_closes_it(cx: &mut T
 }
 
 #[gpui::test]
-fn a_release_that_never_arrives_neither_strands_settings_nor_the_shortcut(cx: &mut TestAppContext) {
+fn a_release_that_never_arrives_closes_nothing_later(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
-    desk.record("closeTab");
-    desk.down("ctrl-w");
-    desk.wait();
     desk.down("ctrl-w");
     for _ in 0..3 {
         desk.cx.executor().advance_clock(LONGEST_REPEAT_DELAY / 2);
-        desk.down("ctrl-w");
-        assert!(desk.is_open(), "each repeat shows the key is still down");
+        desk.held("ctrl-w");
     }
+    desk.up("w");
+    assert!(!desk.is_open(), "each repeat shows the key is still down");
+
+    let mut desk = Desk::new(desk.cx);
+    desk.down("ctrl-w");
     desk.wait();
-    assert!(desk.is_open(), "a lost release closes nothing later");
+    desk.down("a");
+    desk.up("a");
+    assert!(desk.is_open());
+    desk.down("ctrl-w");
+    desk.up("w");
+    assert!(!desk.is_open());
+}
+
+#[gpui::test]
+fn ctrl_w_held_since_another_window_leaves_settings_open(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.held("ctrl-w");
+    desk.held("ctrl-w");
+    desk.up("w");
+    assert!(desk.is_open());
     desk.down("ctrl-w");
     desk.up("w");
     assert!(!desk.is_open());
@@ -175,7 +211,9 @@ fn a_letter_named_differently_without_ctrl_still_closes(cx: &mut TestAppContext)
 fn a_shortcut_recorded_as_ctrl_w_leaves_settings_open_while_held(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.record("closeTab");
-    desk.down("ctrl-w ctrl-w ctrl-w");
+    desk.down("ctrl-w");
+    desk.held("ctrl-w");
+    desk.held("ctrl-w");
     desk.up("w");
     assert!(desk.is_open());
     desk.settings.read_view(desk.cx, |view, _| {
@@ -191,7 +229,9 @@ fn searching_shortcuts_by_ctrl_w_leaves_settings_open_while_held(cx: &mut TestAp
     let mut desk = Desk::new(cx);
     send(desk.cx, desk.settings, "keyboardShortcuts");
     super::support::click_selector(desk.cx, desk.settings.into(), "shortcuts-key-search");
-    desk.down("ctrl-w ctrl-w ctrl-w");
+    desk.down("ctrl-w");
+    desk.held("ctrl-w");
+    desk.held("ctrl-w");
     desk.up("w");
     assert!(desk.is_open());
     let found = desk
@@ -219,6 +259,7 @@ fn a_changed_or_removed_close_tab_shortcut_counts_in_settings(cx: &mut TestAppCo
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     CloseKey,
+    CloseKeyRepeat,
     OtherKey,
     OtherKeyUp,
     KeyUp,
@@ -227,8 +268,9 @@ enum Step {
     Record,
 }
 
-const STEPS: [Step; 7] = [
+const STEPS: [Step; 8] = [
     Step::CloseKey,
+    Step::CloseKeyRepeat,
     Step::OtherKey,
     Step::OtherKeyUp,
     Step::KeyUp,
@@ -237,17 +279,9 @@ const STEPS: [Step; 7] = [
     Step::Record,
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Held {
-    #[default]
-    Nothing,
-    Recorded,
-    Closing,
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct Expected {
-    held: Held,
+    closing: bool,
     recording: bool,
     other_key_down: bool,
     closed: bool,
@@ -256,23 +290,14 @@ struct Expected {
 impl Expected {
     fn follow(&mut self, step: Step) {
         match step {
-            Step::CloseKey if self.recording => {
-                self.recording = false;
-                self.held = Held::Recorded;
-            }
-            Step::CloseKey if self.held == Held::Nothing => self.held = Held::Closing,
-            Step::CloseKey => {}
-            Step::OtherKey => self.other_key_down |= self.held != Held::Closing,
+            Step::CloseKey | Step::CloseKeyRepeat if self.recording => self.recording = false,
+            Step::CloseKey => self.closing = true,
+            Step::CloseKeyRepeat => {}
+            Step::OtherKey => self.other_key_down |= !self.closing,
             Step::OtherKeyUp if self.other_key_down => self.other_key_down = false,
-            Step::OtherKeyUp | Step::KeyUp => {
-                self.closed = std::mem::take(&mut self.held) == Held::Closing;
-            }
-            Step::Leave => *self = Expected::default(),
-            Step::Wait if self.held != Held::Nothing => {
-                self.held = Held::Nothing;
-                self.other_key_down = false;
-            }
-            Step::Wait => {}
+            Step::OtherKeyUp | Step::KeyUp => self.closed = std::mem::take(&mut self.closing),
+            Step::Wait if !self.closing => {}
+            Step::Leave | Step::Wait => *self = Expected::default(),
             Step::Record => self.recording = true,
         }
     }
@@ -296,11 +321,12 @@ fn every_order_of_keys_recording_and_leaving_closes_settings_at_the_right_step(
         let mut taken = Vec::new();
         for place in 0..LENGTH {
             let step = STEPS[case / STEPS.len().pow(place) % STEPS.len()];
-            if expected.closed || (step == Step::Record && expected.held == Held::Closing) {
+            if expected.closed || (step == Step::Record && expected.closing) {
                 break;
             }
             match step {
                 Step::CloseKey => desk.down("ctrl-w"),
+                Step::CloseKeyRepeat => desk.held("ctrl-w"),
                 Step::OtherKey => desk.down("a"),
                 Step::OtherKeyUp => desk.up("a"),
                 Step::KeyUp => desk.up("w"),
