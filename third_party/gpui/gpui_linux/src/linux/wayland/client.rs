@@ -1773,6 +1773,7 @@ impl WaylandClientStatePtr {
             let Ok(mut state) = client.try_borrow_mut() else {
                 return;
             };
+            state.fast_resent_keys.batch_ended();
             let Some(window) = state.pending_keyboard_leave.take() else {
                 return;
             };
@@ -3636,7 +3637,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             code: keycode.raw(),
                             modifiers,
                             layout: 0,
-                            repeat: repeats,
+                            repeat: false,
                         };
                         gpui::with_native_key(key, || {
                             gpui::dispatch_native_key(repeats, Vec::new(), || {

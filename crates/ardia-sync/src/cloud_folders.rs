@@ -7,6 +7,22 @@ use crate::vault;
 const DROPBOX_INFO_LIMIT: u64 = 64 * 1024;
 const MAX_CANDIDATE_PATH_BYTES: usize = 4096;
 
+fn drivefs_roots(configured: Vec<PathBuf>, default_mount: PathBuf) -> Vec<PathBuf> {
+    let mut roots = configured;
+    roots.retain(|root| may_be_dir(root));
+    if !roots.iter().any(|root| vault::is_dir(root)) && vault::is_dir(&default_mount) {
+        roots.push(default_mount);
+    }
+    roots
+}
+
+fn may_be_dir(path: &Path) -> bool {
+    std::fs::metadata(path).map_or_else(
+        |problem| !vault::contents::nothing_there(&problem),
+        |found| found.is_dir(),
+    )
+}
+
 pub(crate) fn pick_default_sync_folder<F>(roots: &[PathBuf], has_sync_data: F) -> Option<PathBuf>
 where
     F: Fn(&Path) -> std::io::Result<bool>,
@@ -16,7 +32,7 @@ where
     let mut fallback: Option<PathBuf> = None;
     let mut seen: HashSet<String> = HashSet::new();
     for root in roots {
-        if !root.is_absolute() || !vault::is_dir(root) {
+        if !root.is_absolute() || !may_be_dir(root) {
             continue;
         }
         let target = root.join(vault::FOLDER_NAME);
@@ -31,8 +47,8 @@ where
         };
         match has_sync_data(&used) {
             Ok(true) => return Some(used),
-            Ok(false) => {}
-            Err(_) => {
+            Ok(false) if vault::is_dir(root) => {}
+            Ok(false) | Err(_) => {
                 unread.get_or_insert(used);
             }
         }
@@ -190,7 +206,7 @@ pub(crate) fn discover_windows_candidates() -> Vec<PathBuf> {
         push(folder);
     }
     let mut drivefs_found = false;
-    let mut drivefs_configured = false;
+    let mut drivefs_configured = Vec::new();
     for (hive, subkey, value) in [
         (
             windows_registry::LOCAL_MACHINE,
@@ -216,19 +232,13 @@ pub(crate) fn discover_windows_candidates() -> Vec<PathBuf> {
         if let Ok(key) = hive.open(subkey) {
             drivefs_found = true;
             if let Ok(mount) = key.get_string(value) {
-                for root in google_drive_mount_candidates(&mount) {
-                    if vault::is_dir(&root) {
-                        drivefs_configured = true;
-                        push(root);
-                    }
-                }
+                drivefs_configured.extend(google_drive_mount_candidates(&mount));
             }
         }
     }
-    if drivefs_found && !drivefs_configured {
-        let default_mount = PathBuf::from(r"G:\My Drive");
-        if vault::is_dir(&default_mount) {
-            push(default_mount);
+    if drivefs_found {
+        for root in drivefs_roots(drivefs_configured, PathBuf::from(r"G:\My Drive")) {
+            push(root);
         }
     }
     if let Some(profile) = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile) {
@@ -236,11 +246,11 @@ pub(crate) fn discover_windows_candidates() -> Vec<PathBuf> {
             let dir = profile.join(name);
             if name == "Google Drive" {
                 let my_drive = dir.join("My Drive");
-                if vault::is_dir(&my_drive) {
+                if may_be_dir(&my_drive) {
                     push(my_drive);
                 }
             }
-            if vault::is_dir(&dir) {
+            if may_be_dir(&dir) {
                 push(dir);
             }
         }
@@ -315,6 +325,70 @@ mod tests {
                 assert_eq!(pick(true).as_ref(), Some(&readable), "{roots:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_cloud_folder_that_cant_be_looked_up_counts_as_unread_and_a_missing_one_doesnt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (unknown, missing, file, empty) = (
+            tmp.path().join("One\0Drive"),
+            tmp.path().join("Missing"),
+            tmp.path().join("File"),
+            tmp.path().join("Dropbox"),
+        );
+        std::fs::write(&file, b"").unwrap();
+        std::fs::create_dir_all(empty.join(vault::FOLDER_NAME)).unwrap();
+        assert!(
+            std::fs::metadata(&unknown).is_err_and(|p| p.kind() != std::io::ErrorKind::NotFound)
+        );
+        for flip in [false, true] {
+            let pick = |first: &PathBuf, holds_data: bool| {
+                let mut roots = [first.clone(), empty.clone()];
+                if flip {
+                    roots.reverse();
+                }
+                pick_default_sync_folder(&roots, |folder| {
+                    Ok(holds_data && folder.starts_with(&empty))
+                })
+            };
+            let ours = |root: &PathBuf| Some(root.join(vault::FOLDER_NAME));
+            assert_eq!(pick(&unknown, false), ours(&unknown), "flip {flip}");
+            assert_eq!(pick(&unknown, true), ours(&empty), "flip {flip}");
+            for root in [&missing, &file] {
+                assert_eq!(pick(root, false), ours(&empty), "{root:?}, flip {flip}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unreadable_google_drive_mount_never_hides_the_usual_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (unknown, usual, set) = (
+            tmp.path().join("H\0/My Drive"),
+            tmp.path().join("G/My Drive"),
+            tmp.path().join("I/My Drive"),
+        );
+        let missing = tmp.path().join("J/My Drive");
+        std::fs::create_dir_all(usual.join(vault::FOLDER_NAME)).unwrap();
+        std::fs::create_dir_all(&set).unwrap();
+        let roots = |configured: &[&PathBuf]| {
+            drivefs_roots(configured.iter().copied().cloned().collect(), usual.clone())
+        };
+        for (configured, offered) in [
+            (vec![], vec![&usual]),
+            (vec![&missing], vec![&usual]),
+            (vec![&set], vec![&set]),
+            (vec![&unknown, &set], vec![&unknown, &set]),
+            (vec![&unknown], vec![&unknown, &usual]),
+        ] {
+            assert_eq!(roots(&configured).iter().collect::<Vec<_>>(), offered);
+        }
+        let both = roots(&[&unknown]);
+        let pick = |holds_data: bool| {
+            pick_default_sync_folder(&both, |folder| Ok(holds_data && folder.starts_with(&usual)))
+        };
+        assert_eq!(pick(true), Some(usual.join(vault::FOLDER_NAME)));
+        assert_eq!(pick(false), Some(unknown.join(vault::FOLDER_NAME)));
     }
 
     #[test]
