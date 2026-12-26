@@ -431,7 +431,7 @@ impl AppCoordinator {
         ) else {
             return false;
         };
-        if ardia_ui::keybindings::runs_once_per_press(&command)
+        if ardia_ui::held_keys::runs_once_per_press(&command)
             && crate::global_hotkey::page_presses::PAGE_PRESSES.still_held(event.is_repeat)
         {
             return true;
