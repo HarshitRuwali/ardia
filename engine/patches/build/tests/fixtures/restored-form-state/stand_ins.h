@@ -27,7 +27,6 @@
 namespace base {
 using TimeDelta = std::chrono::milliseconds;
 constexpr TimeDelta Milliseconds(int count) { return TimeDelta(count); }
-constexpr TimeDelta Seconds(int count) { return TimeDelta(1000 * count); }
 }
 
 using wtf_size_t = uint32_t;
@@ -190,8 +189,6 @@ template <class T, class... Args>
 T* MakeGarbageCollected(Args&&... args) { return new T(std::forward<Args>(args)...); }
 template <class T>
 T* WrapPersistent(T* pointer) { return pointer; }
-template <class T>
-T* WrapWeakPersistent(T* pointer) { return pointer; }
 template <class T, size_t N = 0>
 using HeapVector = Vector<T>;
 template <class K, class V>
@@ -328,37 +325,17 @@ struct ControlKeyTranslator {
 };
 
 enum class TaskType { kInternalLoading, kInternalDefault };
-template <class C, class... Args>
-std::function<void()> BindOnce(void (C::*method)(Args...), C* target, Args... arguments) {
-  return [=] { (target->*method)(arguments...); };
+template <class C>
+std::function<void()> BindOnce(void (C::*method)(), C* target) {
+  return [=] { (target->*method)(); };
 }
 struct TaskRunner {
   std::vector<std::function<void()>> tasks;
-  std::vector<std::function<void()>> late;
   void PostTask(int, std::function<void()> task) { tasks.push_back(std::move(task)); }
   void PostDelayedTask(int, std::function<void()> task, base::TimeDelta delay) {
-    assert(delay <= base::Milliseconds(100) || delay == base::Seconds(10));
-    (delay > base::Milliseconds(100) ? late : tasks).push_back(std::move(task));
+    assert(delay <= base::Milliseconds(100));
+    tasks.push_back(std::move(task));
   }
-};
-class PageVisibilityObserver;
-struct Page {
-  std::set<PageVisibilityObserver*> observers;
-};
-class PageVisibilityObserver {
- public:
-  explicit PageVisibilityObserver(Page* page) { SetPage(page); }
-  virtual ~PageVisibilityObserver() = default;
-  virtual void PageVisibilityChanged() = 0;
-  virtual void Trace(Visitor*) const {}
-  void SetPage(Page* page) {
-    if (page_) page_->observers.erase(this);
-    page_ = page;
-    if (page_) page_->observers.insert(this);
-  }
-
- private:
-  Page* page_ = nullptr;
 };
 struct DocumentLoader {
   KURL unreachable;
@@ -381,16 +358,12 @@ class Document {
   std::vector<Element*> elements;
   bool finished = false;
   bool active = true;
-  bool visible = true;
   TaskRunner runner;
   TaskRunner reports;
   FormController* form_controller = nullptr;
   FormController& EnsureFormController();
   bool HasFinishedParsing() const { return finished; }
   bool IsActive() const { return active; }
-  bool IsPageVisible() const { return visible; }
-  Page page;
-  Page* GetPage() { return &page; }
   uint64_t DomTreeVersion() const { return elements.size(); }
   TaskRunner* GetTaskRunner(TaskType type) { return type == TaskType::kInternalLoading ? &runner : &reports; }
 };

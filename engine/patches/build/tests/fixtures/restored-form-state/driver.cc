@@ -120,7 +120,6 @@ struct TestPage {
   }
   void RunTasks() { Run(document.runner.tasks); }
   void RunReports() { Run(document.reports.tasks); }
-  void TenSecondsLater() { Run(document.reports.late); }
   void Load() { document.EnsureFormController().RestoreImmediately(); }
   void Changed() {
 #if defined(PATCHED)
@@ -142,11 +141,6 @@ struct TestPage {
     } else {
       fields[i]->ToHTMLElement().focused = true;
     }
-  }
-  void SetVisible(bool visible) {
-    document.visible = visible;
-    const auto observers = document.page.observers;
-    for (PageVisibilityObserver* observer : observers) observer->PageVisibilityChanged();
   }
   void Blur(size_t i) {
     if (IsLate(i)) fields[i]->ToHTMLElement().focused = false;
@@ -197,12 +191,11 @@ struct Model {
   bool restored = false;
   bool defined = false;
   bool loaded = false;
-  bool old = false;
   size_t defined_at = 0;
   std::vector<std::string> values;
   std::vector<bool> edited;
   std::vector<bool> settled;
-  auto Key() const { return std::tie(parsed, finished, restored, defined, loaded, old, defined_at, values, edited, settled); }
+  auto Key() const { return std::tie(parsed, finished, restored, defined, loaded, defined_at, values, edited, settled); }
   bool operator<(const Model& other) const { return Key() < other.Key(); }
 };
 
@@ -254,7 +247,6 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
           case 'f': page.Finish(); break;
           case 'r': page.RunTasks(); break;
           case 'l': page.Load(); break;
-          case 'o': page.TenSecondsLater(); break;
           case 'u': page.User(step.field, "user"); break;
           case 'c': page.User(step.field, ""); break;
           case 's': page.Script(step.field, "script"); break;
@@ -272,7 +264,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
     for (size_t i = 0; i < count; ++i) {
       if (layout.fields[i].is == Is::kNotKept) continue;
       const bool own = model.settled[i] || model.edited[i] || saved[i].empty();
-      const bool gone = !own && late(i) && !model.defined && model.old;
+      const bool gone = !own && late(i) && !model.defined && model.restored;
       want[i] = own ? model.values[i] : gone ? "" : saved[i];
     }
     const std::vector<std::string> got = TestPage(layout, page.Report(), false).Open();
@@ -315,19 +307,12 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
       next.loaded = true;
       go(next, {'l'});
     }
-    if (model.parsed == count && !model.old) {
-      Model next = model;
-      if (model.loaded) {
-        next.old = true;
-        go(next, {'o'});
-      }
-    }
     bool any_late = false;
     for (size_t i = 0; i < count; ++i) any_late |= late(i);
     if (any_late && !model.defined) {
       Model next = model;
       next.defined = true;
-      next.defined_at = model.parsed + model.finished + model.restored + model.old;
+      next.defined_at = model.parsed + model.finished + model.restored + model.loaded;
       for (size_t i = 0; i < model.parsed; ++i) {
         if (late(i)) settle(next, i);
       }
@@ -391,48 +376,7 @@ int main() {
   std::printf("removed-field %d", holds(shorter.kept));
   shorter.Open();
   shorter.RunReports();
-  std::printf(" %d", holds(shorter.kept));
-  shorter.TenSecondsLater();
-  shorter.RunReports();
   std::printf(" %d\n", holds(shorter.kept));
-
-  TestPage typed_one(layouts[0], {});
-  typed_one.Open();
-  typed_one.User(0, "x");
-  TestPage waits(layouts[0], full.Report());
-  waits.ParseNext();
-  waits.Finish();
-  waits.RunTasks();
-  waits.TenSecondsLater();
-  waits.SetVisible(true);
-  waits.TenSecondsLater();
-  waits.RunReports();
-  std::printf("still-loading %d\n", holds(waits.kept));
-  waits.SetVisible(false);
-  waits.Load();
-  waits.TenSecondsLater();
-  waits.Script(0, "changed");
-  waits.RunReports();
-  std::printf("hidden %d", holds(waits.kept));
-  waits.SetVisible(true);
-  waits.Changed();
-  waits.RunReports();
-  std::printf(" shown %d", holds(waits.kept));
-  waits.TenSecondsLater();
-  waits.RunReports();
-  std::printf(" later %d watched %zu\n", holds(waits.kept), waits.document.page.observers.size());
-
-  TestPage frozen(layouts[0], full.Report());
-  frozen.Open();
-  const auto overdue = std::move(frozen.document.reports.late);
-  frozen.document.reports.late.clear();
-  frozen.SetVisible(true);
-  for (const auto& task : overdue) task();
-  frozen.RunReports();
-  std::printf("thawed %d", holds(frozen.kept));
-  frozen.TenSecondsLater();
-  frozen.RunReports();
-  std::printf(" later %d\n", holds(frozen.kept));
 
   const Layout two = {"two", {{""}, {""}}};
   const Layout single = {"single", {{""}}};
@@ -451,71 +395,6 @@ int main() {
   front.RunReports();
   std::printf("replaced [%s] front [%s]\n", TestPage(single, replaced.kept).Open()[0].c_str(),
               TestPage(single, front.kept).Open()[0].c_str());
-
-  int waits_wrong = 0;
-  int waits_checked = 0;
-  for (int sequence = 0; sequence < 5 * 5 * 5 * 5 * 5 * 5 * 5; ++sequence) {
-    TestPage page(layouts[0], full.Report());
-    page.ParseNext();
-    page.Finish();
-    page.RunTasks();
-    std::vector<std::pair<int, std::function<void()>>> waiting;
-    int now = 0;
-    int counted_from = -1;
-    bool loaded = false;
-    bool gave_up = false;
-    for (int step = 0, rest = sequence; step < 7; ++step, rest /= 5) {
-      const int action = rest % 5;
-      if (action == 0 && !loaded) {
-        loaded = true;
-        page.Load();
-        if (page.document.visible) counted_from = now;
-      } else if (action == 1 && page.document.visible) {
-        page.SetVisible(false);
-        counted_from = -1;
-      } else if (action == 2 && !page.document.visible) {
-        page.SetVisible(true);
-        if (loaded) counted_from = now;
-      } else if (action > 2) {
-        now += 5;
-      }
-      auto& late = page.document.reports.late;
-      for (auto& task : late) waiting.push_back({now + 10, std::move(task)});
-      late.clear();
-      const bool frozen = action == 4 && !page.document.visible;
-      for (size_t i = 0; !frozen && i < waiting.size();) {
-        if (waiting[i].first > now) {
-          ++i;
-          continue;
-        }
-        waiting[i].second();
-        waiting.erase(waiting.begin() + i);
-      }
-      gave_up |= counted_from >= 0 && now - counted_from >= 10;
-      ++waits_checked;
-      waits_wrong += holds(page.Report()) != !gave_up;
-    }
-  }
-  std::printf("waits checked=%d wrong=%d\n", waits_checked, waits_wrong);
-
-  TestPage only_load(layouts[0], typed_one.Report());
-  only_load.ParseNext();
-  only_load.Finish();
-  only_load.Load();
-  std::printf("load-first watched %zu\n", only_load.document.page.observers.size());
-
-  Vector<String> changing = typed_one.Report();
-  std::printf("changing-names");
-  for (int turn = 0; turn < 4; ++turn) {
-    const std::string name = "n" + std::to_string(turn);
-    const Layout layout = {"changing", {{name.c_str()}}};
-    TestPage page(layout, changing);
-    page.Open();
-    page.RunReports();
-    changing = page.kept;
-    std::printf(" %zu", changing.size());
-  }
-  std::printf("\n");
 
   const Layout tags = {"tags", {{"w", false, Is::kLateElement}, {"", false, Is::kLateElement}}};
   TestPage both(tags, {});
@@ -582,7 +461,6 @@ int main() {
   TestPage offline(error_page, full.Report());
   offline.document.loader.unreachable.empty = false;
   offline.Open();
-  offline.TenSecondsLater();
   offline.Changed();
   offline.RunReports();
   std::printf("error-page %d %d\n", offline.reports, holds(offline.kept));
@@ -596,7 +474,6 @@ int main() {
 
   TestPage many(layouts[1], first_state(layouts[1]));
   many.Open();
-  std::printf("complete-page watched %zu\n", many.document.page.observers.size());
   many.RunReports();
   std::printf("reports %d", many.reports);
   for (int turn = 0; turn < 2; ++turn) {
