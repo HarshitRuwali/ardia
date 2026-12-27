@@ -30,6 +30,23 @@ gpui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gpui)
 
 
+def remember_checkout_selectors(discover, checkout):
+    found = {}
+
+    def remembered(package, root=checkout, *, platform="macos"):
+        if root != checkout:
+            return discover(package, root, platform=platform)
+        key = package, platform, package in gpui.planner_cfg_helpers().MACOS_FILESYSTEM_CRATES
+        if key not in found:
+            found[key] = discover(package, root, platform=platform)
+        return {target: (set(prefixes), set(tests)) for target, (prefixes, tests) in found[key].items()}
+
+    return remembered
+
+
+gpui.discover_selectors = remember_checkout_selectors(gpui.discover_selectors, gpui.REPO)
+
+
 MISSED_INTERRUPT = """
 import importlib.util, signal, sys, tempfile, threading, time
 from pathlib import Path
@@ -259,8 +276,8 @@ except BaseException as error:
 
 
 ET_EMPTY = SimpleNamespace(iter=lambda tag: [])
-MODULE = re.compile(r"\bmod\s+(\w+)\s*([;{])")
-INCLUDED_SOURCE = re.compile(r"\binclude!\s*\(\s*\"([^\"]+\.rs)\"\s*\)")
+MODULE = re.compile(r"mod(?<!\wmod)\s+(\w+)\s*([;{])")
+INCLUDED_SOURCE = re.compile(r"include!(?<!\winclude!)\s*\(\s*\"([^\"]+\.rs)\"\s*\)")
 
 
 def crate_roots(crate, files):
@@ -9306,7 +9323,12 @@ unused = { path = "unused", optional = true }
                 ensure_rust_toolchain()
             self.assertEqual(os.environ.get("RUSTUP_TOOLCHAIN"), "stable-x86_64-unknown-linux-gnu")
             self.assertEqual(run.call_count, 2)
+            self.assertFalse(Path(run.call_args_list[0].kwargs["cwd"]).resolve().is_relative_to(gpui.REPO), "rustup downloads the pinned toolchain when it lists inside the checkout")
             os.environ.pop("RUSTUP_TOOLCHAIN", None)
+            several = SimpleNamespace(returncode=0, stdout="nightly-x86_64-unknown-linux-gnu\nstable-x86_64-unknown-linux-gnu (active, default)\n")
+            with patch.object(sys.modules[__name__], "run_tool", side_effect=[several, ok_probe]):
+                ensure_rust_toolchain()
+            self.assertEqual(os.environ.pop("RUSTUP_TOOLCHAIN"), "stable-x86_64-unknown-linux-gnu")
             with patch.object(sys.modules[__name__], "run_tool", side_effect=[fake_list, fail_probe, ok_probe]) as run:
                 ensure_rust_toolchain()
             self.assertNotIn("RUSTUP_TOOLCHAIN", os.environ)
@@ -9377,7 +9399,7 @@ def ensure_rust_toolchain():
     rustup = shutil.which("rustup")
     if not rustup:
         return
-    listed = run_tool([rustup, "toolchain", "list"], 60)
+    listed = run_tool([rustup, "toolchain", "list"], 60, cwd=tempfile.gettempdir())
     if listed.returncode != 0:
         return
     toolchains = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
@@ -9389,7 +9411,7 @@ def ensure_rust_toolchain():
             channel = found.group(1)
     if channel and any(tc.split()[0] == channel or tc.split()[0].startswith(f"{channel}-") for tc in toolchains):
         return
-    candidate = next((tc.split()[0] for tc in toolchains if "(default)" in tc), "")
+    candidate = next((tc.split()[0] for tc in toolchains if re.search(r"\(.*\bdefault\)", tc)), "")
     if not candidate and toolchains:
         candidate = toolchains[0].split()[0]
     if candidate:
@@ -9471,16 +9493,22 @@ def run_worker():
         protocol.flush()
 
 
+LONGEST_SCANS = (
+    "DiscoveryTest.test_filesystem_sensitive_tests_run_on_macos_without_another_test_binary",
+    "DiscoveryTest.test_tests_that_read_all_sources_run_on_every_system",
+)
+
+
 def run_parallel(selected_ids=None):
+    from collections import deque
     from concurrent.futures import ThreadPoolExecutor
-    import queue
     import time
 
     started = time.monotonic()
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     class_rank = {"WindowsArchiveTest": 0, "RunnerTest": 1, "DiscoveryTest": 2, "ScopeTest": 3}
     all_ids = iter_test_ids(suite) if selected_ids is None else selected_ids
-    test_ids = sorted(all_ids, key=lambda name: (class_rank.get(name.split(".", 1)[0], 4), name))
+    test_ids = sorted(all_ids, key=lambda name: (name in LONGEST_SCANS, class_rank.get(name.split(".", 1)[0], 4), name))
     workers = min(os.cpu_count() or 1, 8, len(test_ids))
     if workers <= 1:
         if selected_ids is None:
@@ -9491,13 +9519,11 @@ def run_parallel(selected_ids=None):
             )
             sys.exit(0 if result.wasSuccessful() else 1)
         return
-    work = queue.SimpleQueue()
-    for test_id in test_ids:
-        work.put(test_id)
+    work = deque(test_ids)
     results = {}
     lock = threading.Lock()
 
-    def run_pool_worker():
+    def run_pool_worker(take):
         proc = subprocess.Popen(
             [sys.executable, "-IB", __file__, "--worker"],
             stdin=subprocess.PIPE,
@@ -9509,8 +9535,8 @@ def run_parallel(selected_ids=None):
         try:
             while True:
                 try:
-                    test_id = work.get_nowait()
-                except queue.Empty:
+                    test_id = take()
+                except IndexError:
                     break
                 proc.stdin.write(test_id + "\n")
                 proc.stdin.flush()
@@ -9535,7 +9561,7 @@ def run_parallel(selected_ids=None):
                 proc.wait()
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(run_pool_worker) for _ in range(workers)]
+        futures = [pool.submit(run_pool_worker, work.pop if index % 2 else work.popleft) for index in range(workers)]
         for future in futures:
             future.result()
 
