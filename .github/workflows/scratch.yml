@@ -1,0 +1,22 @@
+name: scratch
+on:
+  push:
+    branches: ["scratch/**"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [old, main]
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        env: { CARGO_TERM_COLOR: never, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_PROFILE_TEST_OPT_LEVEL: 1, CARGO_INCREMENTAL: 0 }
+        run: |
+          set +e; cp -r .probe /tmp/p; if [ ${{ matrix.v }} = main ]; then git fetch -q --depth 1 https://github.com/ardia-browser/ardia.git main && git checkout -qf FETCH_HEAD; else git apply -R .probe/fix.patch; fi
+          echo "RESULT ${{ matrix.v }} at $(git rev-parse HEAD)"; cat /tmp/p/probe5.rs >> crates/ardia-state/tests/integration/action_sequences.rs
+          cargo test --locked -p ardia-state --test integration probe_hand -- --nocapture >r.log 2>&1; echo "RESULT exit $? for ${{ matrix.v }}"; grep 'PROBE' r.log | cut -c1-1800 | sed 's/^/RESULT /'; grep -E '^error|panicked' -A9 r.log | head -60 | sed 's/^/RESULT /'
