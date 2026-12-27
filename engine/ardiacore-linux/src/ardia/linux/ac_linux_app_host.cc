@@ -567,6 +567,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_frame_view = &CreateLinuxHostedFrameView;
     g_ardia_linux_before_shutdown = &StopLinuxAppHost;
     g_ardia_linux_defer_quit = []() { return TheHost().DeferQuitIfAsked(); };
+    ardia::SetLinuxQuitAsksAboutDownloads(true);
     g_ardia_linux_automation_window = [](const BrowserWindowInterface* browser) {
       return TheHost().IsAutomationBrowser(browser);
     };
@@ -643,6 +644,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_frame_view = &CreateLinuxHostedFrameView;
     g_ardia_linux_before_shutdown = &StopLinuxAppHost;
     g_ardia_linux_defer_quit = []() { return TheHost().DeferQuitIfAsked(); };
+    ardia::SetLinuxQuitAsksAboutDownloads(true);
     g_ardia_linux_automation_window = [](const BrowserWindowInterface* browser) {
       return TheHost().IsAutomationBrowser(browser);
     };
@@ -3148,6 +3150,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     ardia::desktop::DesktopTabCallReply done = AppValueReply(std::move(reply));
+    LinuxKeepsPausedForSleepQuestion chrome_reasons_only(
+        StringArg(args, "method"));
     if (!ardia::desktop::DispatchDesktopTabCall(
             contents, StringArg(args, "method"), args, done, TabCallHooks())) {
       std::move(done).Run(
@@ -3167,6 +3171,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     ardia::desktop::DesktopTabCallReply done = AppValueReply(std::move(reply));
+    LinuxKeepsPausedForSleepQuestion chrome_reasons_only(StringArg(args, "op"));
     if (!ardia::desktop::DispatchDesktopTabOp(
             contents, StringArg(args, "op"), args, done, TabCallHooks())) {
       std::move(done).Run(

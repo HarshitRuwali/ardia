@@ -387,9 +387,14 @@ impl HotReloader {
         {
             pillars.schedule_sync();
         }
-        started
-            .loaded
-            .changed_since(id, dir, started.found.as_ref())
+        let loaded = &started.loaded;
+        let mut changed = loaded.changed_since(id, dir, started.found.as_ref());
+        if started.official {
+            changed.extend(loaded.changed_since_its_check(dir));
+            changed.sort();
+            changed.dedup();
+        }
+        changed
     }
 
     fn in_turn<T>(&self, id: &str, dir: &Path, read: impl FnOnce() -> T) -> T {
@@ -550,8 +555,12 @@ impl HotReloader {
         self.state.lock().working
     }
 
-    pub fn stop(&self) {
+    pub fn reload_nothing_more(&self) {
         self.stopped.store(true, Ordering::Release);
+    }
+
+    pub fn stop(&self) {
+        self.reload_nothing_more();
         if let Some(watcher) = self.watcher.lock().take() {
             watcher.stop();
         }
