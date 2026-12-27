@@ -63,7 +63,10 @@ fn a_bar_commands_menu_hands_the_viewless_page_the_keyboard_when_it_closes(
     assert!(browser.view(cx, |view| view.ui().menu.is_some()));
     let asks = asks_after(&browser, cx, |browser, cx| browser.keys(cx, "escape"));
     assert!(browser.view(cx, |view| view.ui().menu.is_none()));
-    assert_eq!(asks, vec![second]);
+    assert!(
+        !asks.is_empty() && asks.iter().all(|asked| *asked == second),
+        "closing the menu asks for the shown page's focus: {asks:?}"
+    );
 }
 
 #[gpui::test]

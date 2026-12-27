@@ -1,8 +1,10 @@
 use ardia_state::TabId;
 use gpui::{TestAppContext, point, px};
 
-use super::support::{Browser, bar_open, id_selector};
+use super::support::{Browser, bar_open, id_selector, send_and_park};
 use crate::mock::HostCall;
+use crate::msg::Msg;
+use crate::omnibox::PanelMsg;
 
 pub(super) fn pick_command(browser: &Browser, cx: &mut TestAppContext, title: &str) {
     browser.keys(cx, "cmd-l");
@@ -179,12 +181,24 @@ fn a_host_with_system_menus_shows_the_choices_there_only(cx: &mut TestAppContext
 #[gpui::test]
 fn the_bars_add_menu_opens_once_whichever_host_draws_it(cx: &mut TestAppContext) {
     let (browser, _) = three_tabs(cx);
-    browser.keys(cx, "cmd-l");
-    browser.click(cx, "command-add");
-    assert!(browser.view(cx, |view| view.panel.add_menu.is_some()));
-    browser.keys(cx, "escape");
-    browser.keys(cx, "escape");
-    browser.keys(cx, "cmd-l");
-    assert!(!browser.pick_from_menu(cx, "command-add", None).is_empty());
-    assert!(browser.view(cx, |view| view.panel.add_menu.is_none()));
+    let at = point(px(400.), px(200.));
+    for system_menus in [false, true] {
+        browser.host.set_menu_pick(system_menus.then_some(None));
+        browser.keys(cx, "cmd-l");
+        browser.host.take_calls();
+        send_and_park(&browser, cx, Msg::Panel(PanelMsg::AddMenu(Some(at))));
+        let shown = browser
+            .host
+            .take_calls()
+            .into_iter()
+            .filter(|call| matches!(call, HostCall::ShowMenu(_)))
+            .count();
+        assert_eq!(shown, usize::from(system_menus));
+        assert_eq!(
+            browser.view(cx, |view| view.panel.add_menu),
+            (!system_menus).then_some(at)
+        );
+        send_and_park(&browser, cx, Msg::Panel(PanelMsg::AddMenu(None)));
+        browser.keys(cx, "escape");
+    }
 }
