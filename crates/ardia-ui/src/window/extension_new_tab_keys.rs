@@ -5,6 +5,7 @@ use ardia_state::TabId;
 use gpui::{App, Context, Subscription, Window};
 
 use crate::content::toolbar::shows_extension_new_tab_page;
+use crate::platform::{PlatformCapabilities, PlatformProfile};
 use crate::primitives::text_input::{Edit, InputEvent, SubmitKind, TextInput};
 use crate::window::browser_window::BrowserWindowView;
 
@@ -40,7 +41,7 @@ pub(crate) fn paste_extension_key_on(
     if held.function {
         return false;
     }
-    if platform.is_mac() {
+    if PlatformCapabilities::for_os(platform).mac_text_field_keys() {
         return key.key == "v" && held.platform && !held.control && (!held.alt || held.shift);
     }
     if held.platform || held.alt {
@@ -166,10 +167,7 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let paste = paste_extension_key_on(
-            ardia_state::shortcuts::Platform::current(),
-            &event.keystroke,
-        );
+        let paste = paste_extension_key_on(PlatformProfile::current().platform, &event.keystroke);
         let typed = typeable_extension_key(&event.keystroke);
         if plain_enter(&event.keystroke) && self.extension_paste.holds_pending() {
             if let Some(tab) = self.extension_new_tab_taking_keys(window)
