@@ -765,6 +765,12 @@ fn pages_left_open_by_pins_that_swapped_keys_never_share_a_key() {
                     unpin(&macs[at], home);
                     sync_all(&macs);
                     let when = format!("{pin:?}, {windows} windows, {home} unpinned");
+                    for m in &macs {
+                        let s = m.store.snapshot();
+                        let mut tabs = s.tabs.values();
+                        let pinned = tabs.any(|t| t.pin.is_some() && t.pin_home() == home);
+                        assert!(!pinned, "{when}: {}", m.name);
+                    }
                     assert_no_key_names_two(&macs, &when);
                 }
             }

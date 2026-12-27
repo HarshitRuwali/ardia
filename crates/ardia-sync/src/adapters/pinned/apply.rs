@@ -1036,7 +1036,9 @@ pub fn pinned_state(
                 copy.pinned_url = t.pinned_url.clone();
                 copy.page = TabPage::ASLEEP;
                 Arc::make_mut(&mut s.tabs).insert(copy_id.clone(), Arc::new(copy));
-                free_key(&mut s, &id);
+                if let Some(tab) = tab_mut(&mut s, &id) {
+                    tab.pin_key = Some(new_tab_id().to_string());
+                }
                 if let Some(w) = Arc::make_mut(&mut s.windows).get_mut(&window_id) {
                     Arc::make_mut(w).tab_ids.push(copy_id.clone());
                 }
@@ -1176,6 +1178,51 @@ mod tests {
         assert_eq!(keys.len(), distinct.len(), "{keys:?}");
         assert!(after.tabs[&id].pin.is_none());
         assert_ne!(after.tabs[&id].pin_key(), id.as_str());
+    }
+
+    #[test]
+    fn a_page_whose_pin_joins_a_folder_in_another_window_gets_a_key_of_its_own() {
+        const NEWS: &str = "https://news.example/";
+        let m = crate::tests::mac("folder-elsewhere");
+        let profile = crate::rebase_tests::default_profile();
+        for page in [DOCS, NEWS] {
+            crate::tests::open_win(&m.store, &profile, Some(page));
+        }
+        let mut s = (*m.store.snapshot()).clone();
+        let open = |s: &BrowserState, url: &str| {
+            let tab = s.tabs.values().find(|t| t.url == url).unwrap();
+            (tab.id.clone(), tab.window_id.clone())
+        };
+        let (docs, window) = open(&s, DOCS);
+        let (news, elsewhere) = open(&s, NEWS);
+        assert_ne!(window, elsewhere);
+        let id = GroupId::new("folder");
+        let mut group = TabGroup::new(id.clone(), window, profile, vec![docs.clone()], 0);
+        group.pinned = true;
+        group.name = "Work".into();
+        Arc::make_mut(&mut s.groups).insert(id.clone(), Arc::new(group));
+        let tab = tab_mut(&mut s, news.as_str()).unwrap();
+        tab.pin = Some(TabPin::Row);
+        tab.pinned_url = Some(NEWS.into());
+        let member = |u: &str, pos: &str| json!({"u": u, "ti": "Page", "pos": pos, "g": "folder"});
+        let moved = format!("{PIN_TAB}{news}");
+        let records = [
+            (
+                format!("{PIN_GROUP}{id}"),
+                json!({"n": "Work", "pos": "a0"}),
+            ),
+            (format!("{PIN_TAB}{docs}"), member(DOCS, "a0")),
+            (moved.clone(), member(NEWS, "a1")),
+        ];
+        let after = apply(&s, records, &moved);
+        let inside = &after.groups[&id].tab_ids;
+        assert_eq!(inside.len(), 2);
+        assert!(!inside.contains(&news));
+        let keys: Vec<&str> = after.tabs.values().map(|t| t.pin_key()).collect();
+        let distinct: HashSet<&str> = keys.iter().copied().collect();
+        assert_eq!(keys.len(), distinct.len(), "{keys:?}");
+        assert_eq!(after.tabs[&inside[1]].pin_key(), news.as_str());
+        assert_eq!(after.tabs[&news].window_id, elsewhere);
     }
 
     #[test]

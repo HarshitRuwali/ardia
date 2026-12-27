@@ -1,4 +1,5 @@
 use crate::common::{World, check_invariants, reloaded};
+use ardia_state::BrowserState;
 use ardia_state::actions::{Action, NewTab, Outcome};
 use ardia_state::groups::GroupColor;
 use ardia_state::ids::{ProfileId, TabId, WindowId};
@@ -8,6 +9,7 @@ use ardia_state::saved_layout::{
     SavedLayout,
 };
 use ardia_state::windows::WindowKind;
+use std::sync::Arc;
 
 fn page(site: &str) -> LayoutTab {
     LayoutTab {
@@ -427,6 +429,64 @@ fn a_layout_saved_in_one_window_reuses_the_pins_mirrored_into_another() {
     assert_eq!(pins(&w, &second), mirrored);
     assert_eq!(pins(&w, &first).len(), 1);
     check_invariants(&w.state);
+}
+
+fn saved_pin(site: &str, key: &str) -> LayoutTab {
+    LayoutTab {
+        pin_key: Some(key.to_owned()),
+        ..pinned(site, LayoutPin::Row)
+    }
+}
+
+fn restored_tabs(state: &BrowserState, window: &WindowId, tabs: Vec<LayoutTab>) -> Vec<TabId> {
+    let mut w = World::new();
+    w.state = state.clone();
+    let layout = SavedLayout {
+        tabs,
+        ..SavedLayout::default()
+    };
+    restore(&mut w, window, layout, false).layout.unwrap().tabs
+}
+
+fn set_pin_key(w: &mut World, tab: &TabId, key: &str) {
+    let tabs = Arc::make_mut(&mut w.state.tabs);
+    Arc::make_mut(tabs.get_mut(tab).unwrap()).pin_key = Some(key.to_owned());
+}
+
+#[test]
+fn a_saved_pin_finds_the_pin_with_its_key_before_one_that_only_has_its_id() {
+    let mut w = World::new();
+    let window = w.open();
+    let mail = w.open_tab(&window, "mail.example");
+    w.set_pin(&mail, Some(TabPin::Row));
+    set_pin_key(&mut w, &mail, "moved");
+    let saved_mail = || saved_pin("mail.example", "moved");
+    let saved_news = || saved_pin("news.example", mail.as_str());
+
+    assert_eq!(
+        restored_tabs(&w.state, &window, vec![saved_news()]),
+        std::slice::from_ref(&mail)
+    );
+    let made = restored_tabs(&w.state, &window, vec![saved_news(), saved_mail()]);
+    assert_ne!(made[0], mail);
+    assert_eq!(made[1], mail);
+
+    let news = w.open_tab(&window, "news.example");
+    w.set_pin(&news, Some(TabPin::Row));
+    set_pin_key(&mut w, &news, mail.as_str());
+    let (first, second) = (mail.clone(), news.clone());
+    assert_eq!(
+        restored_tabs(&w.state, &window, vec![saved_news()]),
+        std::slice::from_ref(&second)
+    );
+    assert_eq!(
+        restored_tabs(&w.state, &window, vec![saved_news(), saved_mail()]),
+        [second.clone(), first.clone()]
+    );
+    assert_eq!(
+        restored_tabs(&w.state, &window, vec![saved_mail(), saved_news()]),
+        [first, second]
+    );
 }
 
 #[test]

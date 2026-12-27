@@ -406,6 +406,11 @@ impl Tx<'_> {
         checked: &Checked,
     ) -> Vec<Option<TabId>> {
         let mut taken: HashSet<TabId> = HashSet::new();
+        let saved_keys: HashSet<&str> = layout
+            .tabs
+            .iter()
+            .filter_map(|spec| spec.pin_key.as_deref())
+            .collect();
         layout
             .tabs
             .iter()
@@ -419,17 +424,21 @@ impl Tx<'_> {
                     .pin_key
                     .as_deref()
                     .filter(|k| pinned && !k.is_empty())?;
-                let found = w
-                    .tab_ids
-                    .iter()
-                    .filter(|id| !taken.contains(*id))
-                    .filter_map(|id| self.s.tabs.get(id))
-                    .find(|t| {
-                        t.profile_id == checked.profiles[i]
-                            && !t.live.peek
-                            && (t.pin_key() == key || t.id.as_str() == key)
-                            && self.s.in_pinned_container(t.id.as_str())
-                            && self.s.group_of(t.id.as_str()).is_some() == spec.group.is_some()
+                let fits = |t: &&Arc<Tab>| {
+                    !taken.contains(&t.id)
+                        && t.profile_id == checked.profiles[i]
+                        && !t.live.peek
+                        && self.s.in_pinned_container(t.id.as_str())
+                        && self.s.group_of(t.id.as_str()).is_some() == spec.group.is_some()
+                };
+                let mut pins = w.tab_ids.iter().filter_map(|id| self.s.tabs.get(id));
+                let found = pins
+                    .clone()
+                    .find(|t| t.pin_key() == key && fits(t))
+                    .or_else(|| {
+                        pins.find(|t| {
+                            t.id.as_str() == key && !saved_keys.contains(t.pin_key()) && fits(t)
+                        })
                     })?
                     .id
                     .clone();
