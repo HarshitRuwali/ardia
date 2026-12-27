@@ -6,7 +6,7 @@ use crate::closed::{
 };
 use crate::downloads::Download;
 use crate::groups::{self, FolderLook, GroupColor, TabGroup};
-use crate::history::History;
+use crate::history::{History, HistoryMap};
 use crate::ids::{
     BookmarkId, ContainerId, EntryId, GroupId, IdGen, ProfileId, SplitId, TabId, WindowId,
 };
@@ -383,10 +383,10 @@ impl<'a> Tx<'a> {
         resolve_input(input, &self.s.default_search_engine(profile).url)
     }
 
-    fn history_mut(&mut self, profile: &ProfileId) -> &mut History {
+    fn history_mut(&mut self, profile: &ProfileId) -> (&mut HistoryMap, String) {
         let key = self.s.engine_profile(profile);
         self.out.changes.note(Topics::HISTORY, false);
-        Arc::make_mut(Arc::make_mut(&mut self.s.history).entry(key).or_default())
+        (Arc::make_mut(&mut self.s.history), key)
     }
 
     fn bookmarks_mut(&mut self, profile: &ProfileId) -> &mut BookmarkTree {
