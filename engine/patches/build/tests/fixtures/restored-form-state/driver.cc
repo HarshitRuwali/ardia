@@ -396,6 +396,9 @@ int main() {
   shorter.RunReports();
   std::printf(" %d\n", holds(shorter.kept));
 
+  TestPage typed_one(layouts[0], {});
+  typed_one.Open();
+  typed_one.User(0, "x");
   TestPage waits(layouts[0], full.Report());
   waits.ParseNext();
   waits.Finish();
@@ -448,6 +451,107 @@ int main() {
   front.RunReports();
   std::printf("replaced [%s] front [%s]\n", TestPage(single, replaced.kept).Open()[0].c_str(),
               TestPage(single, front.kept).Open()[0].c_str());
+
+  int waits_wrong = 0;
+  int waits_checked = 0;
+  for (int sequence = 0; sequence < 5 * 5 * 5 * 5 * 5 * 5 * 5; ++sequence) {
+    TestPage page(layouts[0], full.Report());
+    page.ParseNext();
+    page.Finish();
+    page.RunTasks();
+    std::vector<std::pair<int, std::function<void()>>> waiting;
+    int now = 0;
+    int counted_from = -1;
+    bool loaded = false;
+    bool gave_up = false;
+    for (int step = 0, rest = sequence; step < 7; ++step, rest /= 5) {
+      const int action = rest % 5;
+      if (action == 0 && !loaded) {
+        loaded = true;
+        page.Load();
+        if (page.document.visible) counted_from = now;
+      } else if (action == 1 && page.document.visible) {
+        page.SetVisible(false);
+        counted_from = -1;
+      } else if (action == 2 && !page.document.visible) {
+        page.SetVisible(true);
+        if (loaded) counted_from = now;
+      } else if (action > 2) {
+        now += 5;
+      }
+      auto& late = page.document.reports.late;
+      for (auto& task : late) waiting.push_back({now + 10, std::move(task)});
+      late.clear();
+      const bool frozen = action == 4 && !page.document.visible;
+      for (size_t i = 0; !frozen && i < waiting.size();) {
+        if (waiting[i].first > now) {
+          ++i;
+          continue;
+        }
+        waiting[i].second();
+        waiting.erase(waiting.begin() + i);
+      }
+      gave_up |= counted_from >= 0 && now - counted_from >= 10;
+      ++waits_checked;
+      waits_wrong += holds(page.Report()) != !gave_up;
+    }
+  }
+  std::printf("waits checked=%d wrong=%d\n", waits_checked, waits_wrong);
+
+  TestPage only_load(layouts[0], typed_one.Report());
+  only_load.ParseNext();
+  only_load.Finish();
+  only_load.Load();
+  std::printf("load-first watched %zu\n", only_load.document.page.observers.size());
+
+  Vector<String> changing = typed_one.Report();
+  std::printf("changing-names");
+  for (int turn = 0; turn < 4; ++turn) {
+    const std::string name = "n" + std::to_string(turn);
+    const Layout layout = {"changing", {{name.c_str()}}};
+    TestPage page(layout, changing);
+    page.Open();
+    page.RunReports();
+    changing = page.kept;
+    std::printf(" %zu", changing.size());
+  }
+  std::printf("\n");
+
+  const Layout tags = {"tags", {{"w", false, Is::kLateElement}, {"", false, Is::kLateElement}}};
+  TestPage both(tags, {});
+  both.Open();
+  both.User(0, "W");
+  both.User(1, "N");
+  TestPage renamed(tags, both.Report());
+  renamed.ParseNext();
+  renamed.ParseNext();
+  renamed.defined = true;
+  for (size_t i = 0; i < 2; ++i) {
+    renamed.Add(i);
+    renamed.fields[i]->name = AtomicString("");
+    renamed.document.EnsureFormController().RestoreControlStateOnUpgrade(*renamed.fields[i]);
+    renamed.fields[i]->name = AtomicString(tags.fields[i].name);
+  }
+  renamed.Finish();
+  renamed.RunTasks();
+  std::printf("renamed [%s]\n", renamed.Value(0).c_str());
+
+  const Layout owned = {"owned", {{"plain"}, {"w", true, Is::kLateElement}}};
+  TestPage inside(owned, {});
+  inside.Open();
+  inside.User(0, "p");
+  inside.User(1, "W");
+  TestPage moved(owned, inside.Report());
+  moved.ParseNext();
+  moved.ParseNext();
+  moved.defined = true;
+  moved.Add(1);
+  moved.fields[1]->form = nullptr;
+  moved.document.EnsureFormController().RestoreControlStateOnUpgrade(*moved.fields[1]);
+  moved.fields[1]->form = moved.form;
+  moved.Finish();
+  moved.RunTasks();
+  std::printf("moved [%s]\n", moved.Value(1).c_str());
 
   const Layout named = {"named", {{"plain"}, {"w", false, Is::kLateElement}}};
   TestPage typed(named, {});

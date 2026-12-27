@@ -46,7 +46,7 @@ same name during it.
  inline HTMLFormElement* OwnerFormForState(const ListedElement& control) {
    // Assume controls with form attribute have no owners because we restore
    // state during parsing and form owners of such controls might be
-@@ -134,11 +140,13 @@
+@@ -134,11 +140,14 @@
                                                       wtf_size_t& index);
    void SerializeTo(Vector<String>&) const;
    bool IsEmpty() const { return state_for_new_controls_.empty(); }
@@ -56,16 +56,38 @@ same name during it.
                            const FormControlState&);
    FormControlState TakeControlState(const AtomicString& name,
                                      const AtomicString& type);
-+  void AppendAll(const SavedFormState&);
++  bool HasValues() const;
++  void AppendValues(const SavedFormState&);
  
    Vector<String> GetReferencedFilePaths() const;
  
-@@ -228,6 +236,15 @@
+@@ -228,6 +237,36 @@
    return state;
  }
  
-+void SavedFormState::AppendAll(const SavedFormState& other) {
++static bool HasValue(const Deque<FormControlState>& states) {
++  for (const FormControlState& state : states) {
++    if (state.ValueSize()) {
++      return true;
++    }
++  }
++  return false;
++}
++
++bool SavedFormState::HasValues() const {
++  for (const auto& form_control : state_for_new_controls_) {
++    if (HasValue(form_control.value)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void SavedFormState::AppendValues(const SavedFormState& other) {
 +  for (const auto& form_control : other.state_for_new_controls_) {
++    if (!HasValue(form_control.value)) {
++      continue;
++    }
 +    for (const FormControlState& state : form_control.value) {
 +      AppendControlState(form_control.key.GetName(), form_control.key.GetType(),
 +                         state);
@@ -76,7 +98,7 @@ same name during it.
  Vector<String> SavedFormState::GetReferencedFilePaths() const {
    Vector<String> to_return;
    for (const auto& form_control : state_for_new_controls_) {
-@@ -381,6 +398,9 @@
+@@ -381,6 +420,9 @@
    auto* key_generator = MakeGarbageCollected<FormKeyGenerator>();
    std::unique_ptr<SavedFormStateMap> state_map =
        std::make_unique<SavedFormStateMap>();
@@ -86,7 +108,7 @@ same name during it.
    for (auto& control : GetControlList()) {
      DCHECK(control->ToHTMLElement().isConnected());
      if (!control->ShouldSaveAndRestoreFormControlState())
-@@ -389,9 +409,28 @@
+@@ -389,9 +431,28 @@
          state_map->insert(key_generator->FormKey(*control), nullptr);
      if (result.is_new_entry)
        result.stored_value->value = std::make_unique<SavedFormState>();
@@ -106,18 +128,18 @@ same name during it.
 +        control->GetName(), ControlType(*control), state);
 +  }
 +  for (const auto& saved : to_restore) {
-+    if (saved.value->IsEmpty()) {
++    if (!saved.value->HasValues()) {
 +      continue;
 +    }
 +    SavedFormStateMap::AddResult result = state_map->insert(saved.key, nullptr);
 +    if (result.is_new_entry) {
 +      result.stored_value->value = std::make_unique<SavedFormState>();
 +    }
-+    result.stored_value->value->AppendAll(*saved.value);
++    result.stored_value->value->AppendValues(*saved.value);
    }
  
    Vector<String> state_vector;
-@@ -410,7 +449,8 @@
+@@ -410,7 +471,8 @@
  // ----------------------------------------------------------------------------
  
  FormController::FormController(Document& document)
@@ -127,7 +149,7 @@ same name during it.
        document_state_(MakeGarbageCollected<DocumentState>(document)) {}
  
  FormController::~FormController() = default;
-@@ -419,6 +459,8 @@
+@@ -419,6 +481,8 @@
    visitor->Trace(document_);
    visitor->Trace(document_state_);
    visitor->Trace(form_key_generator_);
@@ -136,7 +158,7 @@ same name during it.
    visitor->Trace(last_autofill_invalidation_insertion_point_);
  }
  
-@@ -443,6 +485,24 @@
+@@ -443,6 +507,26 @@
  void FormController::SetStateForNewControls(
      const Vector<String>& state_vector) {
    ControlStatesFromStateVector(state_vector, saved_form_state_map_);
@@ -157,11 +179,13 @@ same name during it.
 +}
 +
 +bool FormController::HasTakenState(const ListedElement& control) const {
-+  return controls_with_taken_state_.Contains(&control);
++  auto taken = controls_with_taken_state_.find(&control);
++  return taken != controls_with_taken_state_.end() &&
++         taken->value == control.GetName();
  }
  
  bool FormController::HasControlStates() const {
-@@ -451,7 +511,7 @@
+@@ -451,7 +535,7 @@
  
  FormControlState FormController::TakeStateForControl(
      const ListedElement& control) {
@@ -170,7 +194,7 @@ same name during it.
      return FormControlState();
    if (!form_key_generator_)
      form_key_generator_ = MakeGarbageCollected<FormKeyGenerator>();
-@@ -459,8 +519,12 @@
+@@ -459,8 +543,12 @@
        saved_form_state_map_.find(form_key_generator_->FormKey(control));
    if (it == saved_form_state_map_.end())
      return FormControlState();
@@ -178,12 +202,12 @@ same name during it.
    FormControlState state =
        it->value->TakeControlState(control.GetName(), ControlType(control));
 +  if (it->value->size() < saved_states) {
-+    controls_with_taken_state_.insert(&control);
++    controls_with_taken_state_.Set(&control, control.GetName());
 +  }
    if (it->value->IsEmpty())
      saved_form_state_map_.erase(it);
    return state;
-@@ -546,6 +610,26 @@
+@@ -546,6 +634,26 @@
    FormControlState state = TakeStateForControl(control);
    if (state.ValueSize() > 0)
      control.RestoreFormControlState(state);
@@ -210,7 +234,7 @@ same name during it.
  }
  
  void FormController::ScheduleRestore() {
-@@ -556,14 +640,37 @@
+@@ -556,14 +664,37 @@
  }
  
  void FormController::RestoreImmediately() {
@@ -249,7 +273,7 @@ same name during it.
    HeapHashSet<Member<HTMLFormElement>> finished_forms;
    EventQueueScope scope;
    // Make a copy of the list because the DOM could be modified during
-@@ -578,6 +685,16 @@
+@@ -578,6 +709,16 @@
        RestoreControlStateIn(*owner);
    }
    did_restore_all_ = true;
@@ -273,7 +297,7 @@ same name during it.
  
  #include "third_party/blink/renderer/core/core_export.h"
 +#include "third_party/blink/renderer/core/page/page_visibility_observer.h"
-+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
  #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
  #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
  #include "third_party/blink/renderer/platform/heap/member.h"
@@ -304,7 +328,7 @@ same name during it.
    void WillDeleteForm(HTMLFormElement*);
    void RestoreControlStateFor(ListedElement&);
    void RestoreControlStateIn(HTMLFormElement&);
-@@ -146,11 +154,19 @@
+@@ -146,11 +154,20 @@
    // A helper for RestoreControlStateFor() and RestoreControlStateIn().
    void RestoreControlStateInternal(ListedElement& control);
    void RestoreAllControlsInDocumentOrder();
@@ -316,7 +340,8 @@ same name during it.
    Member<DocumentState> document_state_;
    SavedFormStateMap saved_form_state_map_;
    Member<FormKeyGenerator> form_key_generator_;
-+  HeapHashSet<WeakMember<const ListedElement>> controls_with_taken_state_;
++  HeapHashMap<WeakMember<const ListedElement>, AtomicString>
++      controls_with_taken_state_;
 +  bool is_restored_page_ = false;
 +  bool is_report_scheduled_ = false;
 +  bool gave_up_on_late_controls_ = false;

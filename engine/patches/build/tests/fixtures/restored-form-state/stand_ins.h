@@ -136,6 +136,12 @@ class HashMap {
     while (it != end() && !(it->key == key)) ++it;
     return it;
   }
+  template <class Key>
+  const_iterator find(const Key& key) const {
+    auto it = begin();
+    while (it != end() && !(it->key == key)) ++it;
+    return it;
+  }
   template <class Translator, class Data>
   iterator Find(const Data& data) {
     auto it = begin();
@@ -196,8 +202,6 @@ class HeapHashSet {
   struct AddResult { bool is_new_entry; };
   template <class Value>
   AddResult insert(Value* value) { return {seen_.insert(value).second}; }
-  bool Contains(const void* value) const { return seen_.contains(value); }
-  void clear() { seen_.clear(); }
 
  private:
   std::set<const void*> seen_;
