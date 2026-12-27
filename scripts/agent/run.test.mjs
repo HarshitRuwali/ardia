@@ -918,6 +918,35 @@ test("a push to CI gives up after 3 minutes without a network", { skip: !canLock
   assert.match(result.stderr, /after 10 tries; CI can't take it\. git said: .*Could not resolve host/);
 });
 
+const workflowCheck = " ! [remote rejected] abc -> agent-check/x (Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required.)\nerror: failed to push some refs to 'https://github.com/a/b.git'";
+
+test("a push to CI waits for GitHub's check of the workflow files, longer than for the network", { skip: !canLock && "needs lockf or flock" }, () => {
+  const { result, pushedAt, dispatched } = runWithPushWrapper(3, workflowCheck);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(pushedAt, [0, 15, 45, 75]);
+  assert.equal(dispatched, true);
+  assert.match(result.stderr, /^run: GitHub ran out of time checking the push for workflow files; trying again in 15s$/m);
+  assert.doesNotMatch(result.stderr, /couldn't reach origin|gh auth refresh/);
+});
+
+test("a push that GitHub's check of the workflow files keeps refusing ends with the cause and the ways out in one line", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const advice = (when) => {
+    const { result, pushedAt, dispatched } = runWithPushWrapper(1000, workflowCheck);
+    assert.equal(result.status, 75, `${when}\n${result.stderr}`);
+    assert.deepEqual(pushedAt, [0, 15, 45, 75, 105, 135, 165], when);
+    assert.equal(dispatched, false, when);
+    assert.match(result.stderr, /after 7 tries; CI can't take it\. git said: .*Unable to determine/, when);
+    return result.stderr.trim().split("\n").at(-1);
+  };
+  const same = advice("the same workflow files as main");
+  assert.match(same, /^run: GitHub ran out of time .*git merge origin\/main, if main's workflow files are newer; .*gh auth refresh -s workflow; or push over SSH$/);
+  const workflows = join(repo, ".github", "workflows");
+  mkdirSync(workflows, { recursive: true });
+  t.after(() => rmSync(join(repo, ".github"), { recursive: true, force: true }));
+  writeFileSync(join(workflows, "a.yml"), "name: a\n");
+  assert.match(advice("other workflow files than main"), /git merge origin\/main, since \.github\/workflows here isn't the same as on origin\/main; /);
+});
+
 test("a push to CI that gets no answer is stopped and tried again", { skip: !canLock && "needs lockf or flock" }, async (t) => {
   const silent = createServer(() => {});
   t.after(() => silent.close());
