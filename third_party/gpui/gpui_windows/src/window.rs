@@ -946,6 +946,7 @@ impl PlatformWindow for WindowsWindow {
             .executor
             .spawn(async move {
                 this.set_window_placement().log_err();
+                let front = window_that_takes_keys(hwnd);
 
                 unsafe {
                     // If the window is minimized, restore it.
@@ -953,9 +954,11 @@ impl PlatformWindow for WindowsWindow {
                         ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
                     }
 
-                    SetActiveWindow(hwnd).ok();
-                    SetFocus(Some(hwnd)).ok();
-                    if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+                    if front == hwnd {
+                        SetActiveWindow(hwnd).ok();
+                        SetFocus(Some(hwnd)).ok();
+                    }
+                    if SetForegroundWindow(front).as_bool() && GetForegroundWindow() == front {
                         return;
                     }
                 }
@@ -991,7 +994,7 @@ impl PlatformWindow for WindowsWindow {
 
                 // todo(windows)
                 // crate `windows 0.56` reports true as Err
-                unsafe { SetForegroundWindow(hwnd).as_bool() };
+                unsafe { SetForegroundWindow(front).as_bool() };
             })
             .detach();
     }
@@ -1280,6 +1283,10 @@ impl PlatformWindow for WindowsWindow {
         view: std::ptr::NonNull<std::ffi::c_void>,
     ) -> Option<Box<dyn std::any::Any>> {
         self.native_views.attach(&self.0, id, view)
+    }
+
+    fn new_external_surface(&self) -> Result<Rc<dyn PlatformExternalSurface>> {
+        Ok(Rc::new(crate::external_surface::CompositionHost::new()?))
     }
 
     fn set_focused_native_view(&self, id: Option<NativeViewId>) {
@@ -2042,6 +2049,17 @@ fn is_cloaked(hwnd: HWND) -> bool {
     .is_ok_and(|()| cloaked != 0)
 }
 
+fn window_that_takes_keys(hwnd: HWND) -> HWND {
+    if unsafe { IsWindowEnabled(hwnd) }.as_bool() {
+        return hwnd;
+    }
+    let dialog = unsafe { GetLastActivePopup(hwnd) };
+    let takes_keys = !dialog.is_invalid()
+        && unsafe { IsWindowVisible(dialog) }.as_bool()
+        && unsafe { IsWindowEnabled(dialog) }.as_bool();
+    if takes_keys { dialog } else { hwnd }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2114,6 +2132,51 @@ mod tests {
             }
         }
         unsafe { DestroyWindow(parent) }.unwrap();
+    }
+
+    #[test]
+    fn a_window_blocked_by_its_dialog_gives_the_keyboard_to_the_dialog() {
+        use super::window_that_takes_keys;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWindow};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SW_HIDE, ShowWindow, WINDOW_EX_STYLE, WS_POPUP,
+            WS_VISIBLE,
+        };
+        use windows::core::w;
+
+        let window = |owner: Option<HWND>| unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("asks"),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                10,
+                10,
+                owner,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let owner = window(None);
+        let dialog = window(Some(owner));
+        unsafe { SetActiveWindow(dialog) }.unwrap();
+        assert_eq!(window_that_takes_keys(owner), owner, "nothing blocks it");
+        let _ = unsafe { EnableWindow(owner, false) };
+        assert_eq!(
+            window_that_takes_keys(owner),
+            dialog,
+            "the dialog blocks it"
+        );
+        let _ = unsafe { ShowWindow(dialog, SW_HIDE) };
+        assert_eq!(window_that_takes_keys(owner), owner, "nobody sees that one");
+        unsafe { DestroyWindow(dialog) }.unwrap();
+        assert_eq!(window_that_takes_keys(owner), owner, "it is gone");
+        unsafe { DestroyWindow(owner) }.unwrap();
     }
 
     #[test]

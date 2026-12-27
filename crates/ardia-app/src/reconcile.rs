@@ -8272,6 +8272,113 @@ mod tests {
         );
     }
 
+    fn create_for_extension(h: &SlotApp, urls: &[&str], focused: bool) -> WindowId {
+        let known = h.app.store().snapshot().window_order.clone();
+        h.engine_sends(
+            "extensionCreateWindow",
+            json!({ "request": "c1", "tabs": [], "urls": urls, "focused": focused, "state": "normal", "type": "normal", "profile": "", "incognito": false }),
+        );
+        let state = h.app.store().snapshot();
+        let made = state.window_order.iter().find(|id| !known.contains(id));
+        made.cloned().expect("a new window")
+    }
+
+    fn create_answers(h: &SlotApp) -> Vec<usize> {
+        let calls = h.transport.calls.lock();
+        calls
+            .iter()
+            .filter(|(verb, args)| verb == "window.op" && args["done"] == json!(["c1"]))
+            .map(|(_, args)| args["tabs"].as_array().expect("tabs is a list").len())
+            .collect()
+    }
+
+    #[test]
+    fn a_window_an_extension_creates_answers_with_the_tabs_it_opened() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let made = create_for_extension(&h, &["https://a.test/", "https://b.test/"], false);
+        attach_window(&h, &made, 0x80);
+        h.pump_all();
+        assert_eq!(create_answers(&h), vec![2]);
+    }
+
+    #[test]
+    fn a_created_window_with_no_page_or_a_closed_tab_answers_at_once() {
+        for (urls, close, tabs) in [
+            (&[][..], false, 0),
+            (&["https://a.test/", "https://b.test/"][..], true, 1),
+        ] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(EngineBackend::Linux, false);
+            h.transport.speaks_v2.store(true, Ordering::Relaxed);
+            h.pump_all();
+            let made = create_for_extension(&h, urls, false);
+            if close {
+                let state = h.app.store().snapshot();
+                let tab = state.window(made.as_str()).unwrap().tab_ids[1].clone();
+                h.app
+                    .dispatch_action(Action::CloseTabs {
+                        tabs: vec![tab],
+                        last_closes_window: false,
+                    })
+                    .unwrap();
+            }
+            attach_window(&h, &made, 0x80);
+            h.pump_all();
+            assert_eq!(create_answers(&h), vec![tabs], "{urls:?}");
+        }
+    }
+
+    #[test]
+    fn a_created_window_does_not_wait_for_the_pins_it_shares() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.app
+            .dispatch_action(Action::PinTabs {
+                tabs: vec![h.tab.clone()],
+                pin: Some(ardia_state::model::TabPin::Row),
+            })
+            .unwrap();
+        h.pump_all();
+        let made = create_for_extension(&h, &["https://a.test/"], false);
+        let state = h.app.store().snapshot();
+        assert_eq!(state.window(made.as_str()).unwrap().tab_ids.len(), 2);
+        attach_window(&h, &made, 0x80);
+        h.pump_all();
+        assert_eq!(create_answers(&h), vec![1]);
+    }
+
+    #[test]
+    fn a_window_that_attaches_late_still_answers_with_its_tabs() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let made = create_for_extension(&h, &["https://a.test/"], false);
+        h.app.let_extension_creates_wait_enough();
+        attach_window(&h, &made, 0x80);
+        h.pump_all();
+        assert_eq!(create_answers(&h), vec![1]);
+    }
+
+    #[test]
+    fn a_create_that_never_gets_focus_still_answers() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let made = create_for_extension(&h, &["https://a.test/"], true);
+        attach_window(&h, &made, 0x80);
+        h.pump_all();
+        assert_eq!(create_answers(&h), Vec::<usize>::new());
+        h.app.let_extension_creates_wait_enough();
+        h.app.sync_extension_windows_now();
+        assert_eq!(create_answers(&h), vec![1]);
+    }
+
     fn attach_window(h: &SlotApp, window: &WindowId, handle: usize) -> EngineWindowId {
         h.app.attach_app_window(
             window,

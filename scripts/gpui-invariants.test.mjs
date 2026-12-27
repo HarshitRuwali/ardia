@@ -1790,7 +1790,9 @@ test("every macOS harness check that stands alone can be run by name", () => {
     assert.deepEqual(lists.filter((list) => !picked.includes(list)), [], `${name}: add the list to run_only, so --only can repeat its checks`);
     assert.deepEqual(lists.filter((list) => !runs(list)), [], `${name}: the full run leaves out this list`);
   };
-  reached("webkit_native", app, "groups", (list) => new RegExp(`\\bin ${list} \\{\\s*group\\(`).test(everything));
+  const parts = matches(app, /\bconst GROUP_PARTS: [^=]+= &\[([\s\S]*?)\];/g).join("");
+  const runsParts = /\bin GROUP_PARTS\b[^{]*\{\s*group\(/.test(everything);
+  reached("webkit_native", app, "groups", (list) => new RegExp(`\\bin ${list} \\{\\s*group\\(`).test(everything) || (runsParts && new RegExp(`\\b${list}\\b`).test(parts)));
   assert.deepEqual(matches(everything, /\b(\w+)\(\s*&mut run(?:,\s*&(?:base|server))*,?\s*\)/g).filter((name) => name !== "group"), [],
     "webkit_native: run the check from a groups! list, so --only can repeat it");
   const attached = withoutComments(read("third_party/gpui/gpui_platform/tests/attached_macos.rs"));
@@ -3575,7 +3577,7 @@ test("smoke scripts never launch in the foreground or touch live profiles or the
 function localPaths(source, path) {
   const repo = /(?:^|[\s"'=`(])((?:\.\/)?(?:scripts|\.github\/(?:workflows|release|actions)|\.claude\/skills)\/[\w./-]+\.(?:mjs|cjs|js|sh|ps1|py|swift|ya?ml|json|plist|html|png|svg|icns))(?=[\s"'\x60;),:|]|$)/gm;
   const paths = matches(source, repo);
-  for (const action of matches(source, /\buses:\s*\.\/([^\s#"']+)/g)) {
+  for (const action of matches(source, /\buses:\s*\.\/(?:\.agent-check-tools\/)?([^\s#"']+)/g)) {
     if (!action.endsWith(".yml") && !action.endsWith(".yaml")) {
       paths.push(existsSync(join(root, action, "action.yaml")) ? `${action}/action.yaml` : `${action}/action.yml`);
     } else {
@@ -7004,7 +7006,7 @@ test("every desktop launch starts profiling and attached loops report their turn
     ? read(path).replace("crate::instance::claim(", "crate::instance::peek(")
     : read(path)), assert.AssertionError);
   assert.throws(() => checkProfiledLaunches((path) => path === `${app}/boot/shutdown.rs`
-    ? read(path).replace(/(\s*crate::profiling::stop\(\);)([\s\S]*?stop_extras\(\);)/, "$2$1")
+    ? read(path).replace(/(\s*crate::profiling::stop\(\);)([\s\S]*?stop_extras_here\(deadline\);)/, "$2$1")
     : read(path)), assert.AssertionError);
   assert.throws(() => checkProfiledLaunches((path) => path === "third_party/gpui/gpui_windows/src/events.rs"
     ? read(path).replace("gpui::main_loop::modal_loop_entered();", "gpui::main_loop::main_loop_waiting();")
@@ -7402,7 +7404,7 @@ test("nothing between the engine and the first window waits for the control pipe
   assert.doesNotMatch(decide, /save_launch|\.save\(|schedule_under/, "deciding on Safe Mode writes nothing");
   const start = plugins.split("pub fn start_in_background(")[1]?.split("\n}\n")[0] ?? "";
   assert.match(start, /thread_under\([\s\S]*if !begin_launch\(&manager, decision\) \{\s*return;\s*\}\s*manager\.start\(\)/, "the launch is saved on the start thread, before any plugin starts");
-  const shutdown = production(read(`${app}/plugins/v3/manager_ops.rs`)).split("pub fn shutdown(")[1]?.split("\n    }\n")[0] ?? "";
+  const shutdown = production(read(`${app}/plugins/v3/manager_ops.rs`)).split("pub fn shutdown_by(")[1]?.split("\n    }\n")[0] ?? "";
   assert.match(shutdown, /self\.clear_launches_by\(deadline\)/, "quitting waits for that save only within its own budget");
   const visible = production(read(`${app}/coordinator/launch.rs`)).split("fn start_plugins_v3(")[1]?.split("\n    }\n")[0] ?? "";
   assert.match(visible, /manager\.hold_until_launch_is_saved\(\);[\s\S]*\.replace\(Arc::clone\(&manager\)\)/, "no plugin can start before the launch is saved, however early the app reaches the manager (#13770)");

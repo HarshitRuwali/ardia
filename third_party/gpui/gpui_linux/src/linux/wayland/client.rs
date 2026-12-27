@@ -263,6 +263,7 @@ pub struct Globals {
     pub single_pixel_buffer:
         Option<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1>,
     pub subcompositor: Option<wl_subcompositor::WlSubcompositor>,
+    pub dmabuf: Option<super::external_surface::DmabufGlobal>,
     pub fractional_scale_manager:
         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
@@ -318,6 +319,7 @@ impl Globals {
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
             single_pixel_buffer: globals.bind(&qh, 1..=1, ()).ok(),
             subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
+            dmabuf: super::external_surface::DmabufGlobal::find(&globals),
             fast_subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
@@ -411,6 +413,7 @@ pub(crate) struct WaylandClientState {
     external_drag: Option<ExternalDrag>,
     click: ClickCount,
     repeat: KeyRepeat,
+    fast_resent_keys: crate::fast::wayland_resent_keys::ResentKeys,
     pub modifiers: Modifiers,
     pub capslock: Capslock,
     axis_source: AxisSource,
@@ -1079,6 +1082,13 @@ pub(super) fn activate_surface(
 /// window to GPUI.
 #[derive(Clone)]
 pub struct WaylandClientStatePtr(Weak<RefCell<WaylandClientState>>);
+
+#[cfg(test)]
+impl WaylandClientStatePtr {
+    pub(super) fn disconnected() -> Self {
+        Self(Weak::new())
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowMoveStart {
@@ -1772,6 +1782,7 @@ impl WaylandClientStatePtr {
             let Ok(mut state) = client.try_borrow_mut() else {
                 return;
             };
+            state.fast_resent_keys.batch_ended();
             let Some(window) = state.pending_keyboard_leave.take() else {
                 return;
             };
@@ -2283,6 +2294,7 @@ impl WaylandConnection {
                 current_keycode: None,
                 target: None,
             },
+            fast_resent_keys: Default::default(),
             modifiers: Modifiers {
                 shift: false,
                 control: false,
@@ -3478,7 +3490,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 key,
                 state: WEnum::Value(key_state),
             } => {
-                if key_state == wl_keyboard::KeyState::Pressed {
+                let pressed = key_state == wl_keyboard::KeyState::Pressed;
+                let repeat_delay = state.repeat.delay;
+                let repeats = state.fast_resent_keys.repeats(
+                    key,
+                    time,
+                    pressed,
+                    Instant::now(),
+                    repeat_delay,
+                );
+                if pressed {
                     let focused_surface = state
                         .keyboard_focused_window
                         .as_ref()
@@ -3522,7 +3543,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 let keymap_state = state.keymap_state.as_ref().unwrap();
 
                 if focused_window.native_keyboard() {
-                    let pressed = key_state == wl_keyboard::KeyState::Pressed;
                     let keystroke = (pressed && !plan.modifier)
                         .then(|| keystroke_from_xkb(keymap_state, state.modifiers, keycode));
                     drop(state);
@@ -3628,7 +3648,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             layout: 0,
                             repeat: false,
                         };
-                        gpui::with_native_key(key, || focused_window.handle_input(input));
+                        gpui::with_native_key(key, || {
+                            gpui::dispatch_native_key(repeats, Vec::new(), || {
+                                focused_window.handle_input(input)
+                            })
+                        });
+                        client.borrow_mut().fast_resent_keys.handled(Instant::now());
                         this.start_key_repeat(repeat_id, keycode, RepeatTarget::Window, keystroke);
                     }
                     wl_keyboard::KeyState::Released if !plan.modifier => {
@@ -3638,6 +3663,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
 
                         drop(state);
                         focused_window.handle_input(input);
+                        client.borrow_mut().fast_resent_keys.handled(Instant::now());
                     }
                     _ => {}
                 }

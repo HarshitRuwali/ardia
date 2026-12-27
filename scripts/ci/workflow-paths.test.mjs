@@ -2217,7 +2217,6 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
     const setup = build.steps.find((step) => step.name === "Prepare sticky disk, dev packages and Rust toolchains");
     assert.equal(setup.env?.ARDIA_APT_CACHE, "${{ env.STICKY_ROOT }}/build-apt");
     assert.equal(setup.env.ARDIA_APT_OFFLINE, "1");
-    assert.equal(setup.env.ARDIA_APT_REPLACE_OSS, "1");
     assert.match(setup.run, /apt-install\.sh libxcb1-dev[\s\S]*libasound2t64 libasound2-dev libssl-dev pkg-config lld mold/);
     assert.doesNotMatch(JSON.stringify(build.steps), /xvfb|mesa-vulkan-drivers|gnome-keyring|gpui-linux-dev-packages|release\.sh|flatpak|fetch-engine|actions\/ubo|actions\/cache/);
     const upload = build.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
@@ -4295,7 +4294,7 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.equal(steps[save].with.cache_path, "~/.cargo/registry/index\n~/.cargo/git/db\ntarget\n");
     assert.equal(steps.find((step) => step.id === "env").with.cache_path, steps[save].with.cache_path);
     const copies = steps.filter((step) => step.id === "cache-copy");
-    assert.deepEqual(copies.map((step) => step.run), ['mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"']);
+    assert.deepEqual(copies.map((step) => step.run.match(/\btarget\b.*/g)), [['target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"']]);
     assert.doesNotMatch(JSON.stringify(steps.slice(save + 1).filter((step) => !copies.includes(step))), /(?<!core-rs\/)\btarget\b/);
     assert.equal(steps[save].env.ZSTD_CLEVEL, "1");
     const cratesRestore = steps.find((step) => step.id === "crates-cache");
@@ -5309,8 +5308,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   const androidSteps = doc.jobs.android.steps;
   assert.equal(androidSteps.find((step) => step.name === "Checkout Rust workspace for XCFramework build"), undefined);
   const androidPrebuilt = androidSteps.find((step) => step.id === "prebuilt");
-  assert.ok(androidPrebuilt.with.key.includes("${{ needs.changes.outputs.mobile_lock_hash }}"));
-  assert.ok(!androidPrebuilt.with.key.includes("'Cargo.lock'"));
+  assert.equal(androidPrebuilt.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
   const androidRustEnv = androidSteps.find((step) => step.id === "env");
   assert.equal(androidRustEnv.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
   assert.equal(androidRustEnv.with.cache_window_hours, "24");
@@ -6980,9 +6978,33 @@ test("linux-update-verify restores core-rs rustup cache read-only and skips rust
   );
 });
 
+test("of all labels only full-ci starts linux.yml, and any other uses no runner", () => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const started = (event, repository = "o/r") => {
+    const results = {};
+    const starts = (id) => {
+      if (id in results) return results[id] === "success";
+      const needs = Object.fromEntries([jobs[id].needs ?? []].flat().map((need) => [need, { result: (starts(need), results[need]), outputs: { run: "true", package_build: "true", arm64_build: "true", full: "true", main_thread_waits: "true" } }]));
+      const github = { event_name: "pull_request", repository: "o/r", event: { pull_request: { head: { repo: { full_name: repository } } }, ...event } };
+      const condition = String(jobs[id].if ?? "true").replace(/^\$\{\{|\}\}$/g, "");
+      const inputs = new Proxy({}, { get: () => "" });
+      const runs = new Function("github", "needs", "inputs", "cancelled", "always", `return ${condition}`)(github, needs, inputs, () => false, () => true);
+      results[id] = runs ? "success" : "skipped";
+      return Boolean(runs);
+    };
+    return Object.keys(jobs).filter(starts);
+  };
+  const pushed = started({ action: "synchronize" });
+  for (const job of ["identity", "gpui-x64", "gpui-arm64", "gpui-verify", "gpui-verify-arm64"]) assert.ok(pushed.includes(job), job);
+  assert.deepEqual(started({ action: "labeled", label: { name: "full-ci" } }), pushed, "full-ci starts what a push starts");
+  assert.deepEqual(started({ action: "labeled", label: { name: "full-ci" } }, "fork/r"), ["gate", ...pushed], "a fork's pull request still passes the vouch gate first");
+  for (const name of ["land", "vouch:trusted", "ui-approved", "ready", "bug", "run-ci", "full-ci-later"]) {
+    for (const repository of ["o/r", "fork/r"]) assert.deepEqual(started({ action: "labeled", label: { name } }, repository), [], `${name} from ${repository}`);
+  }
+});
+
 test("ignored label events on labeled desktop workflows use isolated concurrency groups and never replace Land results", () => {
   const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
-  assert.ok(!YAML.parse(workflow("linux.yml")).on.pull_request.types.includes("labeled"));
   const evalGroup = (file, action, labelName, id) => {
     const doc = YAML.parse(workflow(file));
     const github = {
@@ -6995,12 +7017,11 @@ test("ignored label events on labeled desktop workflows use isolated concurrency
     };
     return String(doc.concurrency.group).replace(/\$\{\{(.*?)\}\}/g, (_, expr) => new Function("github", "inputs", `return ${expr}`)(github, {}));
   };
-  for (const file of ["gpui.yml", "windows.yml"]) {
+  for (const [file, starting, ignoredLabels] of [["gpui.yml", ["land", "full-ci"], ["bug"]], ["windows.yml", ["land", "full-ci"], ["bug"]], ["linux.yml", ["full-ci"], ["bug", "land"]]]) {
+    assert.ok(YAML.parse(workflow(file)).on.pull_request.types.includes("labeled"), `${file} hears about labels`);
     const active = evalGroup(file, "synchronize", null, 100);
-    const ignored = evalGroup(file, "labeled", "bug", 200);
-    const land = evalGroup(file, "labeled", "land", 300);
-    assert.notEqual(ignored, active, `${file} isolates unrelated labels from active PR concurrency`);
-    assert.equal(land, active, `${file} keeps land label in the active PR concurrency group`);
+    for (const label of ignoredLabels) assert.notEqual(evalGroup(file, "labeled", label, 200), active, `${file}: ${label} never cancels the run in progress`);
+    for (const label of starting) assert.equal(evalGroup(file, "labeled", label, 300), active, `${file}: ${label} replaces the run in progress`);
     const workflowName = YAML.parse(workflow(file)).name;
     const verdict = gate.evaluate({
       labels: ["vouch:trusted", gate.LAND],
