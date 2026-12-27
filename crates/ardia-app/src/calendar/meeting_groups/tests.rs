@@ -145,15 +145,34 @@ fn a_pinned_meeting_group_stays_and_is_never_asked() {
         assert!(ended.tick(second * 10_000));
     }
     assert_eq!(ended.asked(), 0);
+}
+
+#[test]
+fn an_empty_pinned_meeting_group_stays_and_ends_the_timer() {
+    let ended = Ended::new();
+    ended
+        .store
+        .dispatch(Action::UpdateGroup {
+            group: ended.group.clone(),
+            patch: ardia_state::GroupPatch {
+                pinned: Some(true),
+                ..ardia_state::GroupPatch::default()
+            },
+        })
+        .expect("the group is pinned");
     let tabs = ended.store.snapshot().groups[&ended.group].tab_ids.clone();
     ended
         .store
-        .dispatch(Action::CloseTabs {
-            tabs,
-            last_closes_window: false,
-        })
-        .expect("its tabs close");
-    assert!(ended.tick(HOUR), "an empty pinned group stays too");
+        .dispatch(Action::RemoveFromGroups { tabs })
+        .expect("its tabs leave");
+    assert!(
+        ended.store.snapshot().groups[&ended.group]
+            .tab_ids
+            .is_empty()
+    );
+    assert!(ended.tick(0), "the group stays");
+    assert_eq!(ended.asked(), 0);
+    assert!(ended.hub.live.snapshot().meeting_groups.is_empty());
 }
 
 #[test]
