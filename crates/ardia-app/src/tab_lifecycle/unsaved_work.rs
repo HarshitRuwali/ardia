@@ -75,11 +75,11 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_tab_whose_page_is_live_in_another_window_asks_that_page() {
+    fn a_frozen_copy_of_a_shared_tab_asks_the_tab_that_has_the_page() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(1);
         let store = world.app.store();
-        let tab = world.hidden[0].clone();
+        let holder = world.hidden[0].clone();
         world.app.dispatch_quietly(Action::UpdateSettings {
             patch: SettingsPatch::new().set("shareTabsAcrossWindows", true),
             from_sync: false,
@@ -91,27 +91,36 @@ mod tests {
             frame: None,
         });
         world.pump();
-        let state = store.snapshot();
-        let family = family_key(&state.tabs[&tab]);
-        let copy: TabId = state
-            .tabs
-            .values()
-            .find(|other| other.id != tab && family_key(other) == family)
-            .map(|other| other.id.clone())
-            .expect("the other window lists it too");
-        world
-            .app
-            .dispatch_quietly(Action::ActivateTab { tab: copy.clone() });
-        world.pump();
-        assert!(matches!(
-            &store.snapshot().tabs[&tab].page.kind,
-            PageKind::Frozen { holder } if *holder == copy
-        ));
-        let page = world.engine_tab(&copy);
+        let copy_of = |tab: &TabId| -> TabId {
+            let state = store.snapshot();
+            let family = family_key(&state.tabs[tab]);
+            state
+                .tabs
+                .values()
+                .find(|other| other.id != *tab && family_key(other) == family)
+                .map(|other| other.id.clone())
+                .expect("the other window lists it too")
+        };
+        let copy = copy_of(&holder);
+        for tab in [copy.clone(), copy_of(&world.front)] {
+            world.app.dispatch_quietly(Action::ActivateTab { tab });
+            world.pump();
+        }
+        assert_eq!(
+            store.snapshot().tabs[&copy].page.kind,
+            PageKind::Frozen {
+                holder: holder.clone()
+            }
+        );
+        assert!(world.app.engine_tab(&copy).is_none());
         for (codes, closes) in [(vec![7, 26], false), (vec![100, 7], false), (vec![7], true)] {
-            world.engine.set_soft_keeps(page, codes.clone());
-            let left = world.app.without_unsaved_work(vec![tab.clone()]);
-            assert_eq!(left == vec![tab.clone()], closes, "{codes:?}");
+            world
+                .engine
+                .set_soft_keeps(world.engine_tab(&holder), codes.clone());
+            for tab in [&copy, &holder] {
+                let left = world.app.without_unsaved_work(vec![tab.clone()]);
+                assert_eq!(!left.is_empty(), closes, "{codes:?}");
+            }
         }
     }
 }
