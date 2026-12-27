@@ -555,8 +555,12 @@ impl HotReloader {
         self.state.lock().working
     }
 
-    pub fn stop(&self) {
+    pub fn reload_nothing_more(&self) {
         self.stopped.store(true, Ordering::Release);
+    }
+
+    pub fn stop(&self) {
+        self.reload_nothing_more();
         if let Some(watcher) = self.watcher.lock().take() {
             watcher.stop();
         }
