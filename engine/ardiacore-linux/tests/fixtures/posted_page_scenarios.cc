@@ -187,7 +187,9 @@ class Tab {
     ++at_;
   }
 
-  void Leave() { entries_[at_].cached = document_; }
+  void Leave() {
+    entries_[at_].cached = document_->method_is_post ? nullptr : document_;
+  }
 
   void Load(bool post) {
     document_ = std::make_shared<Document>();
@@ -341,8 +343,6 @@ void APageThatWasPostedBeforeAnyoneWatchedIsKeptFromThenOn() {
   Expect(false, {kPost}, true);
   Expect(false, {kPost, kStartWatching, kPushState}, true);
   Expect(false, {kPost, kStartWatching, kPushState, kVisit}, false);
-  Expect(false, {kPost, kVisit, kStartWatching, kBackFromCache, kPushState},
-         true);
   Expect(false, {kVisit, kPost, kStartWatching, kBackFromCache, kPushState},
          false);
 }
