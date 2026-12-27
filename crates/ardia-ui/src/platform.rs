@@ -62,6 +62,14 @@ pub fn set_native_titlebar_visibility(window: &gpui::Window, visible: bool) {
 #[cfg(not(target_os = "macos"))]
 pub fn set_native_titlebar_visibility(_window: &gpui::Window, _visible: bool) {}
 
+#[cfg(target_os = "macos")]
+pub use ardia_engine::macos::platform::install_background_guard_if_requested;
+
+#[cfg(not(target_os = "macos"))]
+pub fn install_background_guard_if_requested() -> ardia_engine::EngineResult<bool> {
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

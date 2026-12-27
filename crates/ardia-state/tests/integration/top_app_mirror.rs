@@ -2345,3 +2345,66 @@ fn a_step_that_closes_the_window_and_moves_its_top_app_takes_it_from_nobody() {
         check_invariants(&b.s.w.state);
     }
 }
+
+#[test]
+fn a_shared_top_app_dropped_in_another_profiles_pinned_tabs_shows_its_page() {
+    for windows in 2..=3 {
+        for dropped_in in 1..windows {
+            for page in [MAIL, LETTER] {
+                let case = format!("{windows} windows, dropped in {dropped_in}, Work on {page}");
+                let mut s = Shared::new(false, windows);
+                let (home, work) = (s.home.clone(), s.work.clone());
+                let order = s.w.state.window_order.to_vec();
+                for window in &order {
+                    s.w.tab_in(window, &work, NEWS);
+                }
+                let there = &order[dropped_in];
+                for window in order.iter().filter(|window| *window != there) {
+                    let mail = s.page_in(window, &home, MAIL).expect("Mail");
+                    s.w.act(Action::ActivateTab { tab: mail });
+                }
+                let tab = s.page_in(there, &work, MAIL).expect("Work's Mail");
+                s.w.act(Action::ActivateTab { tab });
+                let live = s.w.active(there);
+                let url = Some(page.to_owned());
+                s.w.act(Action::UpdatePage {
+                    tab: live.clone(),
+                    update: PageUpdate {
+                        url,
+                        ..PageUpdate::default()
+                    },
+                });
+                s.w.act(Action::SwitchProfile {
+                    window: there.clone(),
+                    profile: home.clone(),
+                });
+                s.w.act(Action::DropTabsInProfile {
+                    tabs: vec![live.clone()],
+                    profile: home.clone(),
+                    before: None,
+                    lane: ProfileLane::Row,
+                });
+                let front = s.w.active(there);
+                let state = &s.w.state;
+                let shown = &state.tabs[&front];
+                assert_eq!(shown.profile_id, home, "{case}");
+                assert_eq!(shown.pin, Some(TabPin::Row), "{case}");
+                assert!(
+                    shown.page.has_page(),
+                    "{case}: the page is where it was dropped"
+                );
+                let greyed = PageKind::Frozen { holder: front };
+                for window in order.iter().filter(|window| *window != there) {
+                    let other = &state.tabs[&s.w.active(window)];
+                    assert_eq!(other.page.kind, greyed, "{case}: {window}");
+                }
+                let left = &state.tabs[&live];
+                assert!(
+                    left.page.has_page() && left.url == page,
+                    "{case}: Work's page"
+                );
+                check_invariants(state);
+            }
+        }
+    }
+}

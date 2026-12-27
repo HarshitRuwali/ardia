@@ -7311,7 +7311,7 @@ test("typed text reaches a suggestion endpoint only as a SuggestRequest", () => 
   assert.deepEqual(callers, [`${app}/ntp_extras.rs`], "one function talks to the engine's suggestion service");
   assert.match(production(read(callers[0])), /pub fn fetch_search_suggestions\(\s*&self,\s*profile: &ProfileId,\s*request: SuggestRequest,/);
   const type = production(read("crates/ardia-omnibox/src/suggest_request.rs"));
-  assert.match(type, /pub struct SuggestRequest\(String\);/, "the address stays private to the module that checks it");
+  assert.match(type, /pub struct SuggestRequest \{\s*url: String,\s*cookies: bool,\s*\}/, "the address, and whether cookies go with it, stay private to the module that checks it");
   assert.doesNotMatch(type, /pub(?:\([^)]*\))?\s+fn new\b|impl\s+(?:From|FromStr|TryFrom|Deserialize)/, "nothing outside the module builds one from an address");
   assert.doesNotMatch(type, /\bDeserialize\b/);
 });
