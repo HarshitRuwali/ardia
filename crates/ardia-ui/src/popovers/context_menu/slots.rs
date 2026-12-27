@@ -56,6 +56,13 @@ use gpui::{
     anchored, deferred,
 };
 
+pub(super) fn takes_keyboard_focus(target: &MenuTarget) -> bool {
+    matches!(
+        target,
+        MenuTarget::App | MenuTarget::PaneToolbar(_) | MenuTarget::Choices(..)
+    )
+}
+
 pub(super) fn placed_menu(
     c: &Chrome,
     id: SharedString,

@@ -1,5 +1,7 @@
 pub(super) mod groups;
 
+use std::sync::Arc;
+
 use ardia_state::actions::Action;
 use ardia_state::model::Orientation;
 use ardia_state::omnibox::suggest::CommandAction;
@@ -8,8 +10,10 @@ use ardia_state::tabs::Tab;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, ProfileId, TabId};
 
-use crate::msg::Msg;
-use crate::popovers::context_menu::{MenuEntry, MenuItem};
+use crate::msg::{MenuChoices, MenuTarget, Msg};
+use crate::popovers::context_menu::{MenuEntry, MenuItem, show_native};
+use crate::popovers::drawn_anchor;
+use crate::window::browser_window::BrowserWindowView;
 
 pub const MOVE_TAB_TO_PROFILE: &str = "moveTabToProfile:";
 pub const MOVE_TAB_TO_NEW_PROFILE: &str = "moveTabToProfile:new";
@@ -328,6 +332,24 @@ pub(super) fn run_command(
     } else {
         view.run_command(id, window, cx);
     }
+}
+
+pub(crate) fn show_choices(
+    view: &mut BrowserWindowView,
+    entries: Vec<MenuEntry>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<BrowserWindowView>,
+) {
+    let Some(tab) = view.active_tab().filter(|_| !entries.is_empty()) else {
+        return;
+    };
+    if show_native(&view.host, &view.emit, None, &entries, window, cx) {
+        return;
+    }
+    let field = drawn_anchor::bounds(&view.window_id, super::view::FIELD_ANCHOR);
+    let at = field.map_or_else(|| window.mouse_position(), |field| field.bottom_left());
+    let target = MenuTarget::Choices(tab.id.clone(), MenuChoices(Arc::new(entries)));
+    view.handle(Msg::Menu(Some((target, at))), window, cx);
 }
 
 pub fn run(state: &BrowserState, window: &str, id: &str) -> Option<Run> {

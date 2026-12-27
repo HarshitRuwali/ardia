@@ -5,6 +5,7 @@ mod suggestions;
 use crate::chrome_slots;
 use suggestions::suggestion_list;
 
+pub use layout::FIELD_ANCHOR;
 use layout::{Footer, fit_toolbar, snap};
 pub use layout::{field_height, list_room};
 use std::time::Duration;
@@ -35,7 +36,6 @@ use crate::omnibox::pulse::{
 };
 use crate::omnibox::{CommandPanel, PanelKey, PanelMsg, other_open_tabs};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, entries_menu, sections};
-use crate::popovers::drawn_anchor;
 use crate::primitives::controls::{IconButton, PillButton, level_shadow};
 use crate::primitives::favicon::{favicon_of, render_favicon};
 use crate::primitives::icons::{Icon, icon};
@@ -79,7 +79,6 @@ pub const SCOPE_MAX_WIDTH: f32 = 220.0;
 pub const HERO_RADIUS: f32 = ardia_theme::layout::command_bar::NTP_RADIUS;
 pub const HAIRLINE: f32 = crate::primitives::tokens::HAIRLINE;
 pub const HERO_INSET: f32 = 0.5;
-pub const COMMAND_FIELD_ANCHOR: &str = "command-field-row";
 pub fn font_panel() -> f32 {
     crate::primitives::tokens::type_size::body()
 }
@@ -645,13 +644,7 @@ fn body(
         .pl(px(ROW_PAD_X))
         .pr(px(right))
         .gap(px(ROW_GAP))
-        .when(panel.is_some(), |this| {
-            this.child(drawn_anchor::probe(
-                &c.window.id,
-                COMMAND_FIELD_ANCHOR,
-                false,
-            ))
-        })
+        .children(panel.map(|_| layout::field_mark(c)))
         .child(leading_icon(c, variant, panel))
         .when_some(scope, |this, scope| this.child(scope_chip(c, scope, hero)))
         .child(field)

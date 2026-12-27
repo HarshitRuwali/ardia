@@ -776,14 +776,7 @@ pub fn entries_menu_with(
 
 mod slots;
 pub(crate) use slots::customized;
-use slots::placed_menu;
-
-pub fn takes_keyboard_focus(target: &MenuTarget) -> bool {
-    matches!(
-        target,
-        MenuTarget::App | MenuTarget::PaneToolbar(_) | MenuTarget::Choices(..)
-    )
-}
+use slots::{placed_menu, takes_keyboard_focus};
 
 struct CachedMenu {
     window: ardia_state::WindowId,
