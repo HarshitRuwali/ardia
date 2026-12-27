@@ -1434,6 +1434,10 @@ int main() {
   chrome_then_ardia(&hosted, Change::kReplaced, &never_visited, &replaces_never_visited);
   assert(!replaces_never_visited.active);
 
+  WebContents moved_by_an_extension{true, true}, next_in_its_strip;
+  chrome_then_ardia(&hosted, Change::kRemoved, &moved_by_an_extension, &next_in_its_strip);
+  assert(!moved_by_an_extension.active && !next_in_its_strip.active);
+
   WebContents closed_opener{false}, left_behind, left_behind_after_a_visit{false};
   chrome_then_ardia(&hosted, Change::kRemoved, &closed_opener, &left_behind);
   chrome_then_ardia(&hosted, Change::kRemoved, &closed_opener, &left_behind_after_a_visit);
@@ -1453,10 +1457,10 @@ int main() {
 #include <tuple>
 using Change = TabStripModelChange;
 using Mark = performance_manager::PageLiveStateDecorator;
-constexpr int kTabs = 3, kStrips = 2;
+constexpr int kTabs = 3, kStrips = 3, kForeign = 2;
 struct World {
   std::array<std::vector<int>, kStrips> strips;
-  std::array<int, kStrips> selected{-1, -1}, on_screen{-1, -1};
+  std::array<int, kStrips> selected{-1, -1, -1}, on_screen{-1, -1, -1};
   std::array<int, kTabs> shown{-1, -1, -1};
   std::array<bool, kTabs> active{};
   auto key() const { return std::tie(strips, selected, on_screen, shown, active); }
@@ -1468,6 +1472,7 @@ struct Run {
   std::array<Browser, kStrips> browsers;
   DesktopHostCore core;
   explicit Run(const World& from) : world(from) {
+    core.foreign.insert(&browsers[kForeign]);
     for (int tab = 0; tab < kTabs; ++tab) {
       pages[tab].active = world.active[tab];
       if (world.shown[tab] >= 0) pages[tab].shown = world.shown[tab] == 1;
@@ -1497,18 +1502,23 @@ struct Run {
     world.strips[strip].push_back(tab);
     select(strip, Change::kInserted, in_front || world.selected[strip] < 0 ? tab : world.selected[strip]);
   }
-  void remove(int tab) {
+  void take_out(int tab) {
     const int strip = strip_of(tab);
     auto& tabs = world.strips[strip];
     const int at = std::ranges::find(tabs, tab) - tabs.begin();
     tabs.erase(tabs.begin() + at);
     const int next = world.selected[strip] != tab ? world.selected[strip] : tabs.empty() ? -1 : tabs[std::min<int>(at, tabs.size() - 1)];
     select(strip, Change::kRemoved, next);
-    if (world.on_screen[strip] == tab) hide(strip);
   }
-  void show(int tab, bool refused) {
-    const int strip = strip_of(tab);
+  void move(int tab, int to) {
+    const int from = strip_of(tab);
+    if (world.on_screen[from] == tab) hide(from);
+    take_out(tab);
+    insert(tab, to, false);
+  }
+  void show(int tab, int strip, bool refused) {
     const auto settle = core.SettleActiveOnceShown();
+    if (strip_of(tab) != strip) move(tab, strip);
     if (world.selected[strip] != tab) select(strip, Change::kSelectionOnly, tab);
     if (refused) return;
     if (world.on_screen[strip] != tab) hide(strip);
@@ -1516,11 +1526,17 @@ struct Run {
     Mark::SetIsActiveTab(page(tab), true);
     pages[tab].shown = true;
   }
-  void move(int tab) {
-    const int from = strip_of(tab);
-    if (world.on_screen[from] == tab) hide(from);
-    remove(tab);
-    insert(tab, 1 - from, false);
+  void replace(int tab) {
+    const int strip = strip_of(tab);
+    content::WebContents fresh, *old = page(tab);
+    if (world.selected[strip] == tab) {
+      Mark::SetIsActiveTab(old, false);
+      Mark::SetIsActiveTab(&fresh, true);
+      core.KeepActiveOnlyWhileShown(&browsers[strip], Change{Change::kReplaced}, {old, &fresh});
+    }
+    else if (world.on_screen[strip] == tab) Mark::SetIsActiveTab(&fresh, true);
+    fresh.shown = old->shown;
+    *old = fresh;
   }
 };
 int main() {
@@ -1532,22 +1548,32 @@ int main() {
     const World from = open.front();
     open.pop();
     for (int tab = 0; tab < kTabs; ++tab) {
-      for (int action = 0; action < 8; ++action) {
+      for (int action = 0; action < 18; ++action) {
         Run run(from);
-        const int strip = run.strip_of(tab);
-        if ((action < 4) != (strip < 0)) continue;
-        if (action < 4) {
+        const int strip = run.strip_of(tab), to = action % 3;
+        if ((action < 6) != (strip < 0)) continue;
+        if (action < 6) {
           if (from.shown[tab] >= 0) continue;
-          run.insert(tab, action % 2, action / 2);
-        } else if (action == 4) {
-          run.show(tab, false);
-          assert(run.pages[tab].visits == !from.active[tab]);
-        } else if (action == 5) {
-          run.show(tab, true);
-        } else if (action == 6) {
-          if (from.on_screen[strip] == tab) run.hide(strip); else run.move(tab);
+          run.insert(tab, to, action / 3);
+        } else if (action < 12) {
+          if (to == kForeign || strip == kForeign) continue;
+          run.show(tab, to, action >= 9);
+          assert(run.pages[tab].visits <= 1 + (strip != to));
+          if (strip == to && action < 9) assert(run.pages[tab].visits == !from.active[tab]);
+        } else if (action < 15) {
+          if (to == kForeign || to == strip) continue;
+          run.move(tab, to);
+        } else if (action == 15) {
+          if (strip == kForeign || from.on_screen[strip] != tab || from.selected[strip] != tab || from.strips[1 - strip].empty()) continue;
+          run.take_out(tab);
+          run.insert(tab, 1 - strip, false);
+          assert(!run.pages[tab].active);
+          continue;
+        } else if (action == 16) {
+          run.replace(tab);
         } else {
-          run.remove(tab);
+          run.take_out(tab);
+          if (from.on_screen[strip] == tab) run.hide(strip);
           run.world.shown[tab] = 2;
           run.pages[tab].active = false;
           run.pages[tab].shown.reset();
@@ -1557,15 +1583,15 @@ int main() {
           run.world.active[each] = run.pages[each].active;
           const int at = run.strip_of(each);
           const bool on_screen = at >= 0 && run.world.on_screen[at] == each;
-          assert(run.pages[each].active == on_screen);
-          left_behind |= action == 7 && at >= 0 && run.world.selected[at] == each && from.selected[at] != each && !on_screen;
+          assert(run.pages[each].active == (at == kForeign ? run.world.selected[at] == each : on_screen));
+          left_behind |= action == 17 && at >= 0 && run.world.selected[at] == each && from.selected[at] != each && !on_screen;
         }
         assert(run.core.unsettled_.empty() && !run.core.showing_tab_);
         if (seen.insert(run.world).second) open.push(run.world);
       }
     }
   }
-  assert(left_behind && seen.size() > 500);
+  assert(left_behind && seen.size() > 2000);
 }
 """)
 

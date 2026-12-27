@@ -794,10 +794,11 @@ void DesktopHostCore::KeepActiveOnlyWhileShown(
   }
   content::WebContents* left = selection.old_contents;
   content::WebContents* selected = selection.new_contents;
+  if (left && change.type() == TabStripModelChange::kRemoved) {
+    performance_manager::PageLiveStateDecorator::SetIsActiveTab(
+        std::exchange(left, nullptr), false);
+  }
   if (IsForeignBrowser(browser)) {
-    if (change.type() == TabStripModelChange::kRemoved) {
-      SettleActive(left);
-    }
     return;
   }
   if (change.type() == TabStripModelChange::kReplaced) {
