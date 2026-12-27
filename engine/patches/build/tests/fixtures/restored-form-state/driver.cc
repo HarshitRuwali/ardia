@@ -143,6 +143,28 @@ struct Page {
       fields[i]->ToHTMLElement().focused = true;
     }
   }
+  void Show() {
+    document.visible = true;
+#if defined(PATCHED)
+    document.EnsureFormController().WaitForLateControls();
+#endif
+  }
+  void Blur(size_t i) {
+    if (IsLate(i)) fields[i]->ToHTMLElement().focused = false;
+  }
+  void Insert(size_t at, const char* name, const std::string& value) {
+    auto* field = new Input;
+    field->name = AtomicString(name);
+    field->value = value;
+    field->document = &document;
+    document.elements.insert(document.elements.begin() + at, field);
+    document.EnsureFormController().InvalidateStatefulFormControlList();
+    Changed();
+  }
+  void Remove(size_t at) {
+    document.elements.erase(document.elements.begin() + at);
+    document.EnsureFormController().InvalidateStatefulFormControlList();
+  }
   Vector<String> Report() { return document.EnsureFormController().ControlStates()->ToStateVector(); }
   std::vector<std::string> Open() {
     while (parsed < fields.size()) ParseNext();
@@ -237,6 +259,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
           case 'u': page.User(step.field, "user"); break;
           case 'c': page.User(step.field, ""); break;
           case 's': page.Script(step.field, "script"); break;
+          case 'b': page.Blur(step.field); break;
         }
         if (report_each_step) page.RunReports();
       }
@@ -320,6 +343,12 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
         if (kind != 's') next.edited[i] = true;
         go(next, {kind, i});
       }
+      if (late(i) && model.edited[i] && (model.settled[i] || model.restored)) {
+        Model next = model;
+        next.edited[i] = false;
+        next.settled[i] = true;
+        go(next, {'b', i});
+      }
     }
   }
 }
@@ -373,14 +402,78 @@ int main() {
   waits.Finish();
   waits.RunTasks();
   waits.TenSecondsLater();
+  waits.Show();
+  waits.TenSecondsLater();
   waits.RunReports();
   std::printf("still-loading %d\n", holds(waits.kept));
-  waits.Load();
   waits.document.visible = false;
+  waits.Load();
   waits.TenSecondsLater();
   waits.Script(0, "changed");
   waits.RunReports();
-  std::printf("hidden %d\n", holds(waits.kept));
+  std::printf("hidden %d", holds(waits.kept));
+  waits.Show();
+  waits.Changed();
+  waits.RunReports();
+  std::printf(" shown %d", holds(waits.kept));
+  waits.TenSecondsLater();
+  waits.RunReports();
+  std::printf(" later %d\n", holds(waits.kept));
+
+  Page frozen(layouts[0], full.Report());
+  frozen.Open();
+  const auto overdue = std::move(frozen.document.reports.late);
+  frozen.document.reports.late.clear();
+  frozen.Show();
+  for (const auto& task : overdue) task();
+  frozen.RunReports();
+  std::printf("thawed %d", holds(frozen.kept));
+  frozen.TenSecondsLater();
+  frozen.RunReports();
+  std::printf(" later %d\n", holds(frozen.kept));
+
+  const Layout two = {"two", {{""}, {""}}};
+  const Layout single = {"single", {{""}}};
+  Page pair(two, {});
+  pair.Open();
+  pair.User(0, "search");
+  pair.User(1, "comment");
+  Page replaced(single, pair.Report());
+  replaced.Open();
+  replaced.Remove(0);
+  replaced.Insert(0, "", "search");
+  replaced.RunReports();
+  Page front(single, pair.Report());
+  front.Open();
+  front.Insert(0, "", "");
+  front.RunReports();
+  std::printf("replaced [%s] front [%s]\n", Page(single, replaced.kept).Open()[0].c_str(),
+              Page(single, front.kept).Open()[0].c_str());
+
+  const Layout named = {"named", {{"plain"}, {"w", false, Is::kLateElement}}};
+  Page typed(named, {});
+  typed.Open();
+  typed.User(0, "p");
+  typed.User(1, "typed");
+  Vector<String> state = typed.Report();
+  std::printf("named-late");
+  for (int turn = 0; turn < 3; ++turn) {
+    Page page(named, state);
+    page.ParseNext();
+    page.ParseNext();
+    page.defined = true;
+    page.Add(1);
+    page.fields[1]->name = AtomicString("");
+    page.document.EnsureFormController().RestoreControlStateOnUpgrade(*page.fields[1]);
+    page.fields[1]->name = AtomicString("w");
+    page.Finish();
+    page.RunTasks();
+    page.Load();
+    page.RunReports();
+    state = page.kept;
+    std::printf(" [%s] %zu", page.Value(1).c_str(), state.size());
+  }
+  std::printf("\n");
 
   const Layout error_page = {"error-page", {}};
   Page offline(error_page, full.Report());

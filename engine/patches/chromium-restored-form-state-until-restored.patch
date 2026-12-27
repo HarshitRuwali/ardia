@@ -11,12 +11,25 @@ Chromium also waits a second before it reports a changed field, and doesn't repo
 all, so a value changed just before the tab closed would come back as it was. In a page that came back with saved
 values, every change is now reported within 100 ms, and all the changes of that time share one report.
 
-A script can add a saved field after the restore. The state keeps the values that still have no field until 10 seconds
-after the page's load event and drops them then, unless the page is hidden at that moment, so they aren't carried on
-from reopen to reopen. A control that took its saved
+A script can add a saved field after the restore. The state keeps the values that still have no field until the page has
+been loaded and visible for 10 seconds, and drops them then, so they aren't carried on from reopen to reopen. A field in
+the page always reports its own value after the restore. A control that took its saved
 value before the restore, as a custom element defined while the page is parsed does, no longer takes the next one of the
 same name during it.
 
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -2401,6 +2401,10 @@
+   if (IsPageVisible())
+     GetDocumentAnimations().MarkAnimationsCompositorPending();
+ 
++  if (IsPageVisible() && form_controller_) {
++    form_controller_->WaitForLateControls();
++  }
++
+   if (hidden() && canvas_font_cache_)
+     canvas_font_cache_->PruneAll();
+ 
 --- a/third_party/blink/renderer/core/html/forms/form_controller.cc
 +++ b/third_party/blink/renderer/core/html/forms/form_controller.cc
 @@ -28,6 +28,8 @@
@@ -46,7 +59,13 @@ same name during it.
  inline HTMLFormElement* OwnerFormForState(const ListedElement& control) {
    // Assume controls with form attribute have no owners because we restore
    // state during parsing and form owners of such controls might be
-@@ -139,6 +145,7 @@
+@@ -134,11 +140,13 @@
+                                                      wtf_size_t& index);
+   void SerializeTo(Vector<String>&) const;
+   bool IsEmpty() const { return state_for_new_controls_.empty(); }
++  wtf_size_t size() const { return control_state_count_; }
+   void AppendControlState(const AtomicString& name,
+                           const AtomicString& type,
                            const FormControlState&);
    FormControlState TakeControlState(const AtomicString& name,
                                      const AtomicString& type);
@@ -54,7 +73,7 @@ same name during it.
  
    Vector<String> GetReferencedFilePaths() const;
  
-@@ -228,6 +235,15 @@
+@@ -228,6 +236,15 @@
    return state;
  }
  
@@ -70,7 +89,7 @@ same name during it.
  Vector<String> SavedFormState::GetReferencedFilePaths() const {
    Vector<String> to_return;
    for (const auto& form_control : state_for_new_controls_) {
-@@ -381,6 +397,9 @@
+@@ -381,6 +398,9 @@
    auto* key_generator = MakeGarbageCollected<FormKeyGenerator>();
    std::unique_ptr<SavedFormStateMap> state_map =
        std::make_unique<SavedFormStateMap>();
@@ -80,7 +99,7 @@ same name during it.
    for (auto& control : GetControlList()) {
      DCHECK(control->ToHTMLElement().isConnected());
      if (!control->ShouldSaveAndRestoreFormControlState())
-@@ -389,9 +408,27 @@
+@@ -389,9 +409,28 @@
          state_map->insert(key_generator->FormKey(*control), nullptr);
      if (result.is_new_entry)
        result.stored_value->value = std::make_unique<SavedFormState>();
@@ -90,7 +109,8 @@ same name during it.
 +      state = saved->value->TakeControlState(control->GetName(),
 +                                             ControlType(*control));
 +    }
-+    if (!state.ValueSize() || IsDirtyControl(*control)) {
++    if (!state.ValueSize() || controller.HasRestored() ||
++        IsDirtyControl(*control)) {
 +      state = control->SaveFormControlState();
 +    }
      result.stored_value->value->AppendControlState(
@@ -110,7 +130,7 @@ same name during it.
    }
  
    Vector<String> state_vector;
-@@ -419,6 +456,7 @@
+@@ -419,6 +458,7 @@
    visitor->Trace(document_);
    visitor->Trace(document_state_);
    visitor->Trace(form_key_generator_);
@@ -118,7 +138,7 @@ same name during it.
    visitor->Trace(last_autofill_invalidation_insertion_point_);
  }
  
-@@ -443,6 +481,24 @@
+@@ -443,6 +483,24 @@
  void FormController::SetStateForNewControls(
      const Vector<String>& state_vector) {
    ControlStatesFromStateVector(state_vector, saved_form_state_map_);
@@ -143,7 +163,7 @@ same name during it.
  }
  
  bool FormController::HasControlStates() const {
-@@ -451,7 +507,7 @@
+@@ -451,7 +509,7 @@
  
  FormControlState FormController::TakeStateForControl(
      const ListedElement& control) {
@@ -152,15 +172,20 @@ same name during it.
      return FormControlState();
    if (!form_key_generator_)
      form_key_generator_ = MakeGarbageCollected<FormKeyGenerator>();
-@@ -459,6 +515,7 @@
+@@ -459,8 +517,12 @@
        saved_form_state_map_.find(form_key_generator_->FormKey(control));
    if (it == saved_form_state_map_.end())
      return FormControlState();
-+  controls_with_taken_state_.insert(&control);
++  const wtf_size_t saved_states = it->value->size();
    FormControlState state =
        it->value->TakeControlState(control.GetName(), ControlType(control));
++  if (it->value->size() < saved_states) {
++    controls_with_taken_state_.insert(&control);
++  }
    if (it->value->IsEmpty())
-@@ -546,6 +603,26 @@
+     saved_form_state_map_.erase(it);
+   return state;
+@@ -546,6 +608,26 @@
    FormControlState state = TakeStateForControl(control);
    if (state.ValueSize() > 0)
      control.RestoreFormControlState(state);
@@ -187,7 +212,7 @@ same name during it.
  }
  
  void FormController::ScheduleRestore() {
-@@ -556,14 +633,25 @@
+@@ -556,14 +638,33 @@
  }
  
  void FormController::RestoreImmediately() {
@@ -196,13 +221,21 @@ same name during it.
      return;
 +  }
    RestoreAllControlsInDocumentOrder();
-+  if (did_restore_all_ && HasControlStates()) {
-+    document_->GetTaskRunner(TaskType::kInternalDefault)
-+        ->PostDelayedTask(FROM_HERE,
-+                          BindOnce(&FormController::GiveUpOnLateControls,
-+                                   WrapWeakPersistent(this)),
-+                          kLateControlsDelay);
++  is_loaded_ = true;
++  WaitForLateControls();
++}
++
++void FormController::WaitForLateControls() {
++  if (!is_loaded_ || !did_restore_all_ || gave_up_on_late_controls_ ||
++      !HasControlStates()) {
++    return;
 +  }
++  document_->GetTaskRunner(TaskType::kInternalDefault)
++      ->PostDelayedTask(
++          FROM_HERE,
++          BindOnce(&FormController::GiveUpOnLateControls,
++                   WrapWeakPersistent(this), ++late_controls_wait_),
++          kLateControlsDelay);
  }
  
  void FormController::RestoreAllControlsInDocumentOrder() {
@@ -214,15 +247,15 @@ same name during it.
    HeapHashSet<Member<HTMLFormElement>> finished_forms;
    EventQueueScope scope;
    // Make a copy of the list because the DOM could be modified during
-@@ -578,6 +666,15 @@
+@@ -578,6 +679,15 @@
        RestoreControlStateIn(*owner);
    }
    did_restore_all_ = true;
 +  ControlChanged();
 +}
 +
-+void FormController::GiveUpOnLateControls() {
-+  if (!document_->IsPageVisible()) {
++void FormController::GiveUpOnLateControls(int wait) {
++  if (wait != late_controls_wait_ || !document_->IsPageVisible()) {
 +    return;
 +  }
 +  gave_up_on_late_controls_ = true;
@@ -240,22 +273,24 @@ same name during it.
  #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
  #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
  #include "third_party/blink/renderer/platform/heap/member.h"
-@@ -115,6 +116,9 @@
+@@ -115,6 +116,11 @@
    // Returns true if saved state is set to this object and there are entries
    // which are not consumed yet.
    bool HasControlStates() const;
 +  void CopyStatesToRestore(SavedFormStateMap&) const;
 +  bool HasTakenState(const ListedElement&) const;
++  bool HasRestored() const { return did_restore_all_; }
 +  void ControlChanged();
++  void WaitForLateControls();
    void WillDeleteForm(HTMLFormElement*);
    void RestoreControlStateFor(ListedElement&);
    void RestoreControlStateIn(HTMLFormElement&);
-@@ -146,11 +150,17 @@
+@@ -146,11 +152,19 @@
    // A helper for RestoreControlStateFor() and RestoreControlStateIn().
    void RestoreControlStateInternal(ListedElement& control);
    void RestoreAllControlsInDocumentOrder();
 +  void ReportState();
-+  void GiveUpOnLateControls();
++  void GiveUpOnLateControls(int wait);
  
    Member<Document> document_;
    Member<DocumentState> document_state_;
@@ -264,7 +299,9 @@ same name during it.
 +  HeapHashSet<WeakMember<const ListedElement>> controls_with_taken_state_;
 +  bool is_restored_page_ = false;
 +  bool is_report_scheduled_ = false;
++  bool is_loaded_ = false;
 +  bool gave_up_on_late_controls_ = false;
++  int late_controls_wait_ = 0;
    WeakMember<const ContainerNode> last_autofill_invalidation_insertion_point_;
    uint64_t last_autofill_invalidation_dom_tree_version_ = 0;
    bool did_restore_all_ = false;

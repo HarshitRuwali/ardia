@@ -324,9 +324,9 @@ struct ControlKeyTranslator {
 };
 
 enum class TaskType { kInternalLoading, kInternalDefault };
-template <class C>
-std::function<void()> BindOnce(void (C::*method)(), C* target) {
-  return [=] { (target->*method)(); };
+template <class C, class... Args>
+std::function<void()> BindOnce(void (C::*method)(Args...), C* target, Args... arguments) {
+  return [=] { (target->*method)(arguments...); };
 }
 struct TaskRunner {
   std::vector<std::function<void()>> tasks;
