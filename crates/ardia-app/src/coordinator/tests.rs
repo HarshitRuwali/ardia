@@ -1153,7 +1153,11 @@ fn a_quit_that_waits_for_an_answer_brings_its_question_forward() {
 fn ardia_asks_about_downloads_itself_where_the_engine_does_not() {
     use ardia_engine::EngineBackend;
 
-    for (backend, ardia_asks) in [(EngineBackend::Linux, true), (EngineBackend::Mac, false)] {
+    for (backend, ardia_asks) in [
+        (EngineBackend::Linux, true),
+        (EngineBackend::Windows, true),
+        (EngineBackend::Mac, false),
+    ] {
         let (app, _) = plain_app_on(backend);
         open_window(&app, WindowKind::Main, None, None);
         app.pump();

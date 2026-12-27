@@ -2060,6 +2060,10 @@ static uint64_t OwnerWindowIdent(ArdiaCoreTab *tab) {
   Emit(@{@"event" : @"responsive", @"tab" : @(TabIdent(tab))});
 }
 
+- (void)tabDidShowQuestion:(ArdiaCoreTab *)tab {
+  Emit(@{@"event" : @"questionShown", @"tab" : @(TabIdent(tab))});
+}
+
 - (void)tab:(ArdiaCoreTab *)tab didChangeMediaAccess:(NSDictionary<NSString *, NSNumber *> *)access {
   Emit(@{@"event" : @"mediaAccess", @"tab" : @(TabIdent(tab)), @"access" : access ?: @{}});
 }
