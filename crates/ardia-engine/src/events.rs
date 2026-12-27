@@ -76,6 +76,7 @@ pub enum EngineEvent {
         window: EngineWindowId,
         profile: Option<EngineProfileId>,
         kind: NewBrowserKind,
+        frame: Option<Rect>,
     },
     TabInserted {
         window: EngineWindowId,
@@ -1578,6 +1579,7 @@ mod tests {
                 focused: true,
                 state: crate::commands::ExtensionWindowState::Normal,
                 popup: false,
+                place: None,
                 profile: None,
                 incognito: false,
             },
