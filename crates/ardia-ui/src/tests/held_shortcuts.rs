@@ -10,6 +10,7 @@ enum Press {
     Repeat,
     X11Repeat,
     WorkedOut,
+    SeemsTo,
 }
 
 impl Press {
@@ -17,6 +18,7 @@ impl Press {
         match self {
             Press::X11Repeat => gpui::NativeRepeat::Yes,
             Press::WorkedOut => gpui::NativeRepeat::WorkedOut,
+            Press::SeemsTo => gpui::NativeRepeat::SeemsTo,
             Press::New | Press::Repeat => gpui::NativeRepeat::No,
         }
     }
@@ -122,8 +124,9 @@ fn a_repeat_only_worked_out_from_timestamps_may_be_a_tap_so_it_counts(cx: &mut T
     for press in [
         Press::New,
         Press::WorkedOut,
-        Press::WorkedOut,
+        Press::SeemsTo,
         Press::New,
+        Press::SeemsTo,
         Press::WorkedOut,
     ] {
         key(&browser, cx, "ctrl-s", press);
