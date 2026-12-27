@@ -1,7 +1,7 @@
 pub use crate::shortcuts::Platform;
 
 use crate::ids::ProfileId;
-use crate::shortcuts::{ShortcutMap, ShortcutSource, default_sources};
+use crate::shortcuts::{Shortcut, ShortcutMap, ShortcutSource, default_sources};
 use crate::state::BrowserState;
 
 pub fn current_default_sources(profiles: &[ProfileId]) -> Vec<ShortcutSource> {
@@ -11,6 +11,16 @@ pub fn current_default_sources(profiles: &[ProfileId]) -> Vec<ShortcutSource> {
 impl BrowserState {
     pub fn current_shortcut_map(&self) -> ShortcutMap {
         self.shortcut_map(Platform::current())
+    }
+}
+
+impl Shortcut {
+    pub fn current_format(&self) -> String {
+        self.format(Platform::current())
+    }
+
+    pub fn current_search(text: &str) -> Option<Self> {
+        Self::parse_search(text, Platform::current())
     }
 }
 
@@ -138,6 +148,10 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
+    pub const fn opens_links_in_installed_apps(self) -> bool {
+        self.0.is_mac()
+    }
+
     pub const fn save_dialog_picks_its_first_folder(self) -> bool {
         matches!(self.0, Platform::Windows)
     }
@@ -257,6 +271,7 @@ mod tests {
         assert!(mac.capabilities.mac_key_codes());
         assert!(mac.capabilities.file_stamps_show_every_change());
         assert!(mac.capabilities.offers_middle_click_autoscroll());
+        assert!(mac.capabilities.opens_links_in_installed_apps());
         assert!(!mac.capabilities.save_dialog_picks_its_first_folder());
         assert!(!mac.capabilities.engine_uses_windows_profile_layout());
         assert!(mac.capabilities.bundle_id_marks_a_release());
@@ -291,6 +306,7 @@ mod tests {
         assert!(!windows.capabilities.mac_key_codes());
         assert!(!windows.capabilities.file_stamps_show_every_change());
         assert!(!windows.capabilities.offers_middle_click_autoscroll());
+        assert!(!windows.capabilities.opens_links_in_installed_apps());
         assert!(windows.capabilities.save_dialog_picks_its_first_folder());
         assert!(windows.capabilities.engine_uses_windows_profile_layout());
         assert!(!windows.capabilities.bundle_id_marks_a_release());
@@ -326,6 +342,7 @@ mod tests {
         assert!(!linux.capabilities.mac_key_codes());
         assert!(linux.capabilities.file_stamps_show_every_change());
         assert!(!linux.capabilities.offers_middle_click_autoscroll());
+        assert!(!linux.capabilities.opens_links_in_installed_apps());
         assert!(!linux.capabilities.save_dialog_picks_its_first_folder());
         assert!(!linux.capabilities.engine_uses_windows_profile_layout());
         assert!(!linux.capabilities.bundle_id_marks_a_release());
@@ -363,6 +380,14 @@ mod tests {
         let expected = state.shortcut_map(Platform::current());
         for source in current_default_sources(&state.profile_order) {
             assert_eq!(current.primary(&source.id), expected.primary(&source.id));
+            for keys in &source.keys {
+                let shown = keys.current_format();
+                assert_eq!(shown, keys.format(Platform::current()));
+                assert_eq!(
+                    Shortcut::current_search(&shown),
+                    Shortcut::parse_search(&shown, Platform::current())
+                );
+            }
         }
     }
 }

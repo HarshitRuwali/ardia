@@ -1,3 +1,5 @@
+use crate::shortcuts::key_text;
+
 pub use crate::shortcuts::Platform;
 
 pub const PLATFORM: Platform = Platform::current();
@@ -373,6 +375,39 @@ pub const fn passwords_locked_detail(platform: Platform) -> &'static str {
     }
 }
 
+pub const fn password_app_pairing_steps(platform: Platform, in_applications: bool) -> &'static str {
+    match platform {
+        Platform::Linux => {
+            "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. On Linux, 1Password trusts a browser once its name, ardia, is in /etc/1password/custom_allowed_browsers. Copy the command, run it in a terminal, then quit and reopen 1Password."
+        }
+        Platform::Mac | Platform::Windows if in_applications => {
+            "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. In the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
+        }
+        Platform::Mac | Platform::Windows => {
+            "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. Move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose Ardia."
+        }
+    }
+}
+
+pub fn keys_for(text: &str, platform: Platform) -> String {
+    if platform.is_mac() {
+        return text.to_owned();
+    }
+    let text = text
+        .replace("⌃Tab", "Ctrl+Tab")
+        .replace("⌃1–⌃9", "⌥1–⌥9")
+        .replace("⌘Q", "Ctrl+Shift+Q");
+    key_text(&text, platform).into_owned()
+}
+
+pub const fn current_password_app_pairing_steps(in_applications: bool) -> &'static str {
+    password_app_pairing_steps(PLATFORM, in_applications)
+}
+
+pub fn current_keys_for(text: &str) -> String {
+    keys_for(text, PLATFORM)
+}
+
 pub const fn current_password_manager_apps_note(in_applications: bool) -> &'static str {
     password_manager_apps_note(PLATFORM, in_applications)
 }
@@ -692,6 +727,52 @@ mod tests {
     }
 
     #[test]
+    fn password_app_pairing_steps_read_exactly_as_written_on_each_platform() {
+        let in_applications = "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. In the 1Password app, open Settings › Browser › Add Browser and choose Ardia.";
+        let elsewhere = "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. Move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose Ardia.";
+        let linux = "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. On Linux, 1Password trusts a browser once its name, ardia, is in /etc/1password/custom_allowed_browsers. Copy the command, run it in a terminal, then quit and reopen 1Password.";
+        for (platform, written) in [
+            (Platform::Mac, [in_applications, elsewhere]),
+            (Platform::Windows, [in_applications, elsewhere]),
+            (Platform::Linux, [linux, linux]),
+        ] {
+            assert_eq!(
+                [true, false].map(|there| password_app_pairing_steps(platform, there)),
+                written,
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_keys_read_exactly_as_written_on_each_platform() {
+        for (text, windows, linux) in [
+            (
+                "Quitting with ⌘Q",
+                "Quitting with Ctrl+Shift+Q",
+                "Quitting with Ctrl+Shift+Q",
+            ),
+            ("⌃Tab goes to", "Ctrl+Tab goes to", "Ctrl+Tab goes to"),
+            (
+                "⌃1–⌃9 switch.",
+                "Alt+1–Alt+9 switch.",
+                "Alt+1–Alt+9 switch.",
+            ),
+            (
+                "⌃⌘M toggles it.",
+                "Ctrl+Win+M toggles it.",
+                "Ctrl+Super+M toggles it.",
+            ),
+            ("no keys here", "no keys here", "no keys here"),
+        ] {
+            assert_eq!(keys_for(text, Platform::Mac), text);
+            assert_eq!(keys_for(text, Platform::Windows), windows);
+            assert_eq!(keys_for(text, Platform::Linux), linux);
+            assert_eq!(current_keys_for(text), keys_for(text, Platform::current()));
+        }
+    }
+
+    #[test]
     fn the_current_platform_picks_its_own_settings_copy() {
         let platform = Platform::current();
         for (current, expected) in [
@@ -709,6 +790,10 @@ mod tests {
             assert_eq!(
                 current_password_manager_apps_note(in_applications),
                 password_manager_apps_note(platform, in_applications)
+            );
+            assert_eq!(
+                current_password_app_pairing_steps(in_applications),
+                password_app_pairing_steps(platform, in_applications)
             );
         }
     }
