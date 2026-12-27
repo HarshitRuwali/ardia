@@ -29,6 +29,7 @@ use crate::scale::px;
 use crate::window::opening_display::OpeningDisplay;
 
 mod held_key;
+pub(crate) mod own_shortcut;
 
 pub const WINDOW_ID: &str = "little-ardia-search";
 pub const WINDOW_TITLE: &str = "Search with Little Ardia";
@@ -570,7 +571,7 @@ impl Render for LittleSearchView {
         div()
             .id("little-search")
             .debug_selector(|| "little-search".into())
-            .key_context("LittleArdiaSearch")
+            .map(|root| own_shortcut::listen(root, cx))
             .capture_action(cx.listener(|this, _: &AcceptCompletion, window, cx| {
                 cx.stop_propagation();
                 this.handle_key(PanelKey::Tab, window, cx);
