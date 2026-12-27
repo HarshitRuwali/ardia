@@ -223,7 +223,7 @@ impl AppCoordinator {
                 self.toggle_setting("openLinksInLittleArdia")
             }
             BridgeCommand::App(Command::SearchWithLittleArdia) => {
-                if !gpui::key_repeats() {
+                if !gpui::key_certainly_repeats() {
                     self.toggle_little_search(None);
                 }
                 ran

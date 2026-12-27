@@ -3499,6 +3499,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     Instant::now(),
                     repeat_delay,
                 );
+                let repeats = if repeats {
+                    gpui::NativeRepeat::WorkedOut
+                } else {
+                    gpui::NativeRepeat::No
+                };
                 if pressed {
                     let focused_surface = state
                         .keyboard_focused_window

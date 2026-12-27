@@ -6,7 +6,7 @@ pub(super) fn ignore_key_held_since_before(bar: AnyWindowHandle, cx: &mut App) -
         if window.window_handle() != bar || event.keystroke.is_modifier_key() {
             return;
         }
-        held_since_before &= gpui::key_repeats();
+        held_since_before &= gpui::key_certainly_repeats();
         if held_since_before {
             cx.stop_propagation();
         }

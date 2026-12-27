@@ -1,7 +1,7 @@
 use ardia_state::platform::Platform;
 use gpui::{
-    AnyWindowHandle, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, PlatformInput,
-    TestAppContext,
+    AnyWindowHandle, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, NativeRepeat,
+    PlatformInput, TestAppContext,
 };
 
 use super::support::Browser;
@@ -43,4 +43,19 @@ fn the_search_bar_ignores_a_key_held_since_before_it_opened(cx: &mut TestAppCont
     }
     assert!(types(bar, cx, "k", false), "a new press types");
     assert!(types(bar, cx, "k", true), "and so do its repeats");
+}
+
+#[gpui::test]
+fn a_press_that_only_looks_like_a_repeat_types_into_the_search_bar(cx: &mut TestAppContext) {
+    let browser = Browser::open_on(cx, Platform::Linux);
+    let bar = cx
+        .update(|cx| crate::little_search::open(browser.host.clone(), true, cx))
+        .expect("the search bar opens");
+    cx.run_until_parked();
+    let types_as = |repeat, cx: &mut TestAppContext| {
+        gpui::dispatch_native_key(repeat, Vec::new(), || types(bar, cx, "k", false))
+    };
+    assert!(!types_as(NativeRepeat::Yes, cx), "held since before");
+    assert!(types_as(NativeRepeat::WorkedOut, cx), "it may be a tap");
+    gpui::note_key_repeats(false);
 }
