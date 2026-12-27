@@ -160,7 +160,7 @@
     "crates/ardia-ui/src/onboarding/mod.rs": 1493,
     "crates/ardia-ui/src/onboarding/screens.rs": 1497,
     "crates/ardia-ui/src/onboarding/source.rs": 1075,
-    "crates/ardia-ui/src/onboarding/tour.rs": 609,
+    "crates/ardia-ui/src/onboarding/tour.rs": 608,
     "crates/ardia-ui/src/pages/bookmarks.rs": 1518,
     "crates/ardia-ui/src/pages/downloads.rs": 874,
     "crates/ardia-ui/src/pages/history_model.rs": 631,

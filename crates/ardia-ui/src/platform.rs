@@ -39,11 +39,19 @@ pub const fn chrome_background_for(platform: Platform) -> WindowBackgroundAppear
     }
 }
 
+pub const fn current_chrome_background() -> WindowBackgroundAppearance {
+    chrome_background_for(Platform::current())
+}
+
 pub const fn floating_kind_for(platform: Platform) -> WindowKind {
     match PlatformProfile::for_os(platform).chrome.floating_kind {
         FloatingWindowKind::Floating => WindowKind::Floating,
         FloatingWindowKind::Normal => WindowKind::Normal,
     }
+}
+
+pub const fn current_floating_kind() -> WindowKind {
+    floating_kind_for(Platform::current())
 }
 
 #[cfg(target_os = "macos")]
