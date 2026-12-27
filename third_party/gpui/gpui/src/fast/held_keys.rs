@@ -49,6 +49,7 @@ pub enum NativeRepeat {
     No,
     Yes,
     WorkedOut,
+    SeemsTo,
     QueuedBeforeAClosing,
 }
 
@@ -302,12 +303,24 @@ pub(crate) fn drop_outlived(
     names.push(press.keystroke.key.clone());
     let repeats = press.is_held || native.repeat != NativeRepeat::No;
     note_key_repeats(repeats);
-    WORKED_OUT.set(!press.is_held && native.repeat == NativeRepeat::WorkedOut);
+    let worked_out = matches!(
+        native.repeat,
+        NativeRepeat::WorkedOut | NativeRepeat::SeemsTo
+    );
+    WORKED_OUT.set(!press.is_held && worked_out);
     let hold = match native.repeat {
         NativeRepeat::QueuedBeforeAClosing => key_hold(&names).known_only_by_its_window(),
-        NativeRepeat::No | NativeRepeat::Yes | NativeRepeat::WorkedOut => key_hold(&names),
+        NativeRepeat::No
+        | NativeRepeat::Yes
+        | NativeRepeat::WorkedOut
+        | NativeRepeat::SeemsTo => key_hold(&names),
     };
-    let kind = if repeats { Press::Repeat } else { Press::New };
+    let certain = !matches!(native.repeat, NativeRepeat::No | NativeRepeat::SeemsTo);
+    let kind = if press.is_held || certain {
+        Press::Repeat
+    } else {
+        Press::New
+    };
     let windows = &cx.windows;
     cx.held_keys
         .outlived_its_window(
