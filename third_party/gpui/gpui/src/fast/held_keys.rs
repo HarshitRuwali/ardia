@@ -310,10 +310,9 @@ pub(crate) fn drop_outlived(
     WORKED_OUT.set(!press.is_held && worked_out);
     let hold = match native.repeat {
         NativeRepeat::QueuedBeforeAClosing => key_hold(&names).known_only_by_its_window(),
-        NativeRepeat::No
-        | NativeRepeat::Yes
-        | NativeRepeat::WorkedOut
-        | NativeRepeat::SeemsTo => key_hold(&names),
+        NativeRepeat::No | NativeRepeat::Yes | NativeRepeat::WorkedOut | NativeRepeat::SeemsTo => {
+            key_hold(&names)
+        }
     };
     let certain = !matches!(native.repeat, NativeRepeat::No | NativeRepeat::SeemsTo);
     let kind = if press.is_held || certain {
