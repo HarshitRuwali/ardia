@@ -51,6 +51,8 @@ class RestoredFormStateTests(unittest.TestCase):
                 self.assertEqual(wrong, 0, output)
                 self.assertEqual(late, 0, output)
         self.assertIn('reports 1 2 3 fresh 0\n', output)
+        self.assertIn('error-page 1 1\n', output)
+        self.assertIn('detached 0\n', output)
         self.assertIn('removed-field 1 0\n', output)
         self.assertIn('nothing-kept 0\n', output)
 

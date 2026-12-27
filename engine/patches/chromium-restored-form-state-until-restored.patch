@@ -3,8 +3,9 @@ and before the values are put into them. DocumentState::ToStateVector only read 
 commit replaced the saved values with an empty form, in the browser and in everything it writes. The next report came
 1 second later in a visible page and 5 seconds later in one that loaded hidden, and a tab closed before it lost what
 was typed. Until the values are back in the page, the state now holds what the restore will put there: the saved value
-of every field that still waits for one, and the page's own value of a field that was edited meanwhile or that the
-restore skips. Once the restore has run, the state is the page's own again.
+of every field that still waits for one, and the page's own value of a field that was edited meanwhile. Once the restore
+has run, the state is the page's own again. An error page shown in place of the page restores nothing, so a tab reopened
+offline keeps its values too.
 
 Chromium also waits a second before it reports a changed field, and doesn't report a changed checkbox or radio button at
 all, so a value changed just before the tab closed would come back as it was. In a page that came back with saved
@@ -22,7 +23,15 @@ reports too, so values whose field no longer exists aren't carried on from reope
  #include "third_party/blink/renderer/core/html/custom/custom_element.h"
  #include "third_party/blink/renderer/core/html/custom/element_internals.h"
  #include "third_party/blink/renderer/core/html/forms/control_key.h"
-@@ -45,6 +47,8 @@
+@@ -36,6 +38,7 @@
+ #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
+ #include "third_party/blink/renderer/core/html/forms/listed_element.h"
+ #include "third_party/blink/renderer/core/input_type_names.h"
++#include "third_party/blink/renderer/core/loader/document_loader.h"
+ #include "third_party/blink/renderer/platform/wtf/deque.h"
+ #include "third_party/blink/renderer/platform/wtf/hash_table_deleted_value_type.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+@@ -45,6 +48,8 @@
  
  namespace {
  
@@ -31,21 +40,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
  inline HTMLFormElement* OwnerFormForState(const ListedElement& control) {
    // Assume controls with form attribute have no owners because we restore
    // state during parsing and form owners of such controls might be
-@@ -75,6 +79,13 @@
-   return false;
- }
- 
-+bool KeepsOwnState(const ListedElement& control) {
-+  const HTMLElement& element = control.ToHTMLElement();
-+  return element.IsDisabledFormControl() ||
-+         element.FastHasAttribute(html_names::kReadonlyAttr) ||
-+         IsDirtyControl(control);
-+}
-+
- }  // namespace
- 
- // ----------------------------------------------------------------------------
-@@ -139,6 +150,7 @@
+@@ -139,6 +144,7 @@
                            const FormControlState&);
    FormControlState TakeControlState(const AtomicString& name,
                                      const AtomicString& type);
@@ -53,7 +48,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
  
    Vector<String> GetReferencedFilePaths() const;
  
-@@ -228,6 +240,15 @@
+@@ -228,6 +234,15 @@
    return state;
  }
  
@@ -69,7 +64,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
  Vector<String> SavedFormState::GetReferencedFilePaths() const {
    Vector<String> to_return;
    for (const auto& form_control : state_for_new_controls_) {
-@@ -381,6 +402,9 @@
+@@ -381,6 +396,9 @@
    auto* key_generator = MakeGarbageCollected<FormKeyGenerator>();
    std::unique_ptr<SavedFormStateMap> state_map =
        std::make_unique<SavedFormStateMap>();
@@ -79,7 +74,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
    for (auto& control : GetControlList()) {
      DCHECK(control->ToHTMLElement().isConnected());
      if (!control->ShouldSaveAndRestoreFormControlState())
-@@ -389,9 +413,27 @@
+@@ -389,9 +407,27 @@
          state_map->insert(key_generator->FormKey(*control), nullptr);
      if (result.is_new_entry)
        result.stored_value->value = std::make_unique<SavedFormState>();
@@ -89,7 +84,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
 +      state = saved->value->TakeControlState(control->GetName(),
 +                                             ControlType(*control));
 +    }
-+    if (!state.ValueSize() || KeepsOwnState(*control)) {
++    if (!state.ValueSize() || IsDirtyControl(*control)) {
 +      state = control->SaveFormControlState();
 +    }
      result.stored_value->value->AppendControlState(
@@ -109,7 +104,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
    }
  
    Vector<String> state_vector;
-@@ -419,6 +461,7 @@
+@@ -419,6 +455,7 @@
    visitor->Trace(document_);
    visitor->Trace(document_state_);
    visitor->Trace(form_key_generator_);
@@ -117,7 +112,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
    visitor->Trace(last_autofill_invalidation_insertion_point_);
  }
  
-@@ -443,6 +486,24 @@
+@@ -443,6 +480,24 @@
  void FormController::SetStateForNewControls(
      const Vector<String>& state_vector) {
    ControlStatesFromStateVector(state_vector, saved_form_state_map_);
@@ -142,7 +137,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
  }
  
  bool FormController::HasControlStates() const {
-@@ -453,6 +514,9 @@
+@@ -453,6 +508,9 @@
      const ListedElement& control) {
    if (saved_form_state_map_.empty())
      return FormControlState();
@@ -152,23 +147,7 @@ reports too, so values whose field no longer exists aren't carried on from reope
    if (!form_key_generator_)
      form_key_generator_ = MakeGarbageCollected<FormKeyGenerator>();
    SavedFormStateMap::iterator it =
-@@ -528,13 +592,10 @@
-   FormControlState state = TakeStateForControl(control);
-   if (state.ValueSize() <= 0)
-     return;
--  HTMLElement& element = control.ToHTMLElement();
--  if (element.IsDisabledFormControl() ||
--      element.FastHasAttribute(html_names::kReadonlyAttr))
--    return;
-   // If a user already edited the control, we should not overwrite it.
--  if (IsDirtyControl(control))
-+  if (KeepsOwnState(control)) {
-     return;
-+  }
-   // RestoreFormControlState might dispatch input/change events.
-   control.RestoreFormControlState(state);
- }
-@@ -546,6 +607,26 @@
+@@ -546,6 +604,26 @@
    FormControlState state = TakeStateForControl(control);
    if (state.ValueSize() > 0)
      control.RestoreFormControlState(state);
@@ -195,6 +174,16 @@ reports too, so values whose field no longer exists aren't carried on from reope
  }
  
  void FormController::ScheduleRestore() {
+@@ -564,6 +642,9 @@
+ void FormController::RestoreAllControlsInDocumentOrder() {
+   if (!document_->IsActive() || did_restore_all_)
+     return;
++  if (!document_->Loader()->UnreachableURL().IsEmpty()) {
++    return;
++  }
+   HeapHashSet<Member<HTMLFormElement>> finished_forms;
+   EventQueueScope scope;
+   // Make a copy of the list because the DOM could be modified during
 @@ -578,6 +659,8 @@
        RestoreControlStateIn(*owner);
    }

@@ -226,7 +226,8 @@ inline const AtomicString kFile("file");
 }
 
 struct KURL {
-  bool IsEmpty() const { return true; }
+  bool empty = true;
+  bool IsEmpty() const { return empty; }
   void SetQuery(const String&) {}
   String GetString() const { return String(); }
 };
@@ -332,6 +333,10 @@ struct TaskRunner {
     tasks.push_back(std::move(task));
   }
 };
+struct DocumentLoader {
+  KURL unreachable;
+  const KURL& UnreachableURL() const { return unreachable; }
+};
 struct LocalFrameClient {
   std::function<void()> report;
   void NotifyCurrentHistoryItemChanged() { report(); }
@@ -342,6 +347,8 @@ struct LocalFrame {
 };
 class Document {
  public:
+  DocumentLoader loader;
+  DocumentLoader* Loader() { return &loader; }
   LocalFrame frame;
   LocalFrame* GetFrame() { return &frame; }
   std::vector<Element*> elements;

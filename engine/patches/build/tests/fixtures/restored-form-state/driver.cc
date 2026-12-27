@@ -244,25 +244,20 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
     std::vector<std::string> want(count);
     for (size_t i = 0; i < count; ++i) {
       if (layout.fields[i].is == Is::kNotKept) continue;
-      const bool own = model.settled[i] || model.edited[i] || saved[i].empty() || (locked(i) && i < model.parsed);
+      const bool own = model.settled[i] || model.edited[i] || saved[i].empty();
       const bool gone = !own && late(i) && !model.defined && model.restored;
       want[i] = own ? model.values[i] : gone ? "" : saved[i];
     }
     const std::vector<std::string> got = Page(layout, page.Report(), false).Open();
     const std::vector<std::string> kept = Page(layout, page.kept, false).Open();
     const std::vector<std::string> kept_each = Page(layout, stepped.kept, false).Open();
-    std::vector<std::string> held = want;
-    for (size_t i = 0; i < count && !page.reports; ++i) {
-      if (locked(i)) held[i] = saved[i];
-    }
-    for (const auto& [reopened, wanted, off] :
-         {std::tuple(&got, &want, &tally.wrong), {&kept, &held, &tally.late}, {&kept_each, &held, &tally.late}}) {
-      if (*reopened == *wanted) continue;
+    for (const auto& [reopened, off] : {std::pair(&got, &tally.wrong), {&kept, &tally.late}, {&kept_each, &tally.late}}) {
+      if (*reopened == want) continue;
       if (++*off > 3) continue;
       std::printf("%s %s typed=%u after '", off == &tally.wrong ? "wrong" : "late", layout.name, typed);
       for (const Step& step : steps) std::printf("%c%zu ", step.kind, step.field);
       std::printf("'");
-      for (size_t i = 0; i < count; ++i) std::printf(" [%s|%s]", (*reopened)[i].c_str(), (*wanted)[i].c_str());
+      for (size_t i = 0; i < count; ++i) std::printf(" [%s|%s]", (*reopened)[i].c_str(), want[i].c_str());
       std::printf("\n");
     }
 
@@ -355,6 +350,21 @@ int main() {
   shorter.Open();
   shorter.RunReports();
   std::printf(" %d\n", holds(shorter.kept));
+
+  const Layout error_page = {"error-page", {}};
+  Page offline(error_page, full.Report());
+  offline.document.loader.unreachable.empty = false;
+  offline.Open();
+  offline.Changed();
+  offline.RunReports();
+  std::printf("error-page %d %d\n", offline.reports, holds(offline.kept));
+
+  Page closed(layouts[1], first_state(layouts[1]));
+  closed.ParseNext();
+  closed.Script(0, "");
+  closed.document.active = false;
+  closed.RunReports();
+  std::printf("detached %d\n", closed.reports);
 
   Page many(layouts[1], first_state(layouts[1]));
   many.Open();
