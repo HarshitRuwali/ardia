@@ -358,12 +358,14 @@ class Document {
   std::vector<Element*> elements;
   bool finished = false;
   bool active = true;
+  bool visible = true;
   TaskRunner runner;
   TaskRunner reports;
   FormController* form_controller = nullptr;
   FormController& EnsureFormController();
   bool HasFinishedParsing() const { return finished; }
   bool IsActive() const { return active; }
+  bool IsPageVisible() const { return visible; }
   uint64_t DomTreeVersion() const { return elements.size(); }
   TaskRunner* GetTaskRunner(TaskType type) { return type == TaskType::kInternalLoading ? &runner : &reports; }
 };

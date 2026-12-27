@@ -175,12 +175,13 @@ struct Model {
   bool finished = false;
   bool restored = false;
   bool defined = false;
+  bool loaded = false;
   bool old = false;
   size_t defined_at = 0;
   std::vector<std::string> values;
   std::vector<bool> edited;
   std::vector<bool> settled;
-  auto Key() const { return std::tie(parsed, finished, restored, defined, old, defined_at, values, edited, settled); }
+  auto Key() const { return std::tie(parsed, finished, restored, defined, loaded, old, defined_at, values, edited, settled); }
   bool operator<(const Model& other) const { return Key() < other.Key(); }
 };
 
@@ -282,18 +283,22 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
       Model next = model;
       next.finished = true;
       go(next, {'f'});
-    } else if (!model.restored) {
+    } else if (!model.loaded) {
       Model next = model;
       next.restored = true;
       for (size_t i = 0; i < count; ++i) {
         if (!late(i) || next.defined) settle(next, i);
       }
-      go(next, {'r'});
+      if (!model.restored) go(next, {'r'});
+      next.loaded = true;
       go(next, {'l'});
-    } else if (!model.old) {
+    }
+    if (model.parsed == count && !model.old) {
       Model next = model;
-      next.old = true;
-      go(next, {'o'});
+      if (model.loaded) {
+        next.old = true;
+        go(next, {'o'});
+      }
     }
     bool any_late = false;
     for (size_t i = 0; i < count; ++i) any_late |= late(i);
@@ -362,6 +367,20 @@ int main() {
   shorter.TenSecondsLater();
   shorter.RunReports();
   std::printf(" %d\n", holds(shorter.kept));
+
+  Page waits(layouts[0], full.Report());
+  waits.ParseNext();
+  waits.Finish();
+  waits.RunTasks();
+  waits.TenSecondsLater();
+  waits.RunReports();
+  std::printf("still-loading %d\n", holds(waits.kept));
+  waits.Load();
+  waits.document.visible = false;
+  waits.TenSecondsLater();
+  waits.Script(0, "changed");
+  waits.RunReports();
+  std::printf("hidden %d\n", holds(waits.kept));
 
   const Layout error_page = {"error-page", {}};
   Page offline(error_page, full.Report());

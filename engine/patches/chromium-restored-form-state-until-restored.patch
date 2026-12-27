@@ -11,8 +11,9 @@ Chromium also waits a second before it reports a changed field, and doesn't repo
 all, so a value changed just before the tab closed would come back as it was. In a page that came back with saved
 values, every change is now reported within 100 ms, and all the changes of that time share one report.
 
-A script can add a saved field after the restore. The state keeps the values that still have no field for 10 seconds
-after the restore and drops them then, so they aren't carried on from reopen to reopen. A control that took its saved
+A script can add a saved field after the restore. The state keeps the values that still have no field until 10 seconds
+after the page's load event and drops them then, unless the page is hidden at that moment, so they aren't carried on
+from reopen to reopen. A control that took its saved
 value before the restore, as a custom element defined while the page is parsed does, no longer takes the next one of the
 same name during it.
 
@@ -186,7 +187,24 @@ same name during it.
  }
  
  void FormController::ScheduleRestore() {
-@@ -564,6 +641,9 @@
+@@ -556,14 +633,25 @@
+ }
+ 
+ void FormController::RestoreImmediately() {
+-  if (did_restore_all_ || !HasControlStates())
++  if (!HasControlStates()) {
+     return;
++  }
+   RestoreAllControlsInDocumentOrder();
++  if (did_restore_all_ && HasControlStates()) {
++    document_->GetTaskRunner(TaskType::kInternalDefault)
++        ->PostDelayedTask(FROM_HERE,
++                          BindOnce(&FormController::GiveUpOnLateControls,
++                                   WrapWeakPersistent(this)),
++                          kLateControlsDelay);
++  }
+ }
+ 
  void FormController::RestoreAllControlsInDocumentOrder() {
    if (!document_->IsActive() || did_restore_all_)
      return;
@@ -196,21 +214,17 @@ same name during it.
    HeapHashSet<Member<HTMLFormElement>> finished_forms;
    EventQueueScope scope;
    // Make a copy of the list because the DOM could be modified during
-@@ -578,6 +658,19 @@
+@@ -578,6 +666,15 @@
        RestoreControlStateIn(*owner);
    }
    did_restore_all_ = true;
 +  ControlChanged();
-+  if (HasControlStates()) {
-+    document_->GetTaskRunner(TaskType::kInternalDefault)
-+        ->PostDelayedTask(FROM_HERE,
-+                          BindOnce(&FormController::GiveUpOnLateControls,
-+                                   WrapWeakPersistent(this)),
-+                          kLateControlsDelay);
-+  }
 +}
 +
 +void FormController::GiveUpOnLateControls() {
++  if (!document_->IsPageVisible()) {
++    return;
++  }
 +  gave_up_on_late_controls_ = true;
 +  ControlChanged();
  }
