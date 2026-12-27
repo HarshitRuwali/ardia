@@ -15,7 +15,7 @@ LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
                     'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
-                    'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
+                    'ac_desktop_extension_windows.h', 'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_swipe_back.h', 'ac_desktop_tab_observer.h',
                     'ac_desktop_tab_calls.h', 'ac_desktop_tab_policy.h',
@@ -103,7 +103,8 @@ struct DesktopHostCore {
 def keeps_active_only_while_shown():
     core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
     start = core.index('void DesktopHostCore::KeepActiveOnlyWhileShown(')
-    return core[start:core.index('void DesktopHostCore::HandleTabRemoved(')]
+    last = core.index('DesktopHostCore::SettleActiveOnceShown()', start)
+    return core[start:core.index('\n}\n', last) + 3]
 
 
 class DesktopLayerTests(unittest.TestCase):
@@ -135,11 +136,11 @@ class DesktopLayerTests(unittest.TestCase):
         self.assertNotIn('ToggleDevToolsWindow(', calls)
         self.assertIn('tools->CloseWindow();', calls)
 
-    def test_one_class_takes_chromiums_only_page_question_observer(self):
+    def test_one_class_in_each_engine_takes_chromiums_only_page_question_observer(self):
         takers = [path.name for root in (REPO / 'engine', REPO / 'scripts/windows/engine/src')
                   for path in root.rglob('*') if path.suffix in ('.cc', '.h', '.mm')
                   and re.search(r'public (javascript_dialogs::)?AppModalDialogObserver\b', path.read_text())]
-        self.assertEqual(['ac_desktop_tab_observer.cc'], takers)
+        self.assertEqual(['ac_desktop_tab_observer.cc', 'ac_tab_bridge.mm'], sorted(takers))
 
     def test_every_source_is_built_exactly_once(self):
         listed = gn_sources((DESKTOP / 'BUILD.gn').read_text())
@@ -1281,6 +1282,63 @@ int main() {
 }
 """)
 
+    def test_an_offered_tab_says_whether_a_person_opened_it(self):
+        patches = REPO / 'engine/patches'
+        self.assertIn('chromium chromium-new-tab-user-gesture.patch linux,win', (patches / 'series').read_text().splitlines())
+        patch = (patches / 'chromium-new-tab-user-gesture.patch').read_text()
+        self.assertIn('+          params->user_gesture && params->original_user_gesture);', patch)
+        extension = (patches / 'chromium-extension-tab-opener.patch').read_text()
+        self.assertIn('   navigate_params.user_gesture = false;', extension)
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.assertIn('  g_ardia_new_tab_navigation = &OpenedByUser::Note;', core)
+        build = core[core.index('DesktopOpenedTab DesktopHostCore::BuildOpenedTab('):]
+        self.assertRegex(build[:build.index('\n}\n')],
+                         r'Set\("userGesture",\s*OpenedByUser::FromWebContents\(contents\) != nullptr\);')
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_only_the_last_navigation_decides_whether_a_person_opened_the_tab(self):
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        opened = core[core.index('class OpenedByUser :'):core.index('WEB_CONTENTS_USER_DATA_KEY_IMPL(OpenedByUser);')]
+        self.compile_and_run(r"""
+#include <cassert>
+#include <map>
+#include <memory>
+#define WEB_CONTENTS_USER_DATA_KEY_DECL() static_assert(true)
+namespace content {
+struct Data { virtual ~Data() = default; };
+struct WebContents {
+  std::map<const void*, std::unique_ptr<Data>> data;
+  void RemoveUserData(const void* key) { data.erase(key); }
+};
+template <typename T>
+class WebContentsUserData : public Data {
+ public:
+  explicit WebContentsUserData(WebContents&) {}
+  static const void* UserDataKey() { static const int key = 0; return &key; }
+  static void CreateForWebContents(WebContents* contents) {
+    if (!FromWebContents(contents)) contents->data[UserDataKey()].reset(new T(contents));
+  }
+  static T* FromWebContents(WebContents* contents) {
+    auto found = contents->data.find(UserDataKey());
+    return found == contents->data.end() ? nullptr : static_cast<T*>(found->second.get());
+  }
+};
+}
+""" + opened + r"""
+int main() {
+  content::WebContents clicked, by_itself;
+  assert(!OpenedByUser::FromWebContents(&clicked));
+  OpenedByUser::Note(&clicked, true);
+  OpenedByUser::Note(&by_itself, false);
+  assert(OpenedByUser::FromWebContents(&clicked));
+  assert(!OpenedByUser::FromWebContents(&by_itself));
+  OpenedByUser::Note(&clicked, true);
+  assert(OpenedByUser::FromWebContents(&clicked));
+  OpenedByUser::Note(&clicked, false);
+  assert(!OpenedByUser::FromWebContents(&clicked));
+}
+""")
+
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_tab_offer_omits_an_opener_with_a_different_profile(self):
         core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
@@ -1601,8 +1659,10 @@ int main() {
             text = host.read_text()
             body = text[text.index(signature):]
             settle = body.index('core_.KeepActiveOnlyWhileShown(browser, change, selection);')
-            self.assertLess(body.index('if (!browser) {'), settle, host.name)
-            self.assertLess(settle, body.index('change.type()'), host.name)
+            not_hosted = body.index('if (!browser) {')
+            self.assertLess(body.index('return;', not_hosted), settle, host.name)
+            hosted = re.search(r'\n *return;\n *}\n', body[not_hosted:]).end() + not_hosted
+            self.assertEqual(body[hosted:settle].strip(), '', host.name)
             self.assertLess(settle, body.index('core_.creating_tab() || core_.moving_tab()'), host.name)
 
     def test_both_hosts_settle_a_shown_tab_after_its_strip_changes(self):
@@ -2129,6 +2189,12 @@ std::unique_ptr<ScopedKeepAlive>& KeepAlive() {
 void Emit(std::string_view, base::DictValue payload) { emitted.push_back(payload.event); }
 void ClearExiting() { exiting_marked = false; }
 
+namespace ardia {
+bool app_asked_about_downloads = false;
+void SetLinuxQuitAsksAboutDownloads(bool asks) { app_asked_about_downloads = asks; }
+bool LinuxQuitAsksAboutDownloads() { return app_asked_about_downloads; }
+}
+
 namespace ardia::desktop {
 struct CommittedQuitWatch {
   CommittedQuitState Read(bool host_asks_about_downloads) const {
@@ -2223,6 +2289,18 @@ int main() {
   assert(exits_ignoring_unload == 3);
 
   for (bool asked : reads_asked) assert(!asked);
+  dialog_waiting = false;
+  trying_to_quit = true;
+  blocking_downloads = 2;
+  ardia::SetLinuxQuitAsksAboutDownloads(true);
+  WatchQuitCancelled();
+  Tick(kTicksToBound - 1);
+  assert(exits_ignoring_unload == 3 && reads_asked.back());
+  Tick(1);
+  assert(exits_ignoring_unload == 4);
+  trying_to_quit = false;
+  Tick(1);
+  assert(!ardia::LinuxQuitAsksAboutDownloads());
   std::printf("windows quit watch passed\\n");
   return 0;
 }
@@ -2249,7 +2327,7 @@ class CommittedQuitStallTests(unittest.TestCase):
             self.build_and_run(scratch, 'quit_stall_test', ['-O1'])
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
-    def test_windows_waits_out_its_native_downloads_prompt_and_ends_a_stalled_quit(self):
+    def test_windows_waits_for_chromiums_downloads_question_unless_the_app_asked(self):
         win = (WIN / 'main.cc').read_text()
         start = win.index('constexpr base::TimeDelta kQuitCheckEvery =')
         end = win.index('\n}\n\nvoid QuitApp() {', start)
@@ -2297,11 +2375,17 @@ class CommittedQuitStallTests(unittest.TestCase):
             body = linux[linux.index(name):]
             self.assertIn('StopWatchingCommittedQuit();', body[:body.index('\n  }\n')], name)
         watch = win[win.index('void WatchQuitCancelled() {'):]
-        self.assertIn('QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));', watch[:watch.index('\n}\n')])
-        self.assertIn('constexpr bool kWindowsAsksAboutDownloadsItself = false;', win)
+        self.assertIn('QuitStall().Commit(QuitWatch()->Read(ardia::LinuxQuitAsksAboutDownloads()));', watch[:watch.index('\n}\n')])
+        asks = 'ardia::SetLinuxQuitAsksAboutDownloads(true);'
+        sources = [path.read_text() for path in WIN.rglob('*.cc')]
+        self.assertEqual(sum(source.count(asks) for source in sources), 1)
+        self.assertIn(asks + '\n  QuitApp();', win[win.index('void QuitAppAfterItAsked() {'):])
+        self.assertEqual(sum(source.count('QuitAppAfterItAsked') for source in sources), 2,
+                         'only the app itself may quit without the engine asking about downloads')
+        self.assertRegex((WIN / 'host.cc').read_text(), r'verb == "app\.quit"\) \{\s*[^}]*?QuitAppAfterItAsked\(\);')
         still = win[win.index('void CheckQuitStillGoing() {'):]
         still = still[:still.index('\n}\n')]
-        self.assertRegex(still, r'QuitStall\(\)\.Advance\(elapsed_ms,\s*QuitWatch\(\)->Read\(kWindowsAsksAboutDownloadsItself\)\)')
+        self.assertRegex(still, r'QuitStall\(\)\.Advance\(\s*elapsed_ms,\s*QuitWatch\(\)->Read\(ardia::LinuxQuitAsksAboutDownloads\(\)\)\)')
         self.assertIn('chrome::ExitIgnoreUnloadHandlers();', still)
         cancelled = win[win.index('void QuitWasCancelled() {'):]
         self.assertIn('QuitStall().Stop();', cancelled[:cancelled.index('\n}\n')])
@@ -3909,7 +3993,7 @@ def patch_function(text, signature):
 
 class ExtensionWindowsWiringTests(unittest.TestCase):
     patch = (REPO / 'engine/patches/chromium-extension-app-windows.patch').read_text()
-    host = (LINUX / 'ac_linux_extension_windows.cc').read_text()
+    host = (DESKTOP / 'ac_desktop_extension_windows.cc').read_text()
     app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
 
     def test_a_move_resolves_the_current_window_before_planning(self):
@@ -3951,11 +4035,49 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         removed = text[text.index('ardia_closing ='):]
         self.assertLess(removed.index('DispatchTabRemovedEvent('), removed.index('ardia_app_windows::TabGone(web_contents);'))
 
+    def test_a_removal_answers_after_the_events_and_a_slow_page_is_no_error(self):
+        refresh = patch_function(self.patch, '+  void Refresh() {')
+        self.assertLess(refresh.index('announced_ = std::move(after);'), refresh.index('Dispatch(event, '))
+        self.assertLess(refresh.index('Dispatch(event, '), refresh.index('FinishRemovals();'))
+        self.assertEqual(self.patch.count('FinishRemovals();'), 1)
+        asked = patch_function(self.patch, '+  policy::Removal RemovalOf(')
+        for source in ('Current().Find(request.window_id)', 'announced_.Find(request.window_id)'):
+            self.assertIn(source, asked)
+        for caller, expired in (('+  void FinishRemovals() {', 'false'), ('+  void ExpireRequest(', 'true')):
+            body = self.patch[self.patch.index(caller):]
+            body = body[:body.index('\n+  }\n+\n')]
+            self.assertRegex(body, r'RemovalOf\([^)]*, %s\) == policy::Removal::kDone' % expired)
+
+    def test_a_new_window_carries_the_bounds_an_extension_asked_for(self):
+        create = patch_function(self.patch, 'WindowsCreateFunction::CreateArdiaWindow(')
+        for side in ('left', 'top', 'width', 'height'):
+            self.assertIn(f'create_data_->{side}', create)
+        self.assertLess(create.index('SetWindowBounds(*create_data_, *bounds)'), create.index('CreateAppWindow('))
+        self.assertIn('return RespondNow(Error(std::move(bounds_error)));', create)
+        self.assertRegex(create, r'tabs, urls, focused, state, bounds, window_profile,')
+        registry = patch_function(self.patch, '+bool CreateAppWindow(')
+        self.assertRegex(registry, r'SendCreateWindow\(request, tabs, urls, focused, state,\n\+\s+bounds, profile\)')
+        send = self.host[self.host.index('DesktopExtensionWindows::SendCreateWindow('):]
+        send = send[:send.index('\n}\n')]
+        self.assertIn('delegate_->PlaceInApp(*bounds)', send)
+        for side in ('x', 'y', 'width', 'height'):
+            self.assertIn(f'sides.Set("{side}", frame.{side}());', send)
+        self.assertIn('payload.Set("bounds", std::move(sides));', send)
+        self.assertRegex(send, r'if \(place\.display\) \{\s+payload\.Set\("display", HandleText\(place\.display\)\);')
+
+    def test_the_default_size_is_the_apps(self):
+        policy = (DESKTOP / 'ac_desktop_extension_windows_policy.h').read_text()
+        engine = [int(re.search(rf'kDefault{side} = (\d+);', policy)[1]) for side in ('Width', 'Height')]
+        window = (REPO / 'crates/ardia-ui/src/window/mod.rs').read_text()
+        app = re.search(r'pub const DEFAULT_SIZE: \[f32; 2\] = \[([\d.]+), ([\d.]+)\];', window)
+        self.assertEqual(engine, [int(float(side)) for side in app.groups()])
+
     def test_window_bounds_are_dips_on_the_screen(self):
-        bounds = self.host[self.host.index('gfx::Rect ExtensionWindows::BoundsOf('):]
-        bounds = bounds[:bounds.index('\n}\n')]
-        self.assertRegex(bounds, r'if \(!IsRunningOnWayland\(\)\) \{\n    return X11WindowBoundsInScreen\(app_window\);')
-        self.assertIn('WaylandSizeInDip(found->second.size)', bounds)
+        self.assertIn('delegate_->WindowBounds(', self.host)
+        bounds = self.app_host[self.app_host.index('gfx::Rect WindowBounds('):]
+        bounds = bounds[:bounds.index('\n  }\n\n')]
+        self.assertRegex(bounds, r'if \(!IsRunningOnWayland\(\)\) \{\n      return linux_app::X11WindowBoundsInScreen\(app_window\);')
+        self.assertIn('WaylandSizeInDip(described)', bounds)
         self.assertIn('args.FindInt("widthDip")', self.host)
         self.assertIn('args.FindInt("heightDip")', self.host)
         x11 = (LINUX / 'ac_linux_x11_host.cc').read_text()
