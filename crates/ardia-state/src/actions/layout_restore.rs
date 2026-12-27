@@ -406,11 +406,12 @@ impl Tx<'_> {
         checked: &Checked,
     ) -> Vec<Option<TabId>> {
         let mut taken: HashSet<TabId> = HashSet::new();
-        let saved_keys: HashSet<&str> = layout
-            .tabs
-            .iter()
-            .filter_map(|spec| spec.pin_key.as_deref())
-            .collect();
+        let saved = |key: &str| {
+            layout
+                .tabs
+                .iter()
+                .any(|t| t.pin_key.as_deref() == Some(key))
+        };
         layout
             .tabs
             .iter()
@@ -432,16 +433,9 @@ impl Tx<'_> {
                         && self.s.group_of(t.id.as_str()).is_some() == spec.group.is_some()
                 };
                 let mut pins = w.tab_ids.iter().filter_map(|id| self.s.tabs.get(id));
-                let found = pins
-                    .clone()
-                    .find(|t| t.pin_key() == key && fits(t))
-                    .or_else(|| {
-                        pins.find(|t| {
-                            t.id.as_str() == key && !saved_keys.contains(t.pin_key()) && fits(t)
-                        })
-                    })?
-                    .id
-                    .clone();
+                let by_id = |t: &&Arc<Tab>| t.id.as_str() == key && !saved(t.pin_key()) && fits(t);
+                let found = pins.clone().find(|t| t.pin_key() == key && fits(t));
+                let found = found.or_else(|| pins.find(by_id))?.id.clone();
                 taken.insert(found.clone());
                 Some(found)
             })
