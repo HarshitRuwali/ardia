@@ -8,7 +8,8 @@ restore skips. Once the restore has run, the state is the page's own again.
 
 Chromium also waits a second before it reports a change, so a restored field emptied just before the tab closed would
 come back with its old text. The first change to each restored field, and an edit made before the restore, are now
-reported at once, with one report for all the changes of one task. Later changes wait a second as before.
+reported at once, with one report for all the changes of one task. Later changes wait a second as before. A restore that
+leaves values without a field reports too, so the browser drops them and no later reopen brings them back.
 
 --- a/third_party/blink/renderer/core/html/forms/form_controller.cc
 +++ b/third_party/blink/renderer/core/html/forms/form_controller.cc
@@ -126,7 +127,7 @@ reported at once, with one report for all the changes of one task. Later changes
  bool FormController::HasControlStates() const {
    return !saved_form_state_map_.empty();
  }
-@@ -528,15 +581,38 @@
+@@ -528,15 +581,42 @@
    FormControlState state = TakeStateForControl(control);
    if (state.ValueSize() <= 0)
      return;
@@ -153,6 +154,10 @@ reported at once, with one report for all the changes of one task. Later changes
 +  } else if (!edited_before_restore) {
 +    return;
 +  }
++  ScheduleReport();
++}
++
++void FormController::ScheduleReport() {
 +  if (report_scheduled_) {
 +    return;
 +  }
@@ -170,7 +175,7 @@ reported at once, with one report for all the changes of one task. Later changes
  }
  
  void FormController::RestoreControlStateOnUpgrade(ListedElement& control) {
-@@ -544,8 +620,10 @@
+@@ -544,8 +624,10 @@
    if (!control.ShouldSaveAndRestoreFormControlState())
      return;
    FormControlState state = TakeStateForControl(control);
@@ -182,6 +187,16 @@ reported at once, with one report for all the changes of one task. Later changes
  }
  
  void FormController::ScheduleRestore() {
+@@ -578,6 +660,9 @@
+       RestoreControlStateIn(*owner);
+   }
+   did_restore_all_ = true;
++  if (HasControlStates()) {
++    ScheduleReport();
++  }
+ }
+ 
+ Vector<String> FormController::GetReferencedFilePaths(
 --- a/third_party/blink/renderer/core/html/forms/form_controller.h
 +++ b/third_party/blink/renderer/core/html/forms/form_controller.h
 @@ -27,6 +27,7 @@
@@ -208,10 +223,11 @@ reported at once, with one report for all the changes of one task. Later changes
    void ScheduleRestore();
    // Call RestoreAllControlsInDocumentOrder() if it is not called yet in order
    // to restore before 'pageshow' event.
-@@ -146,11 +150,14 @@
+@@ -146,11 +150,15 @@
    // A helper for RestoreControlStateFor() and RestoreControlStateIn().
    void RestoreControlStateInternal(ListedElement& control);
    void RestoreAllControlsInDocumentOrder();
++  void ScheduleReport();
 +  void ReportChange();
  
    Member<Document> document_;

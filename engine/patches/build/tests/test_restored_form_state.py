@@ -53,7 +53,7 @@ class RestoredFormStateTests(unittest.TestCase):
                 self.assertEqual(late, 0, output)
         self.assertIn('reports 0 1 1\n', output)
         self.assertIn('reports-in-turn 3\n', output)
-        self.assertIn('removed-field 1 0\n', output)
+        self.assertIn('removed-field 1 0 1 0\n', output)
         self.assertIn('nothing-kept 0\n', output)
 
     @unittest.skipUnless(COMPILER, 'requires a C++ compiler')

@@ -319,7 +319,9 @@ int main() {
   Page shorter(layouts[0], full.Report());
   std::printf("removed-field %d", holds(shorter.Report()));
   shorter.Open();
-  std::printf(" %d\n", holds(shorter.Report()));
+  std::printf(" %d %d", holds(shorter.Report()), holds(shorter.kept));
+  shorter.RunReports();
+  std::printf(" %d\n", holds(shorter.kept));
   Page typed(layouts[1], {});
   typed.Open();
   for (size_t i = 0; i < 3; ++i) typed.User(i, "text");
