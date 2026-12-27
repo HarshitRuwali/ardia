@@ -6140,6 +6140,11 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn live_modifiers(&self) -> Modifiers {
+        self.platform_window.live_modifiers()
+    }
+
+    #[allow(missing_docs)]
     pub fn mouse_down_serial(&self) -> u64 {
         MOUSE_DOWN_SERIAL.with(Cell::get)
     }
