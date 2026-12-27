@@ -113,13 +113,14 @@ struct Page {
       document.form_controller->ScheduleRestore();
     }
   }
-  static void Run(TaskRunner& runner) {
-    auto tasks = std::move(runner.tasks);
-    runner.tasks.clear();
+  static void Run(std::vector<std::function<void()>>& queue) {
+    auto tasks = std::move(queue);
+    queue.clear();
     for (auto& task : tasks) task();
   }
-  void RunTasks() { Run(document.runner); }
-  void RunReports() { Run(document.reports); }
+  void RunTasks() { Run(document.runner.tasks); }
+  void RunReports() { Run(document.reports.tasks); }
+  void TenSecondsLater() { Run(document.reports.late); }
   void Load() { document.EnsureFormController().RestoreImmediately(); }
   void Changed() {
 #if defined(PATCHED)
@@ -174,10 +175,12 @@ struct Model {
   bool finished = false;
   bool restored = false;
   bool defined = false;
+  bool old = false;
+  size_t defined_at = 0;
   std::vector<std::string> values;
   std::vector<bool> edited;
   std::vector<bool> settled;
-  auto Key() const { return std::tie(parsed, finished, restored, defined, values, edited, settled); }
+  auto Key() const { return std::tie(parsed, finished, restored, defined, old, defined_at, values, edited, settled); }
   bool operator<(const Model& other) const { return Key() < other.Key(); }
 };
 
@@ -229,6 +232,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
           case 'f': page.Finish(); break;
           case 'r': page.RunTasks(); break;
           case 'l': page.Load(); break;
+          case 'o': page.TenSecondsLater(); break;
           case 'u': page.User(step.field, "user"); break;
           case 'c': page.User(step.field, ""); break;
           case 's': page.Script(step.field, "script"); break;
@@ -245,7 +249,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
     for (size_t i = 0; i < count; ++i) {
       if (layout.fields[i].is == Is::kNotKept) continue;
       const bool own = model.settled[i] || model.edited[i] || saved[i].empty();
-      const bool gone = !own && late(i) && !model.defined && model.restored;
+      const bool gone = !own && late(i) && !model.defined && model.old;
       want[i] = own ? model.values[i] : gone ? "" : saved[i];
     }
     const std::vector<std::string> got = Page(layout, page.Report(), false).Open();
@@ -286,12 +290,17 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
       }
       go(next, {'r'});
       go(next, {'l'});
+    } else if (!model.old) {
+      Model next = model;
+      next.old = true;
+      go(next, {'o'});
     }
     bool any_late = false;
     for (size_t i = 0; i < count; ++i) any_late |= late(i);
     if (any_late && !model.defined) {
       Model next = model;
       next.defined = true;
+      next.defined_at = model.parsed + model.finished + model.restored + model.old;
       for (size_t i = 0; i < model.parsed; ++i) {
         if (late(i)) settle(next, i);
       }
@@ -349,12 +358,16 @@ int main() {
   std::printf("removed-field %d", holds(shorter.kept));
   shorter.Open();
   shorter.RunReports();
+  std::printf(" %d", holds(shorter.kept));
+  shorter.TenSecondsLater();
+  shorter.RunReports();
   std::printf(" %d\n", holds(shorter.kept));
 
   const Layout error_page = {"error-page", {}};
   Page offline(error_page, full.Report());
   offline.document.loader.unreachable.empty = false;
   offline.Open();
+  offline.TenSecondsLater();
   offline.Changed();
   offline.RunReports();
   std::printf("error-page %d %d\n", offline.reports, holds(offline.kept));

@@ -27,6 +27,7 @@
 namespace base {
 using TimeDelta = std::chrono::milliseconds;
 constexpr TimeDelta Milliseconds(int count) { return TimeDelta(count); }
+constexpr TimeDelta Seconds(int count) { return TimeDelta(1000 * count); }
 }
 
 using wtf_size_t = uint32_t;
@@ -183,6 +184,8 @@ template <class T, class... Args>
 T* MakeGarbageCollected(Args&&... args) { return new T(std::forward<Args>(args)...); }
 template <class T>
 T* WrapPersistent(T* pointer) { return pointer; }
+template <class T>
+T* WrapWeakPersistent(T* pointer) { return pointer; }
 template <class T, size_t N = 0>
 using HeapVector = Vector<T>;
 template <class K, class V>
@@ -327,10 +330,11 @@ std::function<void()> BindOnce(void (C::*method)(), C* target) {
 }
 struct TaskRunner {
   std::vector<std::function<void()>> tasks;
+  std::vector<std::function<void()>> late;
   void PostTask(int, std::function<void()> task) { tasks.push_back(std::move(task)); }
   void PostDelayedTask(int, std::function<void()> task, base::TimeDelta delay) {
-    assert(delay <= base::Milliseconds(100));
-    tasks.push_back(std::move(task));
+    assert(delay <= base::Milliseconds(100) || delay == base::Seconds(10));
+    (delay > base::Milliseconds(100) ? late : tasks).push_back(std::move(task));
   }
 };
 struct DocumentLoader {
