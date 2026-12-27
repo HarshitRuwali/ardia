@@ -828,6 +828,11 @@ fn an_empty_clipboard_and_the_wrong_platform_chord_do_not_open_the_bar(cx: &mut 
 }
 
 fn slow_clipboard(cx: &mut TestAppContext) -> impl Fn(&str) + use<> {
+    let answer = slow_clipboard_in_any_order(cx);
+    move |text: &str| answer(0, text)
+}
+
+fn slow_clipboard_in_any_order(cx: &mut TestAppContext) -> impl Fn(usize, &str) + use<> {
     type Answers =
         std::rc::Rc<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Option<String>>>>>;
     let answers: Answers = Default::default();
@@ -841,8 +846,8 @@ fn slow_clipboard(cx: &mut TestAppContext) -> impl Fn(&str) + use<> {
             }),
         ))
     });
-    move |text: &str| {
-        let send = answers.borrow_mut().remove(0);
+    move |waiting: usize, text: &str| {
+        let send = answers.borrow_mut().remove(waiting);
         send.send(Some(text.to_owned())).ok();
     }
 }
@@ -981,21 +986,24 @@ fn a_waiting_paste_survives_a_peek_that_took_no_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn pasting_twice_before_the_clipboard_answers_pastes_once(cx: &mut TestAppContext) {
-    let answer = slow_clipboard(cx);
-    let browser = extension_page(cx, Layout::Vertical);
-    browser.keys(cx, "cmd-v");
-    browser.keys(cx, "cmd-v");
-    answer("https://example.com/first");
-    cx.run_until_parked();
-    answer("https://example.com/second");
-    cx.run_until_parked();
-    browser.redraw(cx);
-    assert_eq!(
-        browser.view(cx, |view| view.panel.typed().to_owned()),
-        "https://example.com/second",
-        "the latest paste wins"
-    );
+fn the_latest_of_two_pastes_wins_whichever_is_answered_first(cx: &mut TestAppContext) {
+    let (first, second) = ("https://example.com/first", "https://example.com/second");
+    for answers in [[(0, first), (0, second)], [(1, second), (0, first)]] {
+        let answer = slow_clipboard_in_any_order(cx);
+        let browser = extension_page(cx, Layout::Vertical);
+        browser.keys(cx, "cmd-v");
+        browser.keys(cx, "cmd-v");
+        for (waiting, text) in answers {
+            answer(waiting, text);
+            cx.run_until_parked();
+        }
+        browser.redraw(cx);
+        assert_eq!(
+            browser.view(cx, |view| view.panel.typed().to_owned()),
+            second,
+            "answered in the order {answers:?}"
+        );
+    }
 }
 
 #[gpui::test]
