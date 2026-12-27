@@ -92,7 +92,7 @@ impl PopupHostBridge for FakePopupHostBridge {
         None
     }
 
-    fn switcher_keys_held(&self, _: Modifiers) -> bool {
+    fn switcher_keys_held(&self, _: Modifiers, _: gpui::Modifiers) -> bool {
         false
     }
 }

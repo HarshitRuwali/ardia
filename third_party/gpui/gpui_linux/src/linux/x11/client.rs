@@ -1484,8 +1484,27 @@ impl X11Client {
                 if let Some(handler) = state.xim_handler.as_mut() {
                     handler.window = event.event;
                 }
+                let missed = modifiers_not_told(
+                    &state.xkb,
+                    (
+                        state.last_modifiers_changed_event,
+                        state.last_capslock_changed_event,
+                    ),
+                );
+                if let Some((modifiers, capslock)) = missed {
+                    state.modifiers = modifiers;
+                    state.last_modifiers_changed_event = modifiers;
+                    state.capslock = capslock;
+                    state.last_capslock_changed_event = capslock;
+                }
                 drop(state);
                 self.enable_ime();
+                if let Some((modifiers, capslock)) = missed {
+                    window.handle_input(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers,
+                        capslock,
+                    }));
+                }
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;
@@ -3619,12 +3638,18 @@ fn apply_xkb_state(
         latched_group,
         locked_group,
     );
-    let modifiers = modifiers_from_xkb(xkb);
-    let capslock = capslock_from_xkb(xkb);
     XkbStateChange {
         layout_changed: group != old_layout,
-        modifiers: (focused && last != (modifiers, capslock)).then_some((modifiers, capslock)),
+        modifiers: modifiers_not_told(xkb, last).filter(|_| focused),
     }
+}
+
+fn modifiers_not_told(
+    xkb: &xkbc::State,
+    last: (Modifiers, Capslock),
+) -> Option<(Modifiers, Capslock)> {
+    let now = (modifiers_from_xkb(xkb), capslock_from_xkb(xkb));
+    (now != last).then_some(now)
 }
 
 fn note_xinput_press(clicks: &mut ClickCount, over_gpui: bool) {
@@ -3696,6 +3721,24 @@ mod tests {
                 .modifiers
                 .is_some_and(|(modifiers, _)| modifiers.shift),
             "a focused window gets Shift"
+        );
+    }
+
+    #[test]
+    fn a_window_that_gets_the_keyboard_hears_the_keys_pressed_before() {
+        let keymap = test_keymap("us");
+        let mut xkb = xkbc::State::new(&keymap);
+        let control = 1 << keymap.mod_get_index(xkbc::MOD_NAME_CTRL);
+        let nothing = (Modifiers::default(), Capslock::default());
+        let elsewhere = apply_xkb_state(&mut xkb, [control, 0, 0, 0, 0, 0], 0, nothing, false);
+        assert!(elsewhere.modifiers.is_none(), "another window has the keys");
+        let told = modifiers_not_told(&xkb, nothing).expect("Ctrl is down at focus");
+        assert!(told.0.control);
+        assert!(modifiers_not_told(&xkb, told).is_none(), "told only once");
+        let released = apply_xkb_state(&mut xkb, [0; 6], 0, told, true);
+        assert!(
+            released.modifiers.is_some_and(|(now, _)| !now.control),
+            "the release is a change, so the tab switcher closes"
         );
     }
 

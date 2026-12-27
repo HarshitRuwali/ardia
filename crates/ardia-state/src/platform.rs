@@ -46,6 +46,10 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
+    pub const fn pip_captions(self) -> bool {
+        self.0.is_mac()
+    }
+
     pub const fn unpacks_archives_unseen(self) -> bool {
         self.0.is_mac()
     }
@@ -221,6 +225,7 @@ mod tests {
         assert!(!mac.capabilities.app_saves_frames());
         assert!(mac.capabilities.webkit_engine_option());
         assert!(mac.capabilities.copy_screenshot());
+        assert!(mac.capabilities.pip_captions());
         assert!(mac.capabilities.unpacks_archives_unseen());
         assert!(mac.capabilities.shared_folder_menus());
         assert!(mac.capabilities.safari_import_tile());
@@ -250,6 +255,7 @@ mod tests {
         let windows = PlatformProfile::for_os(Platform::Windows);
         assert!(!windows.capabilities.webkit_engine_option());
         assert!(!windows.capabilities.copy_screenshot());
+        assert!(!windows.capabilities.pip_captions());
         assert!(!windows.capabilities.unpacks_archives_unseen());
         assert!(!windows.capabilities.shared_folder_menus());
         assert!(!windows.capabilities.safari_import_tile());
@@ -280,6 +286,7 @@ mod tests {
         let linux = PlatformProfile::for_os(Platform::Linux);
         assert!(!linux.capabilities.webkit_engine_option());
         assert!(!linux.capabilities.copy_screenshot());
+        assert!(!linux.capabilities.pip_captions());
         assert!(!linux.capabilities.unpacks_archives_unseen());
         assert!(!linux.capabilities.shared_folder_menus());
         assert!(!linux.capabilities.safari_import_tile());
