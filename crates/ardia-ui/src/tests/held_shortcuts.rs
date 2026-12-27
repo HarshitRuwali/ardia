@@ -9,6 +9,17 @@ enum Press {
     New,
     Repeat,
     X11Repeat,
+    WorkedOut,
+}
+
+impl Press {
+    fn native(self) -> gpui::NativeRepeat {
+        match self {
+            Press::X11Repeat => gpui::NativeRepeat::Yes,
+            Press::WorkedOut => gpui::NativeRepeat::WorkedOut,
+            Press::New | Press::Repeat => gpui::NativeRepeat::No,
+        }
+    }
 }
 
 fn send(browser: &Browser, cx: &mut TestAppContext, event: KeyDownEvent, press: Press) -> bool {
@@ -20,7 +31,7 @@ fn send(browser: &Browser, cx: &mut TestAppContext, event: KeyDownEvent, press: 
     gpui::note_key_repeats(!matches!(press, Press::New));
     let left = window
         .update(cx, |_, window, cx| {
-            gpui::dispatch_native_key(matches!(press, Press::X11Repeat), Vec::new(), || {
+            gpui::dispatch_native_key(press.native(), Vec::new(), || {
                 window.dispatch_event(event, cx).propagate
             })
         })
@@ -99,4 +110,26 @@ fn a_click_on_the_sidebar_button_counts_while_a_key_is_held(cx: &mut TestAppCont
     gpui::note_key_repeats(false);
     cx.run_until_parked();
     assert_eq!(hides_the_sidebar(&browser), !before);
+}
+
+#[gpui::test]
+fn a_repeat_only_worked_out_from_timestamps_may_be_a_tap_so_it_counts(cx: &mut TestAppContext) {
+    if Platform::current().is_mac() {
+        return;
+    }
+    let browser = Browser::open_on(cx, Platform::Linux);
+    let mut expected = hides_the_sidebar(&browser);
+    for press in [
+        Press::New,
+        Press::WorkedOut,
+        Press::WorkedOut,
+        Press::New,
+        Press::WorkedOut,
+    ] {
+        key(&browser, cx, "ctrl-s", press);
+        expected = !expected;
+        assert_eq!(hides_the_sidebar(&browser), expected, "{press:?}");
+    }
+    key(&browser, cx, "ctrl-s", Press::X11Repeat);
+    assert_eq!(hides_the_sidebar(&browser), expected, "this one is certain");
 }

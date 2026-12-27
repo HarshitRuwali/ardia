@@ -495,3 +495,55 @@ fn a_repeat_queued_before_an_unrelated_closing_still_belongs_to_its_window(
     native(cx, second, NativeRepeat::Yes);
     assert!(cx.windows().is_empty(), "a later hold is its own");
 }
+
+#[crate::test]
+fn only_the_last_press_decides_whether_a_repeat_is_certain(cx: &mut TestAppContext) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    const LENGTH: u32 = 4;
+    let window = cx.add_window(|_, cx| ClosesOnKey(cx.focus_handle()));
+    let window = AnyWindowHandle::from(window);
+    let kinds = [
+        (NativeRepeat::No, false),
+        (NativeRepeat::No, true),
+        (NativeRepeat::Yes, false),
+        (NativeRepeat::WorkedOut, false),
+        (NativeRepeat::WorkedOut, true),
+    ];
+    for plan in 0..kinds.len().pow(LENGTH) {
+        for at in 0..LENGTH {
+            let (repeat, is_held) = kinds[plan / kinds.len().pow(at) % kinds.len()];
+            let press = KeyDownEvent {
+                keystroke: Keystroke::parse("a").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            };
+            dispatch_native_key(repeat, Vec::new(), || {
+                cx.update_window(window, |_, window, cx| {
+                    window.dispatch_event(press.to_platform_input(), cx);
+                })
+                .unwrap()
+            });
+            let repeats = is_held || repeat != NativeRepeat::No;
+            let certain = is_held || repeat == NativeRepeat::Yes;
+            for lets_go in [false, true] {
+                if lets_go {
+                    crate::note_key_let_go();
+                }
+                assert_eq!(crate::key_repeats(), repeats, "{repeat:?} {is_held}");
+                assert_eq!(
+                    crate::key_certainly_repeats(),
+                    certain,
+                    "{repeat:?} {is_held}"
+                );
+            }
+        }
+    }
+    crate::note_key_repeats(true);
+    assert!(
+        crate::key_certainly_repeats(),
+        "a page or a Mac says so itself"
+    );
+    crate::note_key_repeats(false);
+}

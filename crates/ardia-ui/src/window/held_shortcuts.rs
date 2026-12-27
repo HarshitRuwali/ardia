@@ -12,7 +12,7 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if id != Command::ToggleSidebar.id() || !gpui::key_repeats() {
+        if id != Command::ToggleSidebar.id() || !gpui::key_certainly_repeats() {
             self.run_command_with_modifiers(id, modifiers, window, cx);
         }
     }
