@@ -2,6 +2,24 @@ use super::*;
 
 type Arrivals = HashMap<(WindowId, u8), TabId>;
 
+fn parked_folder_keys<'a>(parked: &'a ParkedPins, folder: &'a str) -> HashSet<&'a str> {
+    let mut inside = vec![folder];
+    let mut at = 0;
+    while let Some(id) = inside.get(at).copied() {
+        let within = parked.groups.iter();
+        let within = within.filter(|g| g.parent_id.as_deref() == Some(id));
+        for g in within {
+            if !inside.contains(&g.id.as_str()) {
+                inside.push(&g.id);
+            }
+        }
+        at += 1;
+    }
+    let tabs = parked.tabs.iter();
+    let tabs = tabs.filter(|t| t.group_id.as_deref().is_some_and(|g| inside.contains(&g)));
+    tabs.map(|t| t.id.as_str()).collect()
+}
+
 impl Tx<'_> {
     pub(super) fn move_tabs_to_profile(
         &mut self,
@@ -156,9 +174,21 @@ impl Tx<'_> {
             .filter(|v| v.tab_ids().iter().all(|t| members.contains(t)))
             .cloned()
             .collect();
+        let pinned = place.map_or(g.pinned, |place| {
+            let parent = place.parent.as_ref().and_then(|p| self.s.groups.get(p));
+            parent.map_or(place.pinned, |p| p.pinned)
+        });
+        let new_keys = pinned && !self.has_same_pinned_folder(&g, profile);
+        let taken = self.pin_keys_in(profile);
         let mut arrivals = Arrivals::new();
         for id in &g.tab_ids {
-            self.move_tab_into_profile(id, profile, None, &mut arrivals);
+            if self.move_tab_into_profile(id, profile, None, &mut arrivals)
+                && new_keys
+                && taken.contains(self.s.tabs[id].pin_key())
+            {
+                let key = self.ids.tab().as_str().to_owned();
+                self.edit_tab(id, Topics::TABS, false, |t| t.pin_key = Some(key))?;
+            }
         }
         let arrived = |s: &BrowserState, id: &TabId| {
             s.tabs
@@ -254,6 +284,31 @@ impl Tx<'_> {
             self.switch_to(&last);
         }
         Ok(())
+    }
+
+    fn pin_keys_of(&self, tabs: &[TabId]) -> HashSet<&str> {
+        let tabs = tabs.iter().filter_map(|t| self.s.tabs.get(t));
+        tabs.map(|t| t.pin_key()).collect()
+    }
+
+    fn has_same_pinned_folder(&self, folder: &TabGroup, profile: &ProfileId) -> bool {
+        let keys = self.pin_keys_of(&folder.tab_ids);
+        let mut there = self.s.groups.values();
+        let parked = self.s.persisted.parked_pins.get(profile);
+        there.any(|g| g.pinned && g.profile_id == *profile && self.pin_keys_of(&g.tab_ids) == keys)
+            || parked.is_some_and(|p| {
+                p.groups
+                    .iter()
+                    .any(|g| parked_folder_keys(p, &g.id) == keys)
+            })
+    }
+
+    fn pin_keys_in(&self, profile: &ProfileId) -> HashSet<String> {
+        let there = self.s.tabs.values().filter(|t| t.profile_id == *profile);
+        let parked = self.s.persisted.parked_pins.get(profile);
+        let parked = parked.into_iter().flat_map(|p| &p.tabs);
+        let there = there.map(|t| t.pin_key().to_owned());
+        there.chain(parked.map(|t| t.id.clone())).collect()
     }
 
     fn place_group(&mut self, group: &GroupId, place: &GroupPlace) -> Result<(), ActionError> {

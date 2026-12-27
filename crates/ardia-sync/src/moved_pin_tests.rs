@@ -1,4 +1,6 @@
-use ardia_state::actions::{Action, NewTab, ProfilePatch};
+use std::collections::BTreeSet;
+
+use ardia_state::actions::{Action, NewTab, PageUpdate, ProfilePatch};
 use ardia_state::model::TabPin;
 use ardia_state::{ProfileId, TabId, WindowId};
 
@@ -7,6 +9,9 @@ use super::tests::{Mac, mac, open_win, pstr, tmp};
 
 const MAIL: &str = "https://mail.example/";
 const NEWS: &str = "https://news.example/";
+const DOCS: &str = "https://docs.example/";
+const SAVED: &str = "https://docs.example/saved";
+const READING: &str = "https://docs.example/reading";
 
 fn edit(m: &Mac, action: Action) {
     let before = m.store.snapshot();
@@ -50,11 +55,11 @@ fn pin_page(m: &Mac, window: WindowId, url: &str, pin: TabPin) -> TabId {
     id
 }
 
-fn window_on_only_mail(m: &Mac, pin: TabPin) -> (WindowId, TabId) {
+fn window_on_only(m: &Mac, url: &str, pin: TabPin) -> (WindowId, TabId) {
     let win = open_win(&m.store, &default_profile(), None);
-    let mail = pin_page(m, win.clone(), MAIL, pin);
+    let page = pin_page(m, win.clone(), url, pin);
     let mut tabs = m.store.snapshot().windows[&win].tab_ids.to_vec();
-    tabs.retain(|t| *t != mail);
+    tabs.retain(|t| *t != page);
     edit(
         m,
         Action::CloseTabs {
@@ -62,7 +67,7 @@ fn window_on_only_mail(m: &Mac, pin: TabPin) -> (WindowId, TabId) {
             last_closes_window: false,
         },
     );
-    (win, mail)
+    (win, page)
 }
 
 #[test]
@@ -80,7 +85,7 @@ fn a_pin_moved_to_another_profile_stays_in_the_other_window_and_on_the_other_dev
         if shared {
             share_top_apps(&a, &work);
         }
-        let (_, mail) = window_on_only_mail(&a, pin);
+        let (_, mail) = window_on_only(&a, MAIL, pin);
         let kept = open_win(&a.store, &home, None);
         let path = pstr(folder.path());
         a.engine.turn_on(&path).unwrap();
@@ -121,4 +126,174 @@ fn a_pin_moved_to_another_profile_stays_in_the_other_window_and_on_the_other_dev
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[derive(Debug, PartialEq)]
+struct Shown {
+    pins: Vec<String>,
+    folders: Vec<BTreeSet<String>>,
+}
+
+fn shown(m: &Mac, window: &WindowId, profile: &ProfileId) -> Shown {
+    let s = m.store.snapshot();
+    let tabs = s.windows[window].tab_ids.iter().map(|t| &s.tabs[t]);
+    let tabs: Vec<_> = tabs.filter(|t| t.profile_id == *profile).collect();
+    let folders = s.groups.values().filter(|g| g.pinned);
+    let folders = folders.map(|g| {
+        let mine = tabs.iter().filter(|t| g.tab_ids.contains(&t.id));
+        mine.map(|t| t.pin_home().to_owned()).collect()
+    });
+    let folders = folders.filter(|pages: &BTreeSet<String>| !pages.is_empty());
+    let grouped = |t: &TabId| s.groups.values().any(|g| g.tab_ids.contains(t));
+    let pins = tabs.iter().filter(|t| t.pin.is_some() && !grouped(&t.id));
+    let mut pins: Vec<String> = pins.map(|t| t.pin_home().to_owned()).collect();
+    pins.sort();
+    Shown {
+        pins,
+        folders: folders.collect(),
+    }
+}
+
+fn folder_next_to_a_copy_of_its_pin(shared: bool, away: bool) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let (dir, a, b) = (tmp(), mac("pc-a"), mac("pc-b"));
+    let home = default_profile();
+    let work = create_profile(&a.store, "Work");
+    if shared {
+        share_top_apps(&a, &work);
+    }
+    let (moved, docs) = window_on_only(&a, DOCS, TabPin::Row);
+    let kept = open_win(&a.store, &home, None);
+    let path = pstr(dir.path());
+    a.engine.turn_on(&path).unwrap();
+    a.cycles(2);
+    b.engine.enter_phrase(&path, &a.words()).unwrap();
+    let both = || {
+        for _ in 0..3 {
+            b.cycles(1);
+            a.cycles(1);
+        }
+    };
+    both();
+    let elsewhere = b.engine.published().view.remote_profiles;
+    let work_there = b.engine.add_remote_profile(&elsewhere[0].sync_id).unwrap();
+    both();
+    let there = [&home, &home, &work_there, &work_there];
+    let there = there.map(|p| (open_win(&b.store, p, None), p));
+    both();
+    let mut check = |m: &Mac, window: &WindowId, profile: &ProfileId, want: &Shown, when: &str| {
+        let got = shown(m, window, profile);
+        if got != *want {
+            let device = &m.name;
+            let window = format!("{device}, {window}, profile {profile}");
+            wrong.push(format!("{when}: {window} shows {got:?}, not {want:?}"));
+        }
+    };
+    let profile = work.clone();
+    let tabs = vec![docs.clone()];
+    edit(
+        &a,
+        Action::MoveTabsToProfile {
+            tabs,
+            profile,
+            before: None,
+            background: false,
+        },
+    );
+    pin_page(&a, kept.clone(), MAIL, TabPin::TILE);
+    both();
+    let pins = |urls: &[&str]| urls.iter().map(|u| (*u).to_owned()).collect::<Vec<_>>();
+    let mail: &[&str] = if shared { &[MAIL] } else { &[] };
+    let in_home = Shown {
+        pins: pins(&[DOCS, MAIL]),
+        folders: Vec::new(),
+    };
+    let in_work = Shown {
+        pins: pins(&[&[DOCS], mail].concat()),
+        folders: Vec::new(),
+    };
+    let expect = |p: &ProfileId| if *p == home { &in_home } else { &in_work };
+    check(&a, &kept, &home, &in_home, "after the pin moved");
+    for (window, p) in &there {
+        check(&b, window, p, expect(p), "after the pin moved");
+    }
+
+    let url = Some(SAVED.into());
+    let tab = docs.clone();
+    edit(&a, Action::SetPinnedUrl { tab, url });
+    let update = PageUpdate {
+        url: Some(READING.into()),
+        ..PageUpdate::default()
+    };
+    let tab = docs.clone();
+    edit(&a, Action::UpdatePage { tab, update });
+    let tab = NewTab {
+        url: Some(NEWS.into()),
+        ..NewTab::default()
+    };
+    let window = moved.clone();
+    let news = a.store.dispatch(Action::NewTab { window, tab }).unwrap();
+    let news = news.tab.unwrap();
+    let group = Action::GroupTabs {
+        tabs: vec![docs.clone(), news.clone()],
+        name: "Reading".into(),
+        pinned: true,
+    };
+    let group = a.store.dispatch(group).unwrap().group.unwrap();
+    both();
+    let folder = || vec![BTreeSet::from([SAVED.to_owned(), NEWS.to_owned()])];
+    let in_work = Shown {
+        pins: pins(mail),
+        folders: folder(),
+    };
+    for (window, _) in there.iter().filter(|(_, p)| **p == work_there) {
+        check(&b, window, &work_there, &in_work, "with the folder in Work");
+    }
+    let profile = home.clone();
+    edit(
+        &a,
+        Action::MoveGroupToProfile {
+            group,
+            profile,
+            background: false,
+            place: None,
+        },
+    );
+    if away {
+        a.cycles(4);
+    }
+    both();
+    let in_home = Shown {
+        pins: pins(&[DOCS, MAIL]),
+        folders: folder(),
+    };
+    let in_work = Shown {
+        pins: pins(mail),
+        folders: Vec::new(),
+    };
+    let expect = |p: &ProfileId| if *p == home { &in_home } else { &in_work };
+    for window in [&moved, &kept] {
+        check(&a, window, &home, &in_home, "after the folder moved");
+    }
+    for (window, p) in &there {
+        check(&b, window, p, expect(p), "after the folder moved");
+    }
+    let s = a.store.snapshot();
+    for (tab, url) in [(&docs, READING), (&news, NEWS)] {
+        if s.tabs.get(tab).is_none_or(|t| t.url != url) {
+            wrong.push(format!("the open page {url} is gone"));
+        }
+    }
+    wrong
+}
+
+#[test]
+fn a_folder_moved_next_to_a_copy_of_its_pin_keeps_every_pin_address_and_page() {
+    let mut wrong = Vec::new();
+    for (shared, away) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("shared Top Apps {shared}, other device away {away}");
+        let lost = folder_next_to_a_copy_of_its_pin(shared, away);
+        wrong.extend(lost.iter().map(|what| format!("{case}: {what}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
