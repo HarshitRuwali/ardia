@@ -217,10 +217,11 @@ impl CalendarHub {
         now: i64,
     ) -> bool {
         let open = KeptOpen::of(state);
-        if group
-            .tab_ids
-            .iter()
-            .any(|tab| open.keeps(tab) || state.in_pinned_container(tab.as_str()))
+        if group.pinned
+            || group
+                .tab_ids
+                .iter()
+                .any(|tab| open.keeps(tab) || state.in_pinned_container(tab.as_str()))
         {
             return false;
         }

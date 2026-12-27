@@ -145,6 +145,15 @@ fn a_pinned_meeting_group_stays_and_is_never_asked() {
         assert!(ended.tick(second * 10_000));
     }
     assert_eq!(ended.asked(), 0);
+    let tabs = ended.store.snapshot().groups[&ended.group].tab_ids.clone();
+    ended
+        .store
+        .dispatch(Action::CloseTabs {
+            tabs,
+            last_closes_window: false,
+        })
+        .expect("its tabs close");
+    assert!(ended.tick(HOUR), "an empty pinned group stays too");
 }
 
 #[test]
