@@ -400,6 +400,41 @@ pub fn keys_for(text: &str, platform: Platform) -> String {
     key_text(&text, platform).into_owned()
 }
 
+pub fn tour_split_body(platform: Platform) -> String {
+    let text = match platform {
+        Platform::Mac => {
+            "Drag a tab onto the page to split the window, or press ⌃⇧=. ⌃⇧] and ⌃⇧[ move between the panes."
+        }
+        Platform::Windows | Platform::Linux => {
+            "Drag a tab onto the page to split the window, or press ⌘\\. ⌃⇧] and ⌃⇧[ move between the panes."
+        }
+    };
+    key_text(text, platform).into_owned()
+}
+
+pub fn tour_done_body(platform: Platform) -> String {
+    let text = match platform {
+        Platform::Mac | Platform::Windows => {
+            "Everything else is in the menu bar and in Settings (⌘,). You can take this tour again from the Help menu."
+        }
+        Platform::Linux => {
+            "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu."
+        }
+    };
+    key_text(text, platform).into_owned()
+}
+
+pub const fn capture_block_hint(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Click or drag to capture \u{b7} \u{2318}-scroll for a bigger or smaller block \u{b7} Esc to cancel"
+        }
+        Platform::Windows | Platform::Linux => {
+            "Click or drag to capture \u{b7} Ctrl-scroll for a bigger or smaller block \u{b7} Esc to cancel"
+        }
+    }
+}
+
 pub const fn current_password_app_pairing_steps(in_applications: bool) -> &'static str {
     password_app_pairing_steps(PLATFORM, in_applications)
 }
@@ -436,6 +471,7 @@ pub const VIEW_DATA_DETAIL: &str = view_data_detail(PLATFORM);
 pub const RESET_BODY: &str = reset_body(PLATFORM);
 pub const PASSWORDS_DETAIL: &str = passwords_detail(PLATFORM);
 pub const PASSWORDS_LOCKED_DETAIL: &str = passwords_locked_detail(PLATFORM);
+pub const CAPTURE_BLOCK_HINT: &str = capture_block_hint(PLATFORM);
 
 pub const MAC_ONLY_WORDS: [&str; 7] = [
     "iCloud",
@@ -500,6 +536,9 @@ mod tests {
                 password_manager_apps_note(platform, false),
                 passwords_detail(platform),
                 passwords_locked_detail(platform),
+                &tour_split_body(platform),
+                &tour_done_body(platform),
+                capture_block_hint(platform),
                 &unlock_lead,
                 &unlock_detail,
                 &format!("this {}", computer(platform)),
@@ -773,6 +812,34 @@ mod tests {
     }
 
     #[test]
+    fn tour_and_capture_copy_reads_exactly_as_written_on_each_platform() {
+        for (platform, split, done, hint) in [
+            (
+                Platform::Mac,
+                "Drag a tab onto the page to split the window, or press ⌃⇧=. ⌃⇧] and ⌃⇧[ move between the panes.",
+                "Everything else is in the menu bar and in Settings (⌘,). You can take this tour again from the Help menu.",
+                "Click or drag to capture · ⌘-scroll for a bigger or smaller block · Esc to cancel",
+            ),
+            (
+                Platform::Windows,
+                "Drag a tab onto the page to split the window, or press Ctrl+\\. Win+Shift+] and Win+Shift+[ move between the panes.",
+                "Everything else is in the menu bar and in Settings (Ctrl+,). You can take this tour again from the Help menu.",
+                "Click or drag to capture · Ctrl-scroll for a bigger or smaller block · Esc to cancel",
+            ),
+            (
+                Platform::Linux,
+                "Drag a tab onto the page to split the window, or press Ctrl+\\. Super+Shift+] and Super+Shift+[ move between the panes.",
+                "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu.",
+                "Click or drag to capture · Ctrl-scroll for a bigger or smaller block · Esc to cancel",
+            ),
+        ] {
+            assert_eq!(tour_split_body(platform), split, "{platform:?}");
+            assert_eq!(tour_done_body(platform), done, "{platform:?}");
+            assert_eq!(capture_block_hint(platform), hint, "{platform:?}");
+        }
+    }
+
+    #[test]
     fn the_current_platform_picks_its_own_settings_copy() {
         let platform = Platform::current();
         for (current, expected) in [
@@ -783,6 +850,7 @@ mod tests {
             (RESET_BODY, reset_body(platform)),
             (PASSWORDS_DETAIL, passwords_detail(platform)),
             (PASSWORDS_LOCKED_DETAIL, passwords_locked_detail(platform)),
+            (CAPTURE_BLOCK_HINT, capture_block_hint(platform)),
         ] {
             assert_eq!(current, expected);
         }
