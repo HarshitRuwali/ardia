@@ -629,7 +629,7 @@ fn sync_both(a: &Mac, b: &Mac) {
 
 const RENAMED: &str = "https://renamed.example/";
 
-fn joined_with_old_keys(pin: &TabPin) -> ([Mac; 3], [tempfile::TempDir; 2]) {
+pub(super) fn joined_with_old_keys(pin: &TabPin) -> ([Mac; 3], [tempfile::TempDir; 2]) {
     let (first, second) = (tmp(), tmp());
     let (a, b, c) = (mac("pc-a"), mac("pc-b"), mac("pc-c"));
     for m in [&a, &b] {
@@ -681,7 +681,7 @@ fn joined_with_old_keys(pin: &TabPin) -> ([Mac; 3], [tempfile::TempDir; 2]) {
     (macs, [first, second])
 }
 
-fn sync_all([a, b, c]: &[Mac; 3]) {
+pub(super) fn sync_all([a, b, c]: &[Mac; 3]) {
     for _ in 0..3 {
         sync_both(c, b);
         a.cycles(1);
@@ -722,7 +722,7 @@ fn a_pin_and_a_folder_matched_when_joining_stay_when_their_old_keys_arrive_from_
     }
 }
 
-fn show(m: &Mac, home: &str) {
+pub(super) fn show(m: &Mac, home: &str) {
     let s = m.store.snapshot();
     let mut tabs = s.tabs.values();
     let tab = tabs.find(|t| t.pin.is_some() && t.pin_home() == home);
@@ -730,7 +730,7 @@ fn show(m: &Mac, home: &str) {
     m.store.dispatch(Action::ActivateTab { tab }).unwrap();
 }
 
-fn assert_no_key_names_two(macs: &[Mac; 3], when: &str) {
+pub(super) fn assert_no_key_names_two(macs: &[Mac; 3], when: &str) {
     let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for m in macs {
         let s = m.store.snapshot();

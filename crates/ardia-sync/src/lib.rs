@@ -55,6 +55,8 @@ mod rebase_tests;
 #[cfg(test)]
 mod settings_commit_tests;
 #[cfg(test)]
+mod shared_key_tests;
+#[cfg(test)]
 mod skipped_profile_tests;
 #[cfg(test)]
 mod tests;
