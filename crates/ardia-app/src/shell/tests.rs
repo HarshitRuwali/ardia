@@ -1433,7 +1433,7 @@ fn a_quit_question_comes_to_the_front_when_another_app_is_there(cx: &mut gpui::T
         let activated = cx.app_activations().len();
         let named = background.then(|| last.0.clone());
         cx.update(|cx| {
-            shell.apply(ShellEffect::ComeForwardToAsk, cx);
+            shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx);
             shell.come_forward_to_ask(named.as_ref(), cx);
         });
         cx.run_until_parked();
@@ -1472,12 +1472,19 @@ fn a_quit_question_comes_to_the_front_when_another_app_is_there(cx: &mut gpui::T
         let mut other = gpui::VisualTestContext::from_window(older.1, cx);
         other.update(|window, _| window.activate_window());
         other.run_until_parked();
-        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk, cx));
+        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx));
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| cx.active_window()), Some(last.1), "it asks");
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert_eq!(reply.try_recv(), Ok(Some(false)));
+
+        gpui::VisualTestContext::from_window(last.1, cx).deactivate_window();
+        let window = Some(older.0.clone());
+        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk { window }, cx));
+        cx.run_until_parked();
+        let front = cx.update(|cx| cx.active_window());
+        assert_eq!(front, Some(older.1), "its page asks");
     }
 }
 
@@ -1524,7 +1531,7 @@ fn a_quit_shows_the_downloads_question_in_the_window_that_asks(cx: &mut gpui::Te
         assert_eq!(shell.quit_question.upgrade().is_some(), quitting);
         if quitting {
             go_elsewhere(cx);
-            cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk, cx));
+            cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx));
             cx.run_until_parked();
             assert_eq!(cx.update(|cx| cx.active_window()), Some(asks));
         }

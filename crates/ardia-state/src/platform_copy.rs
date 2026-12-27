@@ -227,6 +227,101 @@ pub const fn recovery_kit_moving_text(platform: Platform) -> &'static str {
     }
 }
 
+pub const fn daily_count_short(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Either way, Ardia sends one anonymous “opened today” count a day, with its version and macOS version and no persistent ID."
+        }
+        Platform::Windows => {
+            "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Windows, and no OS version or persistent ID."
+        }
+        Platform::Linux => {
+            "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Linux, and no OS version or persistent ID."
+        }
+    }
+}
+
+pub const fn sharing_footnote(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Sent to ardia.dev with a random ID made on this Mac, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync."
+        }
+        Platform::Windows => {
+            "Sent to ardia.dev with a random ID made on this PC, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync."
+        }
+        Platform::Linux => {
+            "Sent to ardia.dev with a random ID made on this computer, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync."
+        }
+    }
+}
+
+pub const fn view_data_detail(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Saves the local copy to your Downloads folder and shows it in Finder.",
+        Platform::Windows => {
+            "Saves the local copy to your Downloads folder and shows it in File Explorer."
+        }
+        Platform::Linux => "Saves the local copy to your Downloads folder and shows it in Files.",
+    }
+}
+
+pub const fn reset_body(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this Mac is deleted."
+        }
+        Platform::Windows => {
+            "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this PC is deleted."
+        }
+        Platform::Linux => {
+            "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this computer is deleted."
+        }
+    }
+}
+
+pub const fn password_manager_apps_note(platform: Platform, in_applications: bool) -> &'static str {
+    match platform {
+        Platform::Linux => {
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps. For 1Password, add ardia on its own line to /etc/1password/custom_allowed_browsers (owned by root, writable only by root), then quit and reopen 1Password."
+        }
+        Platform::Windows => {
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps."
+        }
+        Platform::Mac if in_applications => {
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, add Ardia once: in the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
+        }
+        Platform::Mac => {
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose it."
+        }
+    }
+}
+
+pub const fn passwords_detail(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Saved on this Mac, separately for each profile, and encrypted with a key in your Keychain."
+        }
+        Platform::Windows => {
+            "Saved on this PC, separately for each profile, and encrypted with a key in Windows protected storage."
+        }
+        Platform::Linux => {
+            "Saved on this computer, separately for each profile, and encrypted with a key in your keyring."
+        }
+    }
+}
+
+pub const fn passwords_locked_detail(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Unlock with Touch ID or your login password to see them.",
+        Platform::Windows => "Unlock with Windows Hello or your Windows password to see them.",
+        Platform::Linux => "Unlock with your login password to see them.",
+    }
+}
+
+pub const fn current_password_manager_apps_note(in_applications: bool) -> &'static str {
+    password_manager_apps_note(PLATFORM, in_applications)
+}
+
 pub const COMPUTER: &str = computer(PLATFORM);
 pub const COMPUTER_TITLE: &str = computer_title(PLATFORM);
 pub const SECRET_STORE: &str = secret_store(PLATFORM);
@@ -243,6 +338,13 @@ pub const OS_NAME: &str = os_name(PLATFORM);
 pub const RECOVERY_KIT_INTRO: &str = recovery_kit_intro(PLATFORM);
 pub const RECOVERY_KIT_MOVING_TITLE: &str = recovery_kit_moving_title(PLATFORM);
 pub const RECOVERY_KIT_MOVING_TEXT: &str = recovery_kit_moving_text(PLATFORM);
+pub const KEPT_ON_THIS_COMPUTER: &str = kept_on_this_computer(PLATFORM);
+pub const DAILY_COUNT_SHORT: &str = daily_count_short(PLATFORM);
+pub const SHARING_FOOTNOTE: &str = sharing_footnote(PLATFORM);
+pub const VIEW_DATA_DETAIL: &str = view_data_detail(PLATFORM);
+pub const RESET_BODY: &str = reset_body(PLATFORM);
+pub const PASSWORDS_DETAIL: &str = passwords_detail(PLATFORM);
+pub const PASSWORDS_LOCKED_DETAIL: &str = passwords_locked_detail(PLATFORM);
 
 pub const MAC_ONLY_WORDS: [&str; 7] = [
     "iCloud",
@@ -294,6 +396,14 @@ mod tests {
                 recovery_kit_intro(platform),
                 recovery_kit_moving_title(platform),
                 recovery_kit_moving_text(platform),
+                daily_count_short(platform),
+                sharing_footnote(platform),
+                view_data_detail(platform),
+                reset_body(platform),
+                password_manager_apps_note(platform, true),
+                password_manager_apps_note(platform, false),
+                passwords_detail(platform),
+                passwords_locked_detail(platform),
                 &unlock_lead,
                 &unlock_detail,
                 &format!("this {}", computer(platform)),
@@ -368,6 +478,112 @@ mod tests {
                     "Scan this code with your phone’s camera to copy the words, then paste them into Ardia on the new computer.",
                 ),
                 "{platform:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_data_copy_reads_exactly_as_written_on_each_platform() {
+        let copy = |platform| {
+            [
+                kept_on_this_computer(platform),
+                daily_count_short(platform),
+                sharing_footnote(platform),
+                view_data_detail(platform),
+                reset_body(platform),
+            ]
+        };
+        assert_eq!(
+            copy(Platform::Mac),
+            [
+                "Kept on this Mac",
+                "Either way, Ardia sends one anonymous “opened today” count a day, with its version and macOS version and no persistent ID.",
+                "Sent to ardia.dev with a random ID made on this Mac, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync.",
+                "Saves the local copy to your Downloads folder and shows it in Finder.",
+                "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this Mac is deleted.",
+            ]
+        );
+        assert_eq!(
+            copy(Platform::Windows),
+            [
+                "Kept on this PC",
+                "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Windows, and no OS version or persistent ID.",
+                "Sent to ardia.dev with a random ID made on this PC, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync.",
+                "Saves the local copy to your Downloads folder and shows it in File Explorer.",
+                "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this PC is deleted.",
+            ]
+        );
+        assert_eq!(
+            copy(Platform::Linux),
+            [
+                "Kept on this computer",
+                "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Linux, and no OS version or persistent ID.",
+                "Sent to ardia.dev with a random ID made on this computer, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync.",
+                "Saves the local copy to your Downloads folder and shows it in Files.",
+                "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this computer is deleted.",
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_passwords_copy_reads_exactly_as_written_on_each_platform() {
+        let copy = |platform| {
+            [
+                passwords_detail(platform),
+                passwords_locked_detail(platform),
+                password_manager_apps_note(platform, true),
+                password_manager_apps_note(platform, false),
+            ]
+        };
+        assert_eq!(
+            copy(Platform::Mac),
+            [
+                "Saved on this Mac, separately for each profile, and encrypted with a key in your Keychain.",
+                "Unlock with Touch ID or your login password to see them.",
+                "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, add Ardia once: in the 1Password app, open Settings › Browser › Add Browser and choose Ardia.",
+                "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose it.",
+            ]
+        );
+        let windows_apps = "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps.";
+        assert_eq!(
+            copy(Platform::Windows),
+            [
+                "Saved on this PC, separately for each profile, and encrypted with a key in Windows protected storage.",
+                "Unlock with Windows Hello or your Windows password to see them.",
+                windows_apps,
+                windows_apps,
+            ]
+        );
+        let linux_apps = "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps. For 1Password, add ardia on its own line to /etc/1password/custom_allowed_browsers (owned by root, writable only by root), then quit and reopen 1Password.";
+        assert_eq!(
+            copy(Platform::Linux),
+            [
+                "Saved on this computer, separately for each profile, and encrypted with a key in your keyring.",
+                "Unlock with your login password to see them.",
+                linux_apps,
+                linux_apps,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_current_platform_picks_its_own_settings_copy() {
+        let platform = Platform::current();
+        for (current, expected) in [
+            (KEPT_ON_THIS_COMPUTER, kept_on_this_computer(platform)),
+            (DAILY_COUNT_SHORT, daily_count_short(platform)),
+            (SHARING_FOOTNOTE, sharing_footnote(platform)),
+            (VIEW_DATA_DETAIL, view_data_detail(platform)),
+            (RESET_BODY, reset_body(platform)),
+            (PASSWORDS_DETAIL, passwords_detail(platform)),
+            (PASSWORDS_LOCKED_DETAIL, passwords_locked_detail(platform)),
+        ] {
+            assert_eq!(current, expected);
+        }
+        for in_applications in [true, false] {
+            assert_eq!(
+                current_password_manager_apps_note(in_applications),
+                password_manager_apps_note(platform, in_applications)
             );
         }
     }

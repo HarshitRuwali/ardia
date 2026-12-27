@@ -83,32 +83,87 @@ fn a_safari_export_says_which_of_its_files_couldnt_be_read() {
     );
 }
 
+const BOOKMARKS_PAGE: &str =
+    "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://a.example/\">A</A></DL><p>";
+const CUT_OFF_PAGE: &str = "<html><body>cut off";
+
+fn read_safari_export(
+    files: &[(&str, &str)],
+    locked: &[&str],
+    kinds: &[&str],
+) -> Result<Vec<ReadProfile>, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let file = dir.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let mode = |name: &&str, mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(dir.path().join(name), permissions).unwrap();
+    };
+    locked.iter().for_each(|name| mode(name, 0o000));
+    let plan = ImportPlan {
+        source_id: SAFARI_EXPORT.into(),
+        source_name: "Safari".into(),
+        kinds: kinds.iter().map(|kind| kind.to_string()).collect(),
+        file: Some(dir.path().display().to_string()),
+        ..Default::default()
+    };
+    let read = read_plan(&plan, None, &AtomicBool::new(false));
+    locked.iter().for_each(|name| mode(name, 0o755));
+    read
+}
+
+#[test]
+fn a_safari_export_with_nothing_to_import_names_one_problem_and_counts_the_rest() {
+    use crate::import_readers::safari::NOT_AN_EXPORT;
+    let [a, b] = ["Bookmarks-A.html", "Bookmarks-B.html"];
+    let fails = |files: &[(&str, &str)], locked: &[&str], kinds: &[&str]| {
+        read_safari_export(files, locked, kinds).err().unwrap()
+    };
+    let all = ["bookmarks", "passwords"];
+    let without = &all[1..];
+
+    let cut_off = [("Bookmarks.html", CUT_OFF_PAGE)];
+    assert_eq!(
+        fails(&cut_off, &[], &all),
+        "Couldn't read Bookmarks.html: it isn't a bookmarks file"
+    );
+    assert_eq!(fails(&cut_off, &[], without), NOT_AN_EXPORT);
+
+    let two = [(a, BOOKMARKS_PAGE), (b, BOOKMARKS_PAGE)];
+    let both = fails(&two, &[a, b], &all);
+    assert_ne!(both.contains(a), both.contains(b), "{both}");
+    assert!(both.ends_with(" (and 1 more problem)"), "{both}");
+    assert_eq!(fails(&two, &[a, b], without), NOT_AN_EXPORT);
+
+    let mixed = [
+        ("Bookmarks.html", CUT_OFF_PAGE),
+        ("History.json", "{\"history\":["),
+        ("Passwords.csv", "Title,URL\n"),
+        ("Work/History.json", "{}"),
+    ];
+    let locked = ["Passwords.csv", "Work"];
+    let every = fails(&mixed, &locked, &all);
+    assert!(
+        every.starts_with("Couldn't read Bookmarks.html: "),
+        "{every}"
+    );
+    assert!(every.ends_with(" (and 3 more problems)"), "{every}");
+    let others = fails(&mixed, &locked, without);
+    assert!(others.starts_with("Couldn't read History.json"), "{others}");
+    assert!(others.ends_with(" (and 2 more problems)"), "{others}");
+
+    assert_eq!(fails(&[("Notes.txt", "mine")], &[], &all), NOT_AN_EXPORT);
+}
+
 #[test]
 fn every_unread_part_of_a_safari_export_counts_once() {
-    use std::os::unix::fs::PermissionsExt;
-    let bookmarks = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://a.example/\">A</A></DL><p>";
-    let cut_off = "<html><body>cut off";
+    let (bookmarks, cut_off) = (BOOKMARKS_PAGE, CUT_OFF_PAGE);
     let export = |files: &[(&str, &str)], locked: &[&str], kinds: &[&str]| {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, text) in files {
-            let file = dir.path().join(name);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, text).unwrap();
-        }
-        let mode = |name: &&str, mode| {
-            let permissions = std::fs::Permissions::from_mode(mode);
-            std::fs::set_permissions(dir.path().join(name), permissions).unwrap();
-        };
-        locked.iter().for_each(|name| mode(name, 0o000));
-        let plan = ImportPlan {
-            source_id: SAFARI_EXPORT.into(),
-            source_name: "Safari".into(),
-            kinds: kinds.iter().map(|kind| kind.to_string()).collect(),
-            file: Some(dir.path().display().to_string()),
-            ..Default::default()
-        };
-        let mut read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
-        locked.iter().for_each(|name| mode(name, 0o755));
+        let mut read = read_safari_export(files, locked, kinds).unwrap();
         let failed = read[0].bookmarks.take().and_then(Result::err);
         (failed.unwrap_or_default(), read[0].notes.join(" "))
     };

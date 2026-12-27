@@ -1053,7 +1053,49 @@ fn user_and_system_quit_download_prompts_and_plugin_shutdown() {
 }
 
 fn comes_forward(app: &AppCoordinator) -> bool {
-    app.take_effects().contains(&ShellEffect::ComeForwardToAsk)
+    asking_windows(app).contains(&None)
+}
+
+fn asking_windows(app: &AppCoordinator) -> Vec<Option<WindowId>> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            ShellEffect::ComeForwardToAsk { window } => Some(window),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_later_quit_brings_the_page_that_asks_to_the_front_until_it_is_answered() {
+    let (app, mock) = plain_app();
+    let window = open_window(&app, WindowKind::Main, None, None);
+    let tab = background_tab(&app, &window, "https://letter.test/");
+    open_window(&app, WindowKind::Main, None, None);
+    app.pump();
+    let page = app.engine_tab(&tab).expect("bound page");
+    let ask = || {
+        app.request_quit();
+        app.pump();
+        assert_eq!(asking_windows(&app), [], "nothing asks yet");
+        mock.emit(EngineEvent::PageQuestionShown { tab: page });
+        app.pump();
+        app.take_effects();
+        for _ in 0..2 {
+            app.request_quit();
+            assert_eq!(asking_windows(&app), [Some(window.clone())]);
+        }
+    };
+    ask();
+    mock.emit(EngineEvent::QuitCancelled);
+    app.pump();
+    app.take_effects();
+    ask();
+    mock.emit(EngineEvent::TabWillClose { tab: page });
+    app.pump();
+    app.take_effects();
+    app.request_quit();
+    assert_eq!(asking_windows(&app), [], "it was answered with Leave");
 }
 
 #[test]

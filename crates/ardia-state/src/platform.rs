@@ -46,6 +46,10 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
+    pub const fn pip_captions(self) -> bool {
+        self.0.is_mac()
+    }
+
     pub const fn unpacks_archives_unseen(self) -> bool {
         self.0.is_mac()
     }
@@ -116,6 +120,26 @@ impl PlatformCapabilities {
 
     pub const fn file_stamps_show_every_change(self) -> bool {
         matches!(self.0, Platform::Mac | Platform::Linux)
+    }
+
+    pub const fn offers_middle_click_autoscroll(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn save_dialog_picks_its_first_folder(self) -> bool {
+        matches!(self.0, Platform::Windows)
+    }
+
+    pub const fn engine_uses_windows_profile_layout(self) -> bool {
+        matches!(self.0, Platform::Windows)
+    }
+
+    pub const fn bundle_id_marks_a_release(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn launch_carries_an_activation_token(self) -> bool {
+        matches!(self.0, Platform::Linux)
     }
 }
 
@@ -205,6 +229,7 @@ mod tests {
         assert!(!mac.capabilities.app_saves_frames());
         assert!(mac.capabilities.webkit_engine_option());
         assert!(mac.capabilities.copy_screenshot());
+        assert!(mac.capabilities.pip_captions());
         assert!(mac.capabilities.unpacks_archives_unseen());
         assert!(mac.capabilities.shared_folder_menus());
         assert!(mac.capabilities.safari_import_tile());
@@ -215,6 +240,11 @@ mod tests {
         assert!(mac.capabilities.file_names_ignore_case());
         assert!(mac.capabilities.mac_key_codes());
         assert!(mac.capabilities.file_stamps_show_every_change());
+        assert!(mac.capabilities.offers_middle_click_autoscroll());
+        assert!(!mac.capabilities.save_dialog_picks_its_first_folder());
+        assert!(!mac.capabilities.engine_uses_windows_profile_layout());
+        assert!(mac.capabilities.bundle_id_marks_a_release());
+        assert!(!mac.capabilities.launch_carries_an_activation_token());
         assert_eq!(mac.chrome.chrome_background, ChromeBackground::LiquidGlass);
         assert_eq!(mac.chrome.floating_kind, FloatingWindowKind::Normal);
         assert!(!mac.chrome.inline_delete_profile_dialog);
@@ -229,6 +259,7 @@ mod tests {
         let windows = PlatformProfile::for_os(Platform::Windows);
         assert!(!windows.capabilities.webkit_engine_option());
         assert!(!windows.capabilities.copy_screenshot());
+        assert!(!windows.capabilities.pip_captions());
         assert!(!windows.capabilities.unpacks_archives_unseen());
         assert!(!windows.capabilities.shared_folder_menus());
         assert!(!windows.capabilities.safari_import_tile());
@@ -239,6 +270,11 @@ mod tests {
         assert!(windows.capabilities.file_names_ignore_case());
         assert!(!windows.capabilities.mac_key_codes());
         assert!(!windows.capabilities.file_stamps_show_every_change());
+        assert!(!windows.capabilities.offers_middle_click_autoscroll());
+        assert!(windows.capabilities.save_dialog_picks_its_first_folder());
+        assert!(windows.capabilities.engine_uses_windows_profile_layout());
+        assert!(!windows.capabilities.bundle_id_marks_a_release());
+        assert!(!windows.capabilities.launch_carries_an_activation_token());
         assert!(windows.capabilities.app_saves_frames());
         assert_eq!(windows.chrome.chrome_background, ChromeBackground::Opaque);
         assert_eq!(windows.chrome.floating_kind, FloatingWindowKind::Normal);
@@ -254,6 +290,7 @@ mod tests {
         let linux = PlatformProfile::for_os(Platform::Linux);
         assert!(!linux.capabilities.webkit_engine_option());
         assert!(!linux.capabilities.copy_screenshot());
+        assert!(!linux.capabilities.pip_captions());
         assert!(!linux.capabilities.unpacks_archives_unseen());
         assert!(!linux.capabilities.shared_folder_menus());
         assert!(!linux.capabilities.safari_import_tile());
@@ -264,6 +301,11 @@ mod tests {
         assert!(!linux.capabilities.file_names_ignore_case());
         assert!(!linux.capabilities.mac_key_codes());
         assert!(linux.capabilities.file_stamps_show_every_change());
+        assert!(!linux.capabilities.offers_middle_click_autoscroll());
+        assert!(!linux.capabilities.save_dialog_picks_its_first_folder());
+        assert!(!linux.capabilities.engine_uses_windows_profile_layout());
+        assert!(!linux.capabilities.bundle_id_marks_a_release());
+        assert!(linux.capabilities.launch_carries_an_activation_token());
         assert!(linux.capabilities.app_saves_frames());
         assert_eq!(linux.chrome.chrome_background, ChromeBackground::Opaque);
         assert_eq!(linux.chrome.floating_kind, FloatingWindowKind::Floating);

@@ -1408,9 +1408,8 @@ impl UiHost for AppCoordinator {
         self.agent_marks(tab_id)
     }
 
-    #[cfg(windows)]
     fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
-        crate::page_keys::take_keyboard_from_page(window);
+        ardia_ui::keybindings::page_keyboard::take_from_page(window);
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
