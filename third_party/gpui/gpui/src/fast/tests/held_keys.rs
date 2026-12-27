@@ -540,6 +540,18 @@ fn only_the_last_press_decides_whether_a_repeat_is_certain(cx: &mut TestAppConte
             }
         }
     }
+    dispatch_native_key(NativeRepeat::WorkedOut, Vec::new(), || {
+        cx.update_window(window, |_, window, cx| {
+            let press = KeyDownEvent {
+                keystroke: Keystroke::parse("a").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(press.to_platform_input(), cx);
+        })
+        .unwrap()
+    });
+    assert!(crate::key_repeats() && !crate::key_certainly_repeats());
     crate::note_key_repeats(true);
     assert!(
         crate::key_certainly_repeats(),
