@@ -54,8 +54,9 @@ class RestoredFormStateTests(unittest.TestCase):
         self.assertIn('error-page 1 1\n', output)
         self.assertIn('detached 0\n', output)
         self.assertIn('still-loading 1\n', output)
-        self.assertIn('hidden 1 shown 1 later 0\n', output)
+        self.assertIn('hidden 1 shown 1 later 0 watched 0\n', output)
         self.assertIn('thawed 1 later 0\n', output)
+        self.assertIn('complete-page watched 0\n', output)
         self.assertIn('replaced [search] front []\n', output)
         self.assertRegex(output, r'named-late( \[typed\] (\d+)) \[typed\] \2 \[typed\] \2\n')
         self.assertIn('removed-field 1 1 0\n', output)
@@ -76,10 +77,6 @@ class RestoredFormStateTests(unittest.TestCase):
                 hunk = patch.split(f'+++ b/{FORMS}/{source}\n')[1].split('--- a/')[0]
                 self.assertRegex(hunk, re.escape(f' {before}\n') + r'\+  \S*EnsureFormController\(\)\.ControlChanged\(\);\n'
                                  + re.escape(f' {after}\n'))
-
-    def test_a_page_shown_again_starts_the_wait_anew(self):
-        hunk = PATCH.read_text().split('+++ b/third_party/blink/renderer/core/dom/document.cc\n')[1].split('--- a/')[0]
-        self.assertIn('+  if (IsPageVisible() && form_controller_) {\n+    form_controller_->WaitForLateControls();\n+  }\n', hunk)
 
     def test_every_platform_applies_the_patch(self):
         steps = [line.split() for line in SERIES.read_text().splitlines() if NAME in line]

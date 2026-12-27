@@ -337,6 +337,25 @@ struct TaskRunner {
     (delay > base::Milliseconds(100) ? late : tasks).push_back(std::move(task));
   }
 };
+class PageVisibilityObserver;
+struct Page {
+  std::set<PageVisibilityObserver*> observers;
+};
+class PageVisibilityObserver {
+ public:
+  explicit PageVisibilityObserver(Page* page) { SetPage(page); }
+  virtual ~PageVisibilityObserver() = default;
+  virtual void PageVisibilityChanged() = 0;
+  virtual void Trace(Visitor*) const {}
+  void SetPage(Page* page) {
+    if (page_) page_->observers.erase(this);
+    page_ = page;
+    if (page_) page_->observers.insert(this);
+  }
+
+ private:
+  Page* page_ = nullptr;
+};
 struct DocumentLoader {
   KURL unreachable;
   const KURL& UnreachableURL() const { return unreachable; }
@@ -366,6 +385,8 @@ class Document {
   bool HasFinishedParsing() const { return finished; }
   bool IsActive() const { return active; }
   bool IsPageVisible() const { return visible; }
+  Page page;
+  Page* GetPage() { return &page; }
   uint64_t DomTreeVersion() const { return elements.size(); }
   TaskRunner* GetTaskRunner(TaskType type) { return type == TaskType::kInternalLoading ? &runner : &reports; }
 };

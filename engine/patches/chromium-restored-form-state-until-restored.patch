@@ -17,19 +17,6 @@ the page always reports its own value after the restore. A control that took its
 value before the restore, as a custom element defined while the page is parsed does, no longer takes the next one of the
 same name during it.
 
---- a/third_party/blink/renderer/core/dom/document.cc
-+++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -2401,6 +2401,10 @@
-   if (IsPageVisible())
-     GetDocumentAnimations().MarkAnimationsCompositorPending();
- 
-+  if (IsPageVisible() && form_controller_) {
-+    form_controller_->WaitForLateControls();
-+  }
-+
-   if (hidden() && canvas_font_cache_)
-     canvas_font_cache_->PruneAll();
- 
 --- a/third_party/blink/renderer/core/html/forms/form_controller.cc
 +++ b/third_party/blink/renderer/core/html/forms/form_controller.cc
 @@ -28,6 +28,8 @@
@@ -130,15 +117,26 @@ same name during it.
    }
  
    Vector<String> state_vector;
-@@ -419,6 +458,7 @@
+@@ -410,7 +449,8 @@
+ // ----------------------------------------------------------------------------
+ 
+ FormController::FormController(Document& document)
+-    : document_(document),
++    : PageVisibilityObserver(nullptr),
++      document_(document),
+       document_state_(MakeGarbageCollected<DocumentState>(document)) {}
+ 
+ FormController::~FormController() = default;
+@@ -419,6 +459,8 @@
    visitor->Trace(document_);
    visitor->Trace(document_state_);
    visitor->Trace(form_key_generator_);
 +  visitor->Trace(controls_with_taken_state_);
++  PageVisibilityObserver::Trace(visitor);
    visitor->Trace(last_autofill_invalidation_insertion_point_);
  }
  
-@@ -443,6 +483,24 @@
+@@ -443,6 +485,24 @@
  void FormController::SetStateForNewControls(
      const Vector<String>& state_vector) {
    ControlStatesFromStateVector(state_vector, saved_form_state_map_);
@@ -163,7 +161,7 @@ same name during it.
  }
  
  bool FormController::HasControlStates() const {
-@@ -451,7 +509,7 @@
+@@ -451,7 +511,7 @@
  
  FormControlState FormController::TakeStateForControl(
      const ListedElement& control) {
@@ -172,7 +170,7 @@ same name during it.
      return FormControlState();
    if (!form_key_generator_)
      form_key_generator_ = MakeGarbageCollected<FormKeyGenerator>();
-@@ -459,8 +517,12 @@
+@@ -459,8 +519,12 @@
        saved_form_state_map_.find(form_key_generator_->FormKey(control));
    if (it == saved_form_state_map_.end())
      return FormControlState();
@@ -185,7 +183,7 @@ same name during it.
    if (it->value->IsEmpty())
      saved_form_state_map_.erase(it);
    return state;
-@@ -546,6 +608,26 @@
+@@ -546,6 +610,26 @@
    FormControlState state = TakeStateForControl(control);
    if (state.ValueSize() > 0)
      control.RestoreFormControlState(state);
@@ -212,7 +210,7 @@ same name during it.
  }
  
  void FormController::ScheduleRestore() {
-@@ -556,14 +638,33 @@
+@@ -556,14 +640,37 @@
  }
  
  void FormController::RestoreImmediately() {
@@ -221,15 +219,19 @@ same name during it.
      return;
 +  }
    RestoreAllControlsInDocumentOrder();
-+  is_loaded_ = true;
-+  WaitForLateControls();
++  if (did_restore_all_ && HasControlStates() && !gave_up_on_late_controls_) {
++    SetPage(document_->GetPage());
++    WaitForLateControls();
++  }
++}
++
++void FormController::PageVisibilityChanged() {
++  if (document_->IsPageVisible()) {
++    WaitForLateControls();
++  }
 +}
 +
 +void FormController::WaitForLateControls() {
-+  if (!is_loaded_ || !did_restore_all_ || gave_up_on_late_controls_ ||
-+      !HasControlStates()) {
-+    return;
-+  }
 +  document_->GetTaskRunner(TaskType::kInternalDefault)
 +      ->PostDelayedTask(
 +          FROM_HERE,
@@ -247,7 +249,7 @@ same name during it.
    HeapHashSet<Member<HTMLFormElement>> finished_forms;
    EventQueueScope scope;
    // Make a copy of the list because the DOM could be modified during
-@@ -578,6 +679,15 @@
+@@ -578,6 +685,16 @@
        RestoreControlStateIn(*owner);
    }
    did_restore_all_ = true;
@@ -259,21 +261,39 @@ same name during it.
 +    return;
 +  }
 +  gave_up_on_late_controls_ = true;
++  SetPage(nullptr);
 +  ControlChanged();
  }
  
  Vector<String> FormController::GetReferencedFilePaths(
 --- a/third_party/blink/renderer/core/html/forms/form_controller.h
 +++ b/third_party/blink/renderer/core/html/forms/form_controller.h
-@@ -27,6 +27,7 @@
+@@ -27,6 +27,8 @@
  #include <memory>
  
  #include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/core/page/page_visibility_observer.h"
 +#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
  #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
  #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
  #include "third_party/blink/renderer/platform/heap/member.h"
-@@ -115,6 +116,11 @@
+@@ -101,11 +103,13 @@
+ };
+ 
+ class CORE_EXPORT FormController final
+-    : public GarbageCollected<FormController> {
++    : public GarbageCollected<FormController>,
++      public PageVisibilityObserver {
+  public:
+   FormController(Document& document);
+   ~FormController();
+-  void Trace(Visitor*) const;
++  void Trace(Visitor*) const override;
++  void PageVisibilityChanged() override;
+ 
+   void InvalidateStatefulFormControlList();
+   // This should be called only by Document::FormElementsState().
+@@ -115,6 +119,10 @@
    // Returns true if saved state is set to this object and there are entries
    // which are not consumed yet.
    bool HasControlStates() const;
@@ -281,15 +301,15 @@ same name during it.
 +  bool HasTakenState(const ListedElement&) const;
 +  bool HasRestored() const { return did_restore_all_; }
 +  void ControlChanged();
-+  void WaitForLateControls();
    void WillDeleteForm(HTMLFormElement*);
    void RestoreControlStateFor(ListedElement&);
    void RestoreControlStateIn(HTMLFormElement&);
-@@ -146,11 +152,19 @@
+@@ -146,11 +154,19 @@
    // A helper for RestoreControlStateFor() and RestoreControlStateIn().
    void RestoreControlStateInternal(ListedElement& control);
    void RestoreAllControlsInDocumentOrder();
 +  void ReportState();
++  void WaitForLateControls();
 +  void GiveUpOnLateControls(int wait);
  
    Member<Document> document_;
@@ -299,7 +319,6 @@ same name during it.
 +  HeapHashSet<WeakMember<const ListedElement>> controls_with_taken_state_;
 +  bool is_restored_page_ = false;
 +  bool is_report_scheduled_ = false;
-+  bool is_loaded_ = false;
 +  bool gave_up_on_late_controls_ = false;
 +  int late_controls_wait_ = 0;
    WeakMember<const ContainerNode> last_autofill_invalidation_insertion_point_;

@@ -47,8 +47,8 @@ struct CustomField : HTMLElement, ElementInternals {
   void RestoreFormControlState(const FormControlState& state) override { value = state[0].text(); }
 };
 
-struct Page {
-  Page(const Layout& layout, const Vector<String>& state, bool locked = true) : layout(layout), locked(locked) {
+struct TestPage {
+  TestPage(const Layout& layout, const Vector<String>& state, bool locked = true) : layout(layout), locked(locked) {
     if (state.size()) document.EnsureFormController().SetStateForNewControls(state);
     fields.resize(layout.fields.size());
     kept = Report();
@@ -143,11 +143,10 @@ struct Page {
       fields[i]->ToHTMLElement().focused = true;
     }
   }
-  void Show() {
-    document.visible = true;
-#if defined(PATCHED)
-    document.EnsureFormController().WaitForLateControls();
-#endif
+  void SetVisible(bool visible) {
+    document.visible = visible;
+    const auto observers = document.page.observers;
+    for (PageVisibilityObserver* observer : observers) observer->PageVisibilityChanged();
   }
   void Blur(size_t i) {
     if (IsLate(i)) fields[i]->ToHTMLElement().focused = false;
@@ -215,7 +214,7 @@ struct Tally {
 
 void Walk(const Layout& layout, unsigned typed, Tally& tally) {
   const size_t count = layout.fields.size();
-  Page first(layout, {}, false);
+  TestPage first(layout, {}, false);
   first.Open();
   std::vector<std::string> saved(count);
   for (size_t i = 0; i < count; ++i) {
@@ -247,7 +246,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
     todo.pop_front();
     ++tally.states;
 
-    auto play = [&, &steps = steps](Page& page, bool report_each_step) {
+    auto play = [&, &steps = steps](TestPage& page, bool report_each_step) {
       for (const Step& step : steps) {
         switch (step.kind) {
           case 'p': page.ParseNext(); break;
@@ -265,9 +264,9 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
       }
       page.RunReports();
     };
-    Page page(layout, state);
+    TestPage page(layout, state);
     play(page, false);
-    Page stepped(layout, state);
+    TestPage stepped(layout, state);
     play(stepped, true);
     std::vector<std::string> want(count);
     for (size_t i = 0; i < count; ++i) {
@@ -276,9 +275,9 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
       const bool gone = !own && late(i) && !model.defined && model.old;
       want[i] = own ? model.values[i] : gone ? "" : saved[i];
     }
-    const std::vector<std::string> got = Page(layout, page.Report(), false).Open();
-    const std::vector<std::string> kept = Page(layout, page.kept, false).Open();
-    const std::vector<std::string> kept_each = Page(layout, stepped.kept, false).Open();
+    const std::vector<std::string> got = TestPage(layout, page.Report(), false).Open();
+    const std::vector<std::string> kept = TestPage(layout, page.kept, false).Open();
+    const std::vector<std::string> kept_each = TestPage(layout, stepped.kept, false).Open();
     for (const auto& [reopened, off] : {std::pair(&got, &tally.wrong), {&kept, &tally.late}, {&kept_each, &tally.late}}) {
       if (*reopened == want) continue;
       if (++*off > 3) continue;
@@ -358,7 +357,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
 }
 
 Vector<String> first_state(const blink::Layout& layout) {
-  blink::Page page(layout, {}, false);
+  blink::TestPage page(layout, {}, false);
   page.Open();
   for (size_t i = 0; i < layout.fields.size(); ++i) page.User(i, "text");
   return page.Report();
@@ -385,10 +384,10 @@ int main() {
     return found;
   };
   const Layout before = {"before", {{"a"}, {"gone"}}};
-  Page full(before, {});
+  TestPage full(before, {});
   full.Open();
   full.User(1, "old text");
-  Page shorter(layouts[0], full.Report());
+  TestPage shorter(layouts[0], full.Report());
   std::printf("removed-field %d", holds(shorter.kept));
   shorter.Open();
   shorter.RunReports();
@@ -397,34 +396,34 @@ int main() {
   shorter.RunReports();
   std::printf(" %d\n", holds(shorter.kept));
 
-  Page waits(layouts[0], full.Report());
+  TestPage waits(layouts[0], full.Report());
   waits.ParseNext();
   waits.Finish();
   waits.RunTasks();
   waits.TenSecondsLater();
-  waits.Show();
+  waits.SetVisible(true);
   waits.TenSecondsLater();
   waits.RunReports();
   std::printf("still-loading %d\n", holds(waits.kept));
-  waits.document.visible = false;
+  waits.SetVisible(false);
   waits.Load();
   waits.TenSecondsLater();
   waits.Script(0, "changed");
   waits.RunReports();
   std::printf("hidden %d", holds(waits.kept));
-  waits.Show();
+  waits.SetVisible(true);
   waits.Changed();
   waits.RunReports();
   std::printf(" shown %d", holds(waits.kept));
   waits.TenSecondsLater();
   waits.RunReports();
-  std::printf(" later %d\n", holds(waits.kept));
+  std::printf(" later %d watched %zu\n", holds(waits.kept), waits.document.page.observers.size());
 
-  Page frozen(layouts[0], full.Report());
+  TestPage frozen(layouts[0], full.Report());
   frozen.Open();
   const auto overdue = std::move(frozen.document.reports.late);
   frozen.document.reports.late.clear();
-  frozen.Show();
+  frozen.SetVisible(true);
   for (const auto& task : overdue) task();
   frozen.RunReports();
   std::printf("thawed %d", holds(frozen.kept));
@@ -434,31 +433,31 @@ int main() {
 
   const Layout two = {"two", {{""}, {""}}};
   const Layout single = {"single", {{""}}};
-  Page pair(two, {});
+  TestPage pair(two, {});
   pair.Open();
   pair.User(0, "search");
   pair.User(1, "comment");
-  Page replaced(single, pair.Report());
+  TestPage replaced(single, pair.Report());
   replaced.Open();
   replaced.Remove(0);
   replaced.Insert(0, "", "search");
   replaced.RunReports();
-  Page front(single, pair.Report());
+  TestPage front(single, pair.Report());
   front.Open();
   front.Insert(0, "", "");
   front.RunReports();
-  std::printf("replaced [%s] front [%s]\n", Page(single, replaced.kept).Open()[0].c_str(),
-              Page(single, front.kept).Open()[0].c_str());
+  std::printf("replaced [%s] front [%s]\n", TestPage(single, replaced.kept).Open()[0].c_str(),
+              TestPage(single, front.kept).Open()[0].c_str());
 
   const Layout named = {"named", {{"plain"}, {"w", false, Is::kLateElement}}};
-  Page typed(named, {});
+  TestPage typed(named, {});
   typed.Open();
   typed.User(0, "p");
   typed.User(1, "typed");
   Vector<String> state = typed.Report();
   std::printf("named-late");
   for (int turn = 0; turn < 3; ++turn) {
-    Page page(named, state);
+    TestPage page(named, state);
     page.ParseNext();
     page.ParseNext();
     page.defined = true;
@@ -476,7 +475,7 @@ int main() {
   std::printf("\n");
 
   const Layout error_page = {"error-page", {}};
-  Page offline(error_page, full.Report());
+  TestPage offline(error_page, full.Report());
   offline.document.loader.unreachable.empty = false;
   offline.Open();
   offline.TenSecondsLater();
@@ -484,15 +483,16 @@ int main() {
   offline.RunReports();
   std::printf("error-page %d %d\n", offline.reports, holds(offline.kept));
 
-  Page closed(layouts[1], first_state(layouts[1]));
+  TestPage closed(layouts[1], first_state(layouts[1]));
   closed.ParseNext();
   closed.Script(0, "");
   closed.document.active = false;
   closed.RunReports();
   std::printf("detached %d\n", closed.reports);
 
-  Page many(layouts[1], first_state(layouts[1]));
+  TestPage many(layouts[1], first_state(layouts[1]));
   many.Open();
+  std::printf("complete-page watched %zu\n", many.document.page.observers.size());
   many.RunReports();
   std::printf("reports %d", many.reports);
   for (int turn = 0; turn < 2; ++turn) {
@@ -500,11 +500,11 @@ int main() {
     many.RunReports();
     std::printf(" %d", many.reports);
   }
-  Page fresh(layouts[1], {});
+  TestPage fresh(layouts[1], {});
   fresh.Open();
   fresh.User(0, "typed");
   fresh.RunReports();
   std::printf(" fresh %d\n", fresh.reports);
-  std::printf("nothing-kept %zu\n", Page(layouts[0], {}).Report().size());
+  std::printf("nothing-kept %zu\n", TestPage(layouts[0], {}).Report().size());
   return 0;
 }
