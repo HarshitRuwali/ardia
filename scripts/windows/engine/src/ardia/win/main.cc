@@ -938,6 +938,7 @@ void RelaunchIntoWebUIProfile() {
 void InstallWinAgentHooks() {
   g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;
   g_ardia_win_keep_threads_raised = &KeepThreadsRaisedWhileQuitting;
+  g_ardia_win_io_thread_ends = &RaiseHelpersIfTheIoThreadIsStuck;
   ardia::InstallCliTabInterceptors();
   ardia::InstallCliVisibleTabs();
   ardia::desktop::SkipAutomationTabsInTabRestore();

@@ -6,7 +6,7 @@ import { maskLiterals, read, root, withoutComments } from "../lib/gpui-source.mj
 
 const runner = "scripts/ci/gpui-tests.py";
 const readsBack = /\bcurrent_headless_renderer\b|\bMetalRenderer::new_headless\b|\b(?:capture_screenshot|render_scene_to_image)\s*\(/;
-const rustFiles = ["crates", "third_party/gpui/gpui_apple", "third_party/gpui/gpui_macos"].flatMap((folder) => readdirSync(join(root, folder), { recursive: true }).filter((path) => path.endsWith(".rs")).map((path) => `${folder}/${path}`)).sort();
+const rustFiles = ["crates", "third_party/gpui/gpui_apple", "third_party/gpui/gpui_macos"].flatMap((folder) => readdirSync(join(root, folder), { recursive: true }).map((path) => path.replaceAll("\\", "/")).filter((path) => path.endsWith(".rs")).map((path) => `${folder}/${path}`)).sort();
 
 const listed = (source, name) => {
   const block = source.match(new RegExp(`^${name} = (?:frozenset\\()?[({]([\\s\\S]*?)[)}]\\)?\\n`, "m"));

@@ -462,11 +462,14 @@ impl RenderOnce for Slider {
                         }
                     }
                 };
+                let set = keyed.clone().map(|handler| {
+                    move |asked: f64, window: &mut Window, cx: &mut App| {
+                        handler(snapped(asked as f32, steps), window, cx);
+                    }
+                });
                 this.a11y(Role::Slider, label)
                     .aria_value(shown)
-                    .aria_numeric_value(f64::from(value))
-                    .aria_min_numeric_value(0.0)
-                    .aria_max_numeric_value(1.0)
+                    .a11y_amount(f64::from(value), 0.0..=1.0, set)
                     .on_a11y_action(gpui::accesskit::Action::Increment, nudge(1))
                     .on_a11y_action(gpui::accesskit::Action::Decrement, nudge(-1))
             })
