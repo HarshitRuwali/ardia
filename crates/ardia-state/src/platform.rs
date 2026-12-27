@@ -200,6 +200,14 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
+    pub const fn video_upscaling(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn app_menu_button(self) -> bool {
+        !self.0.is_mac()
+    }
+
     pub const fn keeps_windows_on_top(self, wayland: bool) -> bool {
         match self.0 {
             Platform::Mac | Platform::Windows => true,
@@ -322,6 +330,8 @@ mod tests {
         assert!(mac.capabilities.renames_hidden_groups_in_a_sheet());
         assert!(mac.capabilities.command_return_opens_a_new_tab());
         assert!(mac.capabilities.prepares_updates_early());
+        assert!(mac.capabilities.video_upscaling());
+        assert!(!mac.capabilities.app_menu_button());
         assert!(mac.capabilities.keeps_windows_on_top(false));
         assert!(mac.capabilities.keeps_windows_on_top(true));
         assert_eq!(mac.chrome.chrome_background, ChromeBackground::LiquidGlass);
@@ -366,6 +376,8 @@ mod tests {
         assert!(!windows.capabilities.renames_hidden_groups_in_a_sheet());
         assert!(!windows.capabilities.command_return_opens_a_new_tab());
         assert!(!windows.capabilities.prepares_updates_early());
+        assert!(!windows.capabilities.video_upscaling());
+        assert!(windows.capabilities.app_menu_button());
         assert!(windows.capabilities.keeps_windows_on_top(false));
         assert!(windows.capabilities.keeps_windows_on_top(true));
         assert!(windows.capabilities.app_saves_frames());
@@ -411,6 +423,8 @@ mod tests {
         assert!(!linux.capabilities.renames_hidden_groups_in_a_sheet());
         assert!(!linux.capabilities.command_return_opens_a_new_tab());
         assert!(!linux.capabilities.prepares_updates_early());
+        assert!(!linux.capabilities.video_upscaling());
+        assert!(linux.capabilities.app_menu_button());
         assert!(linux.capabilities.keeps_windows_on_top(false));
         assert!(!linux.capabilities.keeps_windows_on_top(true));
         assert!(linux.capabilities.app_saves_frames());

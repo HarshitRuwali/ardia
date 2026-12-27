@@ -11,12 +11,6 @@ os-split-outside-adapter crates/ardia-ui/src/keybindings.rs 23 history: Command 
 os-split-outside-adapter crates/ardia-ui/src/keybindings/plugins.rs 2 history: Command or Control as the main key; keybindings.rs has it
 os-split-outside-adapter crates/ardia-ui/src/little_ardia/mod.rs 1 history: which commands Little Ardia takes per OS
 os-split-outside-adapter crates/ardia-ui/src/omnibox/enter_keys.rs 3 history: Command or Control as the main key; keybindings.rs has it
-os-split-outside-adapter crates/ardia-ui/src/settings/destination.rs 1 history: caption settings are found only on macOS until #13147
-os-split-outside-adapter crates/ardia-ui/src/settings/mod.rs 6 history: passes the current OS to a shared shortcut function; one entry point without it is enough
-os-split-outside-adapter crates/ardia-ui/src/settings/rows.rs 1 history: the MacOnly condition; a capability in ardia_state::platform fits
-os-split-outside-adapter crates/ardia-ui/src/sidebar/app_menu.rs 1 native: macOS has a menu bar instead of this button
-os-split-outside-adapter crates/ardia-ui/src/sidebar/mod.rs 1 history: which toolbar buttons show; a capability in ardia_state::platform fits
-os-split-outside-adapter crates/ardia-ui/src/window/caption_buttons.rs 1 native: where the OS puts the window buttons
 os-split-outside-adapter crates/ardia-ui/src/window/extension_new_tab_keys.rs 3 history: Command or Control as the main key; keybindings.rs has it
 os-split-outside-adapter crates/ardia-ui/src/window/page_overlays.rs 1 history: a Unix open flag; ardia_fs::fs_modes wraps it
 unix-only-test-module crates/ardia-app/src/download_mover.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476

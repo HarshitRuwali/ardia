@@ -65,11 +65,11 @@ class DesktopLayerTests(unittest.TestCase):
         self.assertNotIn('ToggleDevToolsWindow(', calls)
         self.assertIn('tools->CloseWindow();', calls)
 
-    def test_one_class_takes_chromiums_only_page_question_observer(self):
+    def test_one_class_in_each_engine_takes_chromiums_only_page_question_observer(self):
         takers = [path.name for root in (REPO / 'engine', REPO / 'scripts/windows/engine/src')
                   for path in root.rglob('*') if path.suffix in ('.cc', '.h', '.mm')
                   and re.search(r'public (javascript_dialogs::)?AppModalDialogObserver\b', path.read_text())]
-        self.assertEqual(['ac_desktop_tab_observer.cc'], takers)
+        self.assertEqual(['ac_desktop_tab_observer.cc', 'ac_tab_bridge.mm'], sorted(takers))
 
     def test_every_source_is_built_exactly_once(self):
         listed = gn_sources((DESKTOP / 'BUILD.gn').read_text())
