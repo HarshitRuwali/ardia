@@ -177,17 +177,18 @@
 #include "ui/aura/client/capture_client.h"
 #include "ui/aura/env.h"
 #include "ui/aura/window.h"
+#include "ui/aura/window_tree_host.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
-#include "ui/compositor/compositor.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/event_handler.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
@@ -1681,7 +1682,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string shown;
     FrameRect place;
     bool app_owned_placement = false;
-    bool page_compositor_paused = false;
     bool shaped = false;
     uint64_t placement_window = 0;
     std::optional<PagePlacement> placement;
@@ -2353,12 +2353,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted.shaped = true;
   }
 
-  static ui::Compositor* PageCompositor(Browser* browser) {
+  static views::DesktopWindowTreeHostPlatform* PageWindowHost(Browser* browser) {
     ui::BaseWindow* window = browser->GetWindow();
-    views::Widget* widget =
-        window ? views::Widget::GetWidgetForNativeWindow(window->GetNativeWindow())
-               : nullptr;
-    return widget ? widget->GetCompositor() : nullptr;
+    aura::Window* page = window ? window->GetNativeWindow() : nullptr;
+    aura::WindowTreeHost* host = page ? page->GetHost() : nullptr;
+    return host ? views::DesktopWindowTreeHostPlatform::GetHostForWidget(
+                      host->GetAcceleratedWidget())
+                : nullptr;
   }
 
   void NoteShownTabLeft(Browser* browser, content::WebContents* shown) {
@@ -2395,11 +2396,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     if (content::WebContents* shown = FindTab(hosted.shown)) {
-      if (IsRunningOnWayland() && hosted.app_owned_placement && !reparent_to_root) {
-        if (auto* compositor = PageCompositor(browser);
-            compositor && compositor->IsVisible()) {
-          hosted.page_compositor_paused = true;
-          compositor->SetVisible(false);
+      if (hosted.app_owned_placement && !reparent_to_root) {
+        if (auto* window = PageWindowHost(browser)) {
+          window->SetPagePaused(true);
         }
       }
       NoteShownTabLeft(browser, shown);
@@ -2713,11 +2712,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     const bool was_left = ShownByHost(contents) == false;
     NoteTabShownByHost(contents, true);
     contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
-    if (std::exchange(hosted.page_compositor_paused, false)) {
-      if (auto* compositor = PageCompositor(browser)) {
-        compositor->SetVisible(true);
-        compositor->ScheduleFullRedraw();
-      }
+    if (auto* window = PageWindowHost(browser)) {
+      window->SetPagePaused(false);
     }
     NoteAppTabReturnedForAutoPictureInPicture(contents, was_left);
     extension_windows_.TabShown(parent, contents);
