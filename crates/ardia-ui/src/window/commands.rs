@@ -10,8 +10,11 @@ use std::sync::Arc;
 
 use crate::content::nav_buttons::back_msgs;
 use crate::host::{DevToolsPanel, HostCommand, PageCommand, UtilityWindowKind};
-use crate::msg::{FindMsg, Msg, RenameTarget};
+use crate::msg::{FindMsg, MenuChoices, MenuTarget, Msg, RenameTarget};
+use crate::omnibox::view::COMMAND_FIELD_ANCHOR;
 use crate::pages::{OpenPlan, PageKind, plan_open};
+use crate::popovers::context_menu::{MenuEntry, show_native};
+use crate::popovers::drawn_anchor;
 use crate::popovers::menu_items::link_text;
 use crate::settings::SettingsDestination;
 use crate::sidebar::motion_clock;
@@ -593,6 +596,28 @@ impl BrowserWindowView {
         self.run_command_with_modifiers(id, None, window, cx);
     }
 
+    fn show_command_menu(
+        &mut self,
+        entries: Vec<MenuEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab().filter(|_| !entries.is_empty()) else {
+            return;
+        };
+        if show_native(&self.host, &self.emit, None, &entries, window, cx) {
+            return;
+        }
+        let field = drawn_anchor::bounds(&self.window_id, COMMAND_FIELD_ANCHOR);
+        let at = field.map_or_else(|| window.mouse_position(), |field| field.bottom_left());
+        let choices = MenuChoices(Arc::new(entries));
+        self.handle(
+            Msg::Menu(Some((MenuTarget::Choices(tab.id.clone(), choices), at))),
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn carry_out_command(
         &mut self,
         id: &str,
@@ -622,11 +647,7 @@ impl BrowserWindowView {
                     }
                 }
                 crate::omnibox::organize::Run::Menu(entries) => {
-                    if !entries.is_empty() {
-                        crate::popovers::context_menu::show_native(
-                            &self.host, &self.emit, None, &entries, window, cx,
-                        );
-                    }
+                    self.show_command_menu(entries, window, cx)
                 }
             }
             return;

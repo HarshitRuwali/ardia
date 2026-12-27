@@ -733,6 +733,7 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         reply
     }
 
+    #[must_use]
     fn show_menu(
         &self,
         items: Vec<NativeMenuItem>,
@@ -741,6 +742,7 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         None
     }
 
+    #[must_use]
     fn show_popup_menu(
         &self,
         items: Vec<NativeMenuItem>,

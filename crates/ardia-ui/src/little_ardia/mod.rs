@@ -1450,7 +1450,7 @@ impl LittleArdiaWindowView {
             toast_focus: None,
         };
         if let Some((target, _)) = native_menu {
-            crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
+            let _ = crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
         }
         let p = self.look.p;
         let history_capsule =

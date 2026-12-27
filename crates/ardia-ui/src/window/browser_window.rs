@@ -5852,7 +5852,7 @@ impl BrowserWindowView {
             now,
         );
         if let Some((target, _)) = native_menu {
-            crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
+            let _ = crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
         }
         self.menu_overlay_active = self.ui.menu.is_some();
         self.settle_owed_page_focus(window, cx);
