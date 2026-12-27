@@ -6,6 +6,7 @@
 #include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "base/auto_reset.h"
 #include "base/functional/bind.h"
@@ -608,6 +609,7 @@ DesktopOpenedTab DesktopHostCore::BuildOpenedTab(
     bool foreground,
     uint64_t parent,
     const std::string& profile_name) {
+  WatchPostedDocuments(contents);
   DesktopOpenedTab opened;
   opened.foreign = foreign_.contains(browser);
   const bool offered = opening_.browser == browser;
