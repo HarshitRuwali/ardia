@@ -155,6 +155,39 @@ fn leaving_a_tab_asks_once_however_many_changes_follow_before_the_close_runs() {
 }
 
 #[test]
+fn leaving_another_finished_tab_asks_a_kept_one_once_and_closes_it_only_when_it_is_done() {
+    for still_holds in [true, false] {
+        let page = Page::new();
+        let kept = page.pr.tab.clone();
+        let read = page
+            .pr
+            .open_tab("https://bitbucket.org/a/b/pull-requests/1");
+        page.pr.own(&read);
+        page.pr.activate(&read);
+        let holds = Arc::new(AtomicBool::new(true));
+        let (held, asked, holder) = (Arc::clone(&holds), Arc::clone(&page.asks), kept.clone());
+        page.pr
+            .hub
+            .set_unsaved_work_check(Arc::new(move |mut tabs| {
+                asked.fetch_add(tabs.len(), Ordering::Relaxed);
+                tabs.retain(|tab| *tab != holder || !held.load(Ordering::Relaxed));
+                tabs
+            }));
+        page.pr.merge();
+        assert_eq!(page.asked(), 1, "the tab on screen isn't asked");
+        holds.store(still_holds, Ordering::Relaxed);
+        page.retitle("changed".into());
+        assert!(page.pr.is_open());
+        assert_eq!(page.asked(), 0);
+        page.pr.activate(&page.pr.start);
+        assert_eq!(page.asked(), 2, "the one that was left and the kept one");
+        let state = page.pr.store.snapshot();
+        assert!(state.tab(read.as_str()).is_none());
+        assert_eq!(state.tab(kept.as_str()).is_some(), still_holds);
+    }
+}
+
+#[test]
 fn a_kept_tab_somebody_closes_is_forgotten() {
     let page = Page::new();
     page.holds.store(true, Ordering::Relaxed);
