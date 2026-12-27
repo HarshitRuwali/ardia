@@ -1252,6 +1252,8 @@ class LinuxAppHost : public TabStripModelObserver {
   Browser* BrowserOf(content::WebContents* c) const { for (const auto& [b, h] : hosted_) for (auto* t : b->strip.tabs) if (t == c) return b; return nullptr; }
   Browser* OwnerOf(TabStripModel* m) const { for (const auto& [b, h] : hosted_) if (&b->strip == m) return b; return nullptr; }
   void HidePage(Browser*, HostedBrowser& h, bool) { h.shown.clear(); }
+  std::vector<Browser*> hold_syncs;
+  void SyncCliHoldOf(Browser* b) { hold_syncs.push_back(b); }
   void NoteOpenedTab(Browser*, TabStripModel*, content::WebContents*, int, bool) {}
   void InvalidateWeakPtrsForTest() { weak_factory_.InvalidateWeakPtrs(); }
   void RegisterTab(Browser* b, content::WebContents* c, const std::string& k, bool shown) {
@@ -1344,6 +1346,7 @@ static void TestReplaceTabContentsAcrossHookSwap() {
   b1.strip.tabs[0] = &new_tab;
   TabStripModelChange change; change.kind = TabStripModelChange::kReplaced; change.replace_data = {&old_tab, &new_tab};
   host.OnTabStripModelChanged(&b1.strip, change, {});
+  assert(host.hold_syncs == std::vector<Browser*>{&b1});
   assert(!LinuxPageChannel::FromWebContents(&old_tab)->has_hooks() && LinuxPageChannel::FromWebContents(&new_tab)->has_hooks());
   assert(LastCall(new_tab.frame, "peekConfig").find("\"modifier\":\"alt\"") != std::string::npos);
   old_tab.frame.calls.clear();
@@ -1370,6 +1373,7 @@ static void TestRemoveMoveDetachReattachAndTeardown() {
   TabStripModelChange move_out; move_out.kind = TabStripModelChange::kRemoved;
   move_out.remove_data.contents.push_back({&tab, TabRemovedReason::kInsertedIntoOtherTabStrip});
   host.OnTabStripModelChanged(&b1.strip, move_out, {});
+  assert(host.hold_syncs == std::vector<Browser*>{&b1});
   assert(LinuxPageChannel::FromWebContents(&tab)->has_hooks());
   b1.strip.tabs.clear(); host.hosted_[&b1].shown.clear();
   b2.strip.tabs.push_back(&tab); host.hosted_[&b2].shown = "k1";
@@ -1381,6 +1385,7 @@ static void TestRemoveMoveDetachReattachAndTeardown() {
   TabStripModelChange remove_del; remove_del.kind = TabStripModelChange::kRemoved;
   remove_del.remove_data.contents.push_back({&tab, TabRemovedReason::kDeleted});
   host.OnTabStripModelChanged(&b2.strip, remove_del, {});
+  assert(host.hold_syncs == (std::vector<Browser*>{&b1, &b2}));
   assert(!LinuxPageChannel::FromWebContents(&tab)->has_hooks());
   SendMsg(tab, "peek", "{\"url\":\"https://example.com/after-delete\",\"key\":\"alt\"}");
   assert(host.sent_events.size() == 1 && tab.frame.calls.empty());

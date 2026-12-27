@@ -208,6 +208,7 @@
     "chromium-value-store-bloom-filter.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Extension settings stores have no Bloom filter"},
     "chromium-video-super-resolution.patch": {"class": "permanent-core", "area": "media", "why": "Video upscaling"},
     "chromium-viz-compositor-hang-watchdog.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "A hung viz compositor thread is never restarted"},
+    "chromium-viz-keep-undrawn-frames.patch": {"class": "permanent-core", "area": "automation", "why": "Background tabs the command line works in keep drawing"},
     "chromium-web-app-clean-up-keeps-containers.patch": {"class": "permanent-core", "area": "containers", "why": "Storage clean-up keeps container data"},
     "chromium-web-app-tab-without-click-stays-behind.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "A tab a web app opens without a click brings the browser forward"},
     "chromium-webstore-direct.patch": {"class": "permanent-core", "area": "extensions", "why": "Web Store installs go straight to Google"},
