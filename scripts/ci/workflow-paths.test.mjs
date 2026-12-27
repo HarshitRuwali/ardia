@@ -1380,6 +1380,7 @@ test("GPUI runs planner tests alongside builds on pushes and relevant pull reque
   assert.ok(tests.steps.some((step) => step.run === "python3 -IB scripts/ci/gpui-tests.test.py --repo-invariants" && step.if === "needs.plan.outputs.planner_tests_full != 'true'"));
   assert.ok(tests.steps.some((step) => step.run === "python3 -IB scripts/ci/gpui-plan.test.py"));
   assert.ok(tests.steps.some((step) => step.run === "python3 -IB scripts/ci/metal-inputs.test.py" && step.if === "needs.plan.outputs.planner_tests_full == 'true'"));
+  assert.deepEqual(tests.steps.at(-1).wait, tests.steps.filter((step) => step.background).map((step) => step.id));
   assert.equal(coverage.steps[0].env.PLANNER_TESTS_RESULT, "${{ needs.planner-tests.result }}");
   assert.equal(coverage.steps[0].env.NEED_PLANNER_TESTS, "${{ needs.plan.outputs.run_planner_tests }}");
   const dir = mkdtempSync(join(tmpdir(), "gpui-scope-"));

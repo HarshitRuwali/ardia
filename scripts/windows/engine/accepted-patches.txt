@@ -140,6 +140,7 @@ chromium-blink-memory-monitor-off.patch
 chromium-selector-token-collector-fast-path.patch
 chromium-html-fastpath-character-references.patch
 chromium-viz-compositor-hang-watchdog.patch
+chromium-viz-keep-undrawn-frames.patch
 chromium-regexp-interpreter-fallback.patch
 chromium-console-flood-limit.patch
 chromium-value-store-bloom-filter.patch

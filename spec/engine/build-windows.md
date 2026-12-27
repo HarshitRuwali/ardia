@@ -431,7 +431,7 @@ a Windows build needs.
 | `chromium-mac-mouse-move-cursor-check.patch` | left out (`mac`) | Mac only | Its only file, `content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm`, is the macOS page view and isn't compiled on Windows |
 | `chromium-freeze-spares-live-connections.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-memory-saver-pinned-tabs.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
-| `chromium-embedder-discard-veto.patch` | applies | OS-neutral | `//ardia/win`'s `kept_pages.cc` sets `g_ardia_keeps_page` (`AskBeforeDiscards`), so Memory Saver's timer, urgent discards and the app's `sleepIfHidden` spare a page the app keeps (#3860); Windows sets no Memory Saver hook, so that timer is Chrome's |
+| `chromium-embedder-discard-veto.patch` | applies | OS-neutral | `//ardia/win`'s `kept_pages.cc` sets `g_ardia_keeps_page` and `g_ardia_memory_saver_keeps_page` (`AskBeforeDiscards`), so Memory Saver's timer, urgent discards and the app's `sleepIfHidden` spare a page the app keeps (#3860), and Memory Saver's timer asks again within 10 minutes until it is no longer kept (#18177) |
 | `chromium-mac-discard-keeps-pagehide.patch` | left out (`mac`) | OS-neutral | The Mac discard change preserves pagehide before non-urgent renderer shutdown. |
 | `chromium-profile-acquired-hook.patch` | left out (`mac`) | OS-neutral | Its `g_ardia_profile_acquired` call in `ChromeMainDelegate::PostEarlyInitialization` is set only by the Mac layer, where the GPUI app opens the profile once its engine holds it; Windows sets nothing there, so the patch would do nothing but move the engine key |
 | `chromium-temporary-tab-restore-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
@@ -537,6 +537,7 @@ a Windows build needs.
 | `chromium-selector-token-collector-fast-path.patch` | applies | OS-neutral | Shared; fast-paths `HeliumSelectorTokenCollector` DOM mutation hooks in Blink on Windows as on macOS and Linux (#11415) |
 | `chromium-html-fastpath-character-references.patch` | applies | OS-neutral | Shared; Blink’s fast HTML fragment parser follows the HTML tokenizer for character references on all three desktops (#13706) |
 | `chromium-viz-compositor-hang-watchdog.patch` | applies | OS-neutral | Shared; the Windows GPU process runs the same viz compositor thread and `GpuWatchdog`, so it crashes and restarts on a compositor hang as on macOS and Linux, and skips the crash while a debugger is attached as `GpuWatchdog` does (#11744) |
+| `chromium-viz-keep-undrawn-frames.patch` | applies | OS-neutral | Shared; Windows holds the tabs `ardia browse` drives through the same `KeepTabVisible`, and its viz has the same undrawn-frame limit (#13510) |
 | `chromium-regexp-interpreter-fallback.patch` | applies | OS-neutral | Shared; the same V8 regexp code runs on Windows x64 and arm64, so a full code area sends new regular expressions to the interpreter there too (#13719) |
 | `chromium-console-flood-limit.patch` | applies | OS-neutral | Shared; Blink's console messages take the same path on Windows, so the same limit protects the main process there (#14103) |
 | `chromium-value-store-bloom-filter.patch` | applies | OS-neutral | Shared; Windows extension settings open through the same `LazyLevelDb` with the same Bloom filter |

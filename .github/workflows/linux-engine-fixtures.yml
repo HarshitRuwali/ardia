@@ -106,6 +106,7 @@ on:
       - "spec/engine/build-windows.md"
       - "scripts/windows/engine/series-win"
       - "scripts/windows/engine/series_win.py"
+      - "scripts/windows/engine/src/**"
       - "scripts/windows/engine/patches/**"
       - "infra/feedback/lib/**"
       - "patches/**"

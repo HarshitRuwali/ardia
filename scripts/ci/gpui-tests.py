@@ -78,14 +78,14 @@ SUMMARY = re.compile(
     re.MULTILINE,
 )
 PATH_MOD_DECL = re.compile(
-    r'((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;'
+    r'(#\[[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;'
 )
 TEST_FN = re.compile(
-    r'((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\('
+    r'(#\[[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\('
 )
 TEST_ATTR = re.compile(r'#\[(?:[\w:]+::)?test\b')
 BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
-QUOTE_TOKEN = re.compile(r'''["']|/[*/]|b?r#*"|b"''')
+QUOTE_TOKEN = re.compile(r'''"|'|/[*/]|br#*"|r#*"|b"''')
 MACOS_APP_CASES = (
     "applescript_main_thread",
     "hosted_input",
@@ -2072,7 +2072,7 @@ def manifest_custom_harnesses(package, root=REPO):
     }
 
 
-INLINE_MOD_DECL = re.compile(r'\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*\{')
+INLINE_MOD_DECL = re.compile(r'mod(?<!\wmod)\s+([A-Za-z0-9_]+)\s*\{')
 
 
 def brace_body(text, open_pos):
