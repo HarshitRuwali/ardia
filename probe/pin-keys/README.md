@@ -14,3 +14,24 @@ cd out && python3 ../probe/pin-keys/compare.py mine -v
 - Starts: "same pins on both, never renamed" is where `main` is right. "Old keys swapped" is the start of #17529, where `main` has already lost pins, so more tabs there is expected.
 
 `run.sh` puts its test into `crates/ardia-sync/src` and takes it out again afterwards.
+
+## First test for any answer to the key question
+
+Two sequences where giving a moved folder's tabs new keys (branch `hold/14157-folder-keys` in this fork) was worse than `main`. Both start from swapped keys and gave the same result 10 times out of 10 on each version, on 2026-12-27.
+
+```sh
+probe/pin-keys/run.sh replay 34772,35431 moves
+```
+
+| Seed | `main` | With new keys for the moved folder |
+| --- | --- | --- |
+| 34772 | no fault, 15 tabs in all | 19 tabs: one more copy of the Docs page on two computers, two more on the third |
+| 35431 | the Docs2 pin stays, other tabs share a key | the Docs2 pin is lost |
+
+Each line prints, separated by tabs: seed, kind of start, pins lost, pages gone, shared keys, most copies of one page, tabs in all, whether it settled, the pages on each computer, first loss, first broken folder, the pins at the start, and the steps. A right answer has no pin lost, no page gone and no shared key in either.
+
+`moves.rs` is the comparison with one more kind of step: pins and pinned folders that move to another profile and back. Compare two builds with it the same way:
+
+```sh
+probe/pin-keys/run.sh 10 out/main-10.txt moves
+```
