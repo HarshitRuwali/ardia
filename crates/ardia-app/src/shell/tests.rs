@@ -509,6 +509,32 @@ fn the_search_bar_keeps_the_global_shortcuts_that_close_it(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn the_search_bars_own_shortcut_opens_and_closes_it(cx: &mut gpui::TestAppContext) {
+    let ids = ardia_state::ids::IdGen::with_launch("search-bar-toggle");
+    let app = crate::AppCoordinator::new(
+        std::sync::Arc::new(crate::test_fixtures::fresh_store(ids)),
+        std::sync::Arc::new(ardia_engine::MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    let mut open_after_a_press = || {
+        let bar = ardia_state::WindowId::new(ardia_ui::little_search::WINDOW_ID);
+        ardia_ui::UiHost::run_app_command(&*app, bar, "searchWithLittleArdia");
+        let toggles = app.take_effects().into_iter();
+        let toggles = toggles
+            .filter(|effect| matches!(effect, crate::ShellEffect::ToggleLittleSearch { .. }));
+        assert_eq!(toggles.count(), 1);
+        cx.update(|cx| shell.toggle_little_search(None, cx));
+        cx.run_until_parked();
+        let windows = cx.windows().into_iter();
+        windows
+            .filter(|w| ardia_ui::little_search::is_bar(*w))
+            .count()
+    };
+    assert_eq!([(); 4].map(|()| open_after_a_press()), [1, 0, 1, 0]);
+}
+
+#[gpui::test]
 fn presenting_the_first_window_leaves_activation_to_the_launcher(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
 
@@ -1542,5 +1568,49 @@ fn a_quit_shows_the_downloads_question_in_the_window_that_asks(cx: &mut gpui::Te
         });
         cx.run_until_parked();
         assert!(shell.quit_question.upgrade().is_none(), "it is answered");
+    }
+}
+
+#[gpui::test]
+fn a_quit_question_that_cannot_show_keeps_an_open_window_and_its_download(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::Arc;
+
+    use crate::ShellEffect;
+    use ardia_engine::MockBrowserEngine;
+
+    if <super::Shell as super::ShellBackend>::QUIT_QUESTIONS_ARE_APP_WIDE {
+        return;
+    }
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for window_is_open in [true, false] {
+        let app = crate::AppCoordinator::new(
+            Arc::new(crate::test_fixtures::fresh_store(
+                ardia_state::ids::IdGen::with_launch("unshown-question"),
+            )),
+            Arc::new(MockBrowserEngine::started()),
+            crate::CoordinatorConfig::default(),
+        );
+        if window_is_open {
+            app.dispatch_quietly(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            });
+        }
+        let attempt = app.claim_quit_attempt(false).expect("a new quit");
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        cx.update(|cx| {
+            shell.apply(
+                ShellEffect::ConfirmQuitWithDownloads { count: 1, attempt },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "there's nowhere to ask");
+        assert_eq!(app.is_shutting_down(), !window_is_open);
+        assert_eq!(app.quit_attempt_is_live(attempt), !window_is_open);
     }
 }

@@ -1,4 +1,3 @@
-mod contexts;
 pub mod page_keyboard;
 pub mod plugins;
 
@@ -14,6 +13,8 @@ use ardia_state::shortcuts::{
 use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, SharedString, actions};
 
 use crate::primitives::text_input;
+
+mod contexts;
 use contexts::{contexts_for, contexts_on, predicates};
 
 #[derive(Clone, PartialEq, Eq, Debug, gpui::Action)]
