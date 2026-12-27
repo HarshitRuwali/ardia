@@ -3079,36 +3079,49 @@ mod linux_host {
             );
             assert_eq!(window.native_view_frame_shown(*old_id), Some(false));
 
-            shows(&[new_id, third_id]);
-            assert_eq!(on_screen(), NEW_PAGE);
-            window.draw(&scene_with_pages(&[(*third_id, PAGE)], scale));
-            let menu = engine.generate_id().unwrap();
-            engine
-                .create_window(
-                    x11rb::COPY_DEPTH_FROM_PARENT,
-                    menu,
-                    xid,
-                    center.0 - 20,
-                    center.1 - 20,
-                    40,
-                    40,
-                    0,
-                    xproto::WindowClass::INPUT_OUTPUT,
-                    x11rb::COPY_FROM_PARENT,
-                    &xproto::CreateWindowAux::new(),
-                )
-                .unwrap();
-            engine.map_window(menu).unwrap();
-            engine.sync().unwrap();
-            host.pump_for(Duration::from_millis(20));
-            engine.destroy_window(menu).unwrap().check().unwrap();
-            wakes_the_host();
-            host.pump_for(Duration::from_millis(20));
-            assert_eq!(
-                window.native_view_frame_shown(*third_id),
-                Some(false),
-                "a menu closing over the next page is not the page drawing"
-            );
+            let [thin, center_x, center_y] = [40, width / 2 - 20, height / 2 - 20];
+            for [x, y, wide, high] in [
+                [center_x, 0, thin, height],
+                [0, center_y, width, thin],
+                [center_x, center_y, thin, thin],
+            ] {
+                shows(&[new_id]);
+                page_draws(engine, *new, NEW_PAGE);
+                host.pump_until(
+                    || window.native_view_frame_shown(*new_id) == Some(true),
+                    "the page below to draw again",
+                );
+                shows(&[new_id, third_id]);
+                assert_eq!(on_screen(), NEW_PAGE);
+                window.draw(&scene_with_pages(&[(*third_id, PAGE)], scale));
+                let menu = engine.generate_id().unwrap();
+                engine
+                    .create_window(
+                        x11rb::COPY_DEPTH_FROM_PARENT,
+                        menu,
+                        xid,
+                        (left + x) as i16,
+                        (top + y) as i16,
+                        wide as u16,
+                        high as u16,
+                        0,
+                        xproto::WindowClass::INPUT_OUTPUT,
+                        x11rb::COPY_FROM_PARENT,
+                        &xproto::CreateWindowAux::new(),
+                    )
+                    .unwrap();
+                engine.map_window(menu).unwrap();
+                engine.sync().unwrap();
+                host.pump_for(Duration::from_millis(20));
+                engine.destroy_window(menu).unwrap().check().unwrap();
+                wakes_the_host();
+                host.pump_for(Duration::from_millis(20));
+                assert_eq!(
+                    window.native_view_frame_shown(*third_id),
+                    Some(false),
+                    "a {wide} by {high} menu closing over the next page is not the page drawing"
+                );
+            }
             host.pump_until(
                 || on_screen() == HOST_BACKGROUND,
                 "a page that never draws to stop showing the old one",

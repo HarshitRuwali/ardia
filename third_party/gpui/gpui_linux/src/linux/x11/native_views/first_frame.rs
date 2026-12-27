@@ -21,7 +21,7 @@ pub(super) struct FrameWatch {
     created_at: u16,
     armed_at: u16,
     replaced_at: Option<u16>,
-    least: [u16; 2],
+    shows: [u16; 2],
 }
 
 impl FrameWatch {
@@ -31,12 +31,17 @@ impl FrameWatch {
         }
         let since_created = |sequence: u16| sequence.wrapping_sub(self.created_at);
         let heard_at = since_created(event.sequence);
-        let [width, height] = [event.area.width, event.area.height];
+        let drawn = [event.area.width, event.area.height];
         if heard_at < since_created(self.armed_at) {
-            self.least = [width, height].map(|shows| shows - shows / 4);
+            self.shows = drawn;
             return false;
         }
-        (width >= self.least[0] || height >= self.least[1])
+        let covers = |quarters: [u32; 2]| {
+            (0..2).all(|side| {
+                u32::from(drawn[side]) * 4 >= u32::from(self.shows[side]) * quarters[side]
+            })
+        };
+        (covers([3, 1]) || covers([1, 3]))
             && self
                 .replaced_at
                 .is_none_or(|replaced| heard_at <= since_created(replaced))
@@ -367,7 +372,7 @@ impl X11NativeViews {
             created_at: created.sequence_number() as u16,
             armed_at: armed.sequence_number() as u16,
             replaced_at: None,
-            least: [0; 2],
+            shows: [0; 2],
         })
     }
 
@@ -439,7 +444,7 @@ mod tests {
                 created_at,
                 armed_at,
                 replaced_at: None,
-                least: [0; 2],
+                shows: [0; 2],
             };
             assert!(!watch.hears(&damaged(3, created_at)));
             assert!(!watch.hears(&damaged(3, created_at.wrapping_add(1))));
@@ -447,24 +452,28 @@ mod tests {
                 assert!(watch.hears(&damaged(3, armed_at.wrapping_add(later))));
             }
             assert!(!watch.hears(&damaged(4, armed_at.wrapping_add(1))));
-            for (shows, least) in [
-                ([100, 100], [75, 75]),
-                ([400, 40], [300, 30]),
-                ([1, 0], [1, 0]),
+            for (shows, frames, others) in [
+                (
+                    [100, 100],
+                    vec![[75, 25], [25, 75], [100, 100]],
+                    vec![[74, 74], [100, 24], [24, 100], [0, 0]],
+                ),
+                (
+                    [400, 40],
+                    vec![[300, 10], [100, 30]],
+                    vec![[299, 29], [400, 9], [99, 40]],
+                ),
+                ([1, 0], vec![[1, 0]], vec![[0, 0]]),
+                ([u16::MAX; 2], vec![[u16::MAX; 2]], vec![[1 << 15; 2]]),
             ] {
                 assert!(!watch.hears(&damaged_by(3, created_at, shows)));
-                let [width, height] = least;
-                assert!(
-                    watch.hears(&damaged_by(3, armed_at, [width, 0])),
-                    "{shows:?}"
-                );
-                assert!(
-                    watch.hears(&damaged_by(3, armed_at, [0, height])),
-                    "{shows:?}"
-                );
-                if width > 1 {
-                    let patch = [width - 1, height - 1];
-                    assert!(!watch.hears(&damaged_by(3, armed_at, patch)), "{shows:?}");
+                for area in frames {
+                    let frame = damaged_by(3, armed_at, area);
+                    assert!(watch.hears(&frame), "{area:?} of {shows:?}");
+                }
+                for area in others {
+                    let other = damaged_by(3, armed_at, area);
+                    assert!(!watch.hears(&other), "{area:?} of {shows:?}");
                 }
             }
 
@@ -516,7 +525,7 @@ mod tests {
         NoticeArrives,
         AllReadEarly,
         AllRead { draws_before_the_wipe: bool },
-        SomethingOverItGoes,
+        SomethingOverItGoes { across_a_whole_side: bool },
         Hidden,
     }
 
@@ -635,7 +644,7 @@ mod tests {
                 created_at: CREATED,
                 armed_at: ARMED,
                 replaced_at: None,
-                least: [0; 2],
+                shows: [0; 2],
             });
             self.asked = true;
         }
@@ -680,9 +689,16 @@ mod tests {
                     world.change(Change::EventsRead, DrawsWhile::Idle);
                     assert_eq!(world.frame, self.frame, "acts before the grace is over");
                 }
-                Event::SomethingOverItGoes => {
+                Event::SomethingOverItGoes {
+                    across_a_whole_side,
+                } => {
                     let (damage, _) = self.live.filter(|(_, heard)| !heard)?;
-                    world.notices.push(damaged_by(damage, WATCHED, PATCH));
+                    let area = if across_a_whole_side {
+                        [self.shows[0] / 5, self.shows[1]]
+                    } else {
+                        PATCH
+                    };
+                    world.notices.push(damaged_by(damage, WATCHED, area));
                 }
                 Event::Hidden if shown => {
                     world.change(Change::Gone, DrawsWhile::Idle);
@@ -804,7 +820,12 @@ mod tests {
                 draws_before_the_wipe: true,
             },
             Event::AllReadEarly,
-            Event::SomethingOverItGoes,
+            Event::SomethingOverItGoes {
+                across_a_whole_side: false,
+            },
+            Event::SomethingOverItGoes {
+                across_a_whole_side: true,
+            },
             Event::Hidden,
         ];
         for draws in moments {
