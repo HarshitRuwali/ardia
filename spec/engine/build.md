@@ -685,7 +685,8 @@ Anything else stops it with the reason; re-pack that file from a fresh step 3. T
 provenance and lists what it added under `extensions`, with the tag commit. A file the domain substitution changed also
 records `domsub`: the helium-chromium commit and the sha256 of Chromium's own file. `series-zero-fuzz.py`, `extend` and
 `publish` refuse an archive whose records don't match the files it holds. A `domsub` record someone removed looks like an
-unchanged file, which only the archive's sha256 in `series-bases.tsv` catches. Publish it with `publish` as above. A
+unchanged file: the archive's name, which `publish` checks against its contents, and its sha256 in `series-bases.tsv`
+catch that. Publish it with `publish` as above. A
 re-pack needs step 3 on a reset tree, which on the Mac costs a 17k to 80k-step rebuild, so use `extend` whenever it
 accepts the files.
 
