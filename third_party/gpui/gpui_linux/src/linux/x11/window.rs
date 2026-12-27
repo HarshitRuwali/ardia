@@ -1622,6 +1622,7 @@ impl X11WindowStatePtr {
         if let Some(renderer) = &mut state.renderer {
             renderer.update_drawable_size(gpu_size);
         }
+        self.native_views.fit_square_window(gpu_size);
         if let Some(value) = state.last_sync_counter.take() {
             check_reply(
                 || "X11 sync SetCounter failed.",

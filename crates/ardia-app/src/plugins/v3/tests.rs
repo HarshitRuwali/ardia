@@ -1446,6 +1446,57 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
 }
 
 #[test]
+fn closing_says_when_a_save_still_runs_at_the_limit() {
+    let world = World::new();
+    let saving = world.manager.hold_launch_file();
+    let (closed, closing) = std::sync::mpsc::channel();
+    let manager = Arc::clone(&world.manager);
+    std::thread::spawn(move || {
+        let _ = closed.send(manager.shutdown_by(Instant::now() + Duration::from_millis(500)));
+    });
+    let answer = closing.recv_timeout(WAIT);
+    drop(saving);
+    assert!(!answer.unwrap().ended);
+    assert!(world.manager.shutdown_by(Instant::now() + WAIT).ended);
+}
+
+#[test]
+fn work_offered_after_the_extension_worker_stopped_is_refused_and_never_runs() {
+    for had_work in [false, true] {
+        let lane = super::lane::Lane::new();
+        let (tell, told) = std::sync::mpsc::channel();
+        if had_work {
+            let tell = tell.clone();
+            assert!(lane.push(Box::new(move || tell.send("before").unwrap())));
+        }
+        lane.stop();
+        assert!(!lane.push(Box::new(move || tell.send("after").unwrap())));
+        assert!(lane.settle(WAIT));
+        assert_eq!(
+            told.iter().collect::<Vec<_>>(),
+            vec!["before"; usize::from(had_work)]
+        );
+    }
+}
+
+#[test]
+fn closing_says_when_an_extension_is_still_being_copied_and_never_waits_for_it() {
+    let world = World::new();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (entered, copying) = std::sync::mpsc::channel();
+    let lane = world.manager.extension_lane();
+    assert!(lane.push(Box::new(move || {
+        let _ = entered.send(());
+        let _ = held.recv();
+    })));
+    copying.recv_timeout(WAIT).unwrap();
+    assert!(!world.manager.shutdown_by(Instant::now() + WAIT).ended);
+    drop(release);
+    assert!(lane.settle(WAIT));
+    assert!(world.manager.shutdown_by(Instant::now() + WAIT).ended);
+}
+
+#[test]
 fn closing_waits_for_no_plugin_that_is_still_starting() {
     let world = World::new();
     world.plugin(

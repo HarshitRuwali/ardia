@@ -37,6 +37,7 @@ const ENGINE_ENV_READS = {
     "std::string EnvironmentThatOpensTheProfile(base::Environment& env) {",
     "std::unique_ptr<base::Environment> env = base::Environment::Create();",
   ],
+  "engine/chromium/src/chrome/browser/ardia/ac_ipc_host.cc": ["std::unique_ptr<base::Environment> env = base::Environment::Create();"],
   "engine/chromium/src/chrome/browser/ardia/ac_scripts_policy.cc": ['if (const char* home = getenv("HOME")) {'],
 };
 

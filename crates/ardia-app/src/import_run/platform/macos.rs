@@ -94,15 +94,20 @@ pub(crate) fn read_dia_sidebar(
     }
 }
 
-fn export_unread(problems: &[String]) -> Option<String> {
+fn first_and_count(problems: &[String]) -> Option<String> {
     let (first, rest) = problems.split_first()?;
     let more = match rest.len() {
         0 => String::new(),
         1 => " (and 1 more problem)".to_owned(),
         more => format!(" (and {more} more problems)"),
     };
+    Some(format!("{first}{more}"))
+}
+
+fn export_unread(problems: &[String]) -> Option<String> {
+    let problems = first_and_count(problems)?;
     Some(format!(
-        "Some of the Safari export wasn't imported. {first}{more}."
+        "Some of the Safari export wasn't imported. {problems}."
     ))
 }
 
@@ -124,8 +129,14 @@ pub(crate) fn read_safari(
         let mut data = data?;
         let history = data.history();
         let mut unread = data.bookmarks_problems;
-        let bookmarks = if !wants(plan, "bookmarks") {
+        if !wants(plan, "bookmarks") {
             unread.clear();
+        }
+        if !data.is_export {
+            unread.append(&mut data.warnings);
+            return Err(first_and_count(&unread).unwrap_or(safari::NOT_AN_EXPORT.into()));
+        }
+        let bookmarks = if !wants(plan, "bookmarks") {
             None
         } else if data.bookmarks.is_none() && !unread.is_empty() {
             Some(Err(unread.remove(0)))

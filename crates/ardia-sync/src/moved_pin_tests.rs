@@ -122,3 +122,143 @@ fn a_pin_moved_to_another_profile_stays_in_the_other_window_and_on_the_other_dev
     }
     assert!(lost.is_empty(), "{lost:#?}");
 }
+
+#[test]
+fn a_tab_opened_behind_in_another_profile_keeps_a_shared_top_app_on_both_devices() {
+    let mut wrong = Vec::new();
+    for there_shares in [true, false] {
+        for unpin in ["never", "before", "after"] {
+            let case = format!("the other device shares {there_shares}, unpinned {unpin}");
+            let (folder, a, b) = (tmp(), mac("pc-a"), mac("pc-b"));
+            let home = default_profile();
+            let work = create_profile(&a.store, "Work");
+            share_top_apps(&a, &work);
+            let (win, mail) = window_on_only_mail(&a, TabPin::TILE);
+            let path = pstr(folder.path());
+            a.engine.turn_on(&path).unwrap();
+            a.cycles(2);
+            let work_there = create_profile(&b.store, "Work");
+            if there_shares {
+                share_top_apps(&b, &work_there);
+            }
+            b.engine.enter_phrase(&path, &a.words()).unwrap();
+            let both = || {
+                for _ in 0..4 {
+                    b.cycles(1);
+                    a.cycles(1);
+                }
+            };
+            both();
+            open_win(&b.store, &home, None);
+            open_win(&b.store, &work_there, None);
+            both();
+            let places = [
+                ("here, Personal", &a, &home),
+                ("here, Work", &a, &work),
+                ("there, Personal", &b, &home),
+                ("there, Work", &b, &work_there),
+            ];
+            let holding = || {
+                let has =
+                    |(_, m, p): &(&str, &Mac, &ProfileId)| pinned_set(&m.store, p).contains(MAIL);
+                let held = places.iter().filter(|place| has(place));
+                held.map(|(name, ..)| *name).collect::<Vec<_>>()
+            };
+            assert_eq!(holding().len(), 4, "{case}: Mail is everywhere first");
+            let unpin_mail = || {
+                let tab = mail.clone();
+                edit(&a, Action::SetPin { tab, pin: None });
+                both();
+            };
+            if unpin == "before" {
+                unpin_mail();
+            }
+            let tab = NewTab {
+                url: Some(NEWS.into()),
+                profile: Some(work.clone()),
+                background: true,
+                ..NewTab::default()
+            };
+            edit(&a, Action::NewTab { window: win, tab });
+            both();
+            if unpin == "after" && holding().len() == 4 {
+                unpin_mail();
+            }
+            let want = if unpin == "never" { 4 } else { 0 };
+            if holding().len() != want {
+                wrong.push(format!("{case}: Mail is pinned in {:?}", holding()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_shared_top_app_moved_to_another_profile_stays_one_on_both_devices() {
+    let mut wrong = Vec::new();
+    for keeps in [false, true] {
+        for background in [false, true] {
+            let case = format!("another tab stays {keeps}, background {background}");
+            let (folder, a, b) = (tmp(), mac("pc-a"), mac("pc-b"));
+            let home = default_profile();
+            let work = create_profile(&a.store, "Work");
+            share_top_apps(&a, &work);
+            let (win, mail) = window_on_only_mail(&a, TabPin::TILE);
+            if keeps {
+                let tab = NewTab {
+                    url: Some(NEWS.into()),
+                    background: true,
+                    ..NewTab::default()
+                };
+                edit(&a, Action::NewTab { window: win, tab });
+            }
+            let path = pstr(folder.path());
+            a.engine.turn_on(&path).unwrap();
+            a.cycles(2);
+            let work_there = create_profile(&b.store, "Work");
+            share_top_apps(&b, &work_there);
+            b.engine.enter_phrase(&path, &a.words()).unwrap();
+            let both = || {
+                for _ in 0..4 {
+                    b.cycles(1);
+                    a.cycles(1);
+                }
+            };
+            both();
+            open_win(&b.store, &home, None);
+            open_win(&b.store, &work_there, None);
+            both();
+            let holding = || {
+                let has = |m: &Mac, p: &ProfileId| {
+                    let s = m.store.snapshot();
+                    let shown = s.tabs.values().filter(|t| t.profile_id == *p);
+                    let pinned = shown.filter(|t| t.pin.is_some() && t.pin_home() == MAIL);
+                    let aside = s.persisted.parked_pins.get(p).into_iter();
+                    let aside = aside.flat_map(|park| &park.tabs);
+                    pinned.count() + aside.filter(|t| t.snapshot.url == MAIL).count()
+                };
+                [
+                    has(&a, &home),
+                    has(&a, &work),
+                    has(&b, &home),
+                    has(&b, &work_there),
+                ]
+            };
+            assert_eq!(holding(), [1; 4], "{case}: Mail is once everywhere first");
+            edit(
+                &a,
+                Action::MoveTabsToProfile {
+                    tabs: vec![mail],
+                    profile: work.clone(),
+                    before: None,
+                    background,
+                },
+            );
+            both();
+            if holding() != [1; 4] {
+                wrong.push(format!("{case}: {:?}", holding()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

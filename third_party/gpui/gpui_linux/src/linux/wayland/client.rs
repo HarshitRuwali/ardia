@@ -263,6 +263,7 @@ pub struct Globals {
     pub single_pixel_buffer:
         Option<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1>,
     pub subcompositor: Option<wl_subcompositor::WlSubcompositor>,
+    pub dmabuf: Option<super::external_surface::DmabufGlobal>,
     pub fractional_scale_manager:
         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
@@ -318,6 +319,7 @@ impl Globals {
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
             single_pixel_buffer: globals.bind(&qh, 1..=1, ()).ok(),
             subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
+            dmabuf: super::external_surface::DmabufGlobal::find(&globals),
             fast_subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
@@ -1080,6 +1082,13 @@ pub(super) fn activate_surface(
 /// window to GPUI.
 #[derive(Clone)]
 pub struct WaylandClientStatePtr(Weak<RefCell<WaylandClientState>>);
+
+#[cfg(test)]
+impl WaylandClientStatePtr {
+    pub(super) fn disconnected() -> Self {
+        Self(Weak::new())
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowMoveStart {
