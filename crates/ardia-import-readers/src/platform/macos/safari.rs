@@ -21,6 +21,7 @@ pub struct SafariProfile {
 
 #[derive(Clone, Debug, Default)]
 pub struct SafariData {
+    pub is_export: bool,
     pub bookmarks: Option<BookmarkNode>,
     pub bookmarks_problems: Vec<String>,
     pub credentials: Vec<Credential>,
@@ -299,11 +300,10 @@ fn names_bookmarks(name: &str) -> bool {
         .is_some_and(|stem| stem.to_string_lossy().to_lowercase().contains("bookmark"))
 }
 
-pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, String> {
+pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> SafariData {
     files.retain(|(name, _)| !name.starts_with('.'));
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = SafariData::default();
-    let mut recognised = false;
     for (name, data) in files {
         let ext = Path::new(&name)
             .extension()
@@ -319,7 +319,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                     }
                     continue;
                 }
-                recognised = true;
+                out.is_export = true;
                 match import_bookmarks_bytes(BookmarkSource::NetscapeHtml, &data) {
                     Ok(parsed) => match out.bookmarks.as_mut() {
                         None => out.bookmarks = Some(parsed),
@@ -334,7 +334,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 }
             }
             "csv" => {
-                recognised = true;
+                out.is_export = true;
                 let text = String::from_utf8_lossy(&data);
                 match crate::csv::passwords(&text) {
                     Ok((found, _)) => out.credentials.extend(found),
@@ -345,7 +345,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
             }
             "json" => {
                 if data.windows(15).any(|w| w == b"\"payment_cards\"") {
-                    recognised = true;
+                    out.is_export = true;
                     match crate::payment_cards(&data) {
                         Ok(found) => out.cards.extend(found),
                         Err(problem) => out
@@ -374,7 +374,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 let profile = profile_name(&name);
                 match kind.as_str() {
                     "history" => {
-                        recognised = true;
+                        out.is_export = true;
                         let rows = top
                             .get("history")
                             .and_then(Value::as_array)
@@ -384,7 +384,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                         out.profile_mut(profile).history.extend(entries);
                     }
                     "extensions" => {
-                        recognised = true;
+                        out.is_export = true;
                         let names: Vec<String> = top
                             .get("extensions")
                             .and_then(Value::as_array)
@@ -404,10 +404,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
             _ => {}
         }
     }
-    if !recognised {
-        return Err(NOT_AN_EXPORT.into());
-    }
-    Ok(out)
+    out
 }
 
 #[derive(Default)]
@@ -515,10 +512,8 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
         }
     }
     let problems = found.unread.into_iter().map(|(_, problem)| problem);
-    let mut unread: Vec<String> = problems.collect();
-    let first = found.unread_bookmarks.iter().chain(&unread).next();
-    let mut data = parse_export(found.files).map_err(|e| first.cloned().unwrap_or(e))?;
-    data.warnings.append(&mut unread);
+    let mut data = parse_export(found.files);
+    data.warnings.extend(problems);
     if !found.unread_bookmarks.is_empty() {
         data.bookmarks = None;
         data.bookmarks_problems.splice(..0, found.unread_bookmarks);
@@ -604,10 +599,8 @@ mod tests {
                     .any(|p| p.extensions.contains(&"Example Blocker".to_owned()))
             );
         }
-        assert_eq!(
-            load_export(&fixture("safari/not-an-export.zip")).unwrap_err(),
-            NOT_AN_EXPORT
-        );
+        let other = load_export(&fixture("safari/not-an-export.zip")).unwrap();
+        assert!(!other.is_export && other.warnings.is_empty());
     }
 
     #[test]
@@ -641,8 +634,7 @@ mod tests {
                     "Passwords.csv".into(),
                     b"Title,URL,Username,Password,Notes,OTPAuth\n".to_vec(),
                 ),
-            ])
-            .unwrap();
+            ]);
             assert!(data.bookmarks.is_none());
             assert!(!data.bookmarks_problems.is_empty());
         }
@@ -761,11 +753,12 @@ mod tests {
             mode(&work, 0o755);
             return;
         }
-        let nothing_else = load_export(dir.path()).err();
+        let nothing_else = load_export(dir.path()).unwrap();
         std::fs::write(dir.path().join("Bookmarks.html"), bookmarks).unwrap();
         let data = load_export(dir.path()).unwrap();
         mode(&work, 0o755);
-        assert!(nothing_else.is_some_and(|problem| problem.starts_with("Couldn't read ")));
+        assert!(!nothing_else.is_export && data.is_export);
+        assert_eq!(nothing_else.warnings.len(), 2);
         assert!(data.bookmarks.is_some());
         let named = |name| data.warnings.iter().any(|w| w.contains(name));
         assert_eq!(data.warnings.len(), 2, "{:?}", data.warnings);
@@ -808,8 +801,7 @@ mod tests {
         let data = parse_export(vec![(
             "Passwords.csv".into(),
             b"Title,URL,Username,Password,Notes,OTPAuth\n".to_vec(),
-        )])
-        .unwrap();
+        )]);
         assert!(data.bookmarks.is_none());
         assert!(data.bookmarks_problems.is_empty());
     }
