@@ -4,7 +4,7 @@ import { app, functionBody, production, read, rust, rustFns } from "../lib/gpui-
 
 const CLOSE = /\.(?:close_unless_in_use|close_group_unless_in_use)\(/;
 const TABS_LEFT = /\blet (\w+) = [^;]*\.without_unsaved_work\([^;]*;(?:(?!\b\1 =(?!=))[\s\S])*\.close_unless_in_use\(&\1\)/;
-const GROUP_FREE = /(?:\bif|&&)\s+self\.group_holds_nothing\([^;{}]*\)\s*&&[^;{}]*\.close_group_unless_in_use\(/;
+const GROUP_FREE = /(?:\bif|&&)\s+self\.group_holds_nothing\([^;{}]*\)\s*&&\s*\w+\.close_group_unless_in_use\(/;
 const closes = (body) => [...body.matchAll(new RegExp(CLOSE, "g"))].length;
 const unasked = (code) => rustFns(code)
   .filter(({ body }) => closes(body) > 0 && !(closes(body) === 1 && (TABS_LEFT.test(body) || GROUP_FREE.test(body))))
@@ -31,6 +31,7 @@ test("the check sees a close that doesn't ask, asks too late or ignores the answ
   assert.deepEqual(unasked(body("let tabs = hub.without_unsaved_work(tabs); let tabs = all; store.close_unless_in_use(&tabs);")), ["sweep"]);
   assert.deepEqual(unasked(body("let mut tabs = hub.without_unsaved_work(tabs); tabs = all; store.close_unless_in_use(&tabs);")), ["sweep"]);
   assert.deepEqual(unasked(body("if !self.group_holds_nothing(group) && store.close_group_unless_in_use(&group.id) {}")), ["sweep"]);
+  assert.deepEqual(unasked(body("if self.group_holds_nothing(group) && false || store.close_group_unless_in_use(&group.id) {}")), ["sweep"]);
   assert.deepEqual(unasked(body("self.group_holds_nothing(group); store.close_group_unless_in_use(&group.id);")), ["sweep"]);
   assert.deepEqual(unasked(body("let tabs = hub.without_unsaved_work(tabs); store.close_unless_in_use(&tabs); store.close_unless_in_use(&all);")), ["sweep"]);
   assert.deepEqual(unasked(body("let tabs = hub.without_unsaved_work(tabs); store.close_unless_in_use(&tabs);")), []);

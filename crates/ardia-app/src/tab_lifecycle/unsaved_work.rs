@@ -119,7 +119,11 @@ mod tests {
                 .set_soft_keeps(world.engine_tab(&holder), codes.clone());
             for tab in [&copy, &holder] {
                 let left = world.app.without_unsaved_work(vec![tab.clone()]);
-                let expected = if closes { vec![tab.clone()] } else { Vec::new() };
+                let expected = if closes {
+                    vec![tab.clone()]
+                } else {
+                    Vec::new()
+                };
                 assert_eq!(left, expected, "{codes:?}");
             }
         }
