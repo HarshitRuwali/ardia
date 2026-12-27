@@ -7,7 +7,6 @@ os-split-outside-adapter crates/ardia-state/src/shortcuts.rs 6 history: the shar
 os-split-outside-adapter crates/ardia-state/src/shortcuts/text_fields.rs 1 native: Option types characters on macOS
 os-split-outside-adapter crates/ardia-state/src/sync_api.rs 2 history: Google Drive and the old iCloud folder are macOS only by choice
 os-split-outside-adapter crates/ardia-sync/src/policy.rs 1 history: sync defaults per OS in one table
-os-split-outside-adapter crates/ardia-ui/src/keybindings.rs 23 history: Command or Control as the main key, asked in 23 places; one primary key value would do
 os-split-outside-adapter crates/ardia-ui/src/little_ardia/mod.rs 1 history: which commands Little Ardia takes per OS
 os-split-outside-adapter crates/ardia-ui/src/window/page_overlays.rs 1 history: a Unix open flag; ardia_fs::fs_modes wraps it
 unix-only-test-module crates/ardia-app/src/download_mover.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
