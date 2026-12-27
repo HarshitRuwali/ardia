@@ -511,6 +511,7 @@ pub(crate) struct X11NativeViews {
     window: xproto::Window,
     focus_moved: xproto::Atom,
     moved_to: Cell<Option<xproto::Window>>,
+    asked_for: Cell<Option<NativeViewId>>,
     shapes: bool,
     damage: Cell<Option<bool>>,
     change_began_at: Cell<u16>,
@@ -572,6 +573,7 @@ impl X11NativeViews {
             window,
             focus_moved,
             moved_to: Cell::new(None),
+            asked_for: Cell::new(None),
             shapes,
             damage: Cell::new(None),
             change_began_at: Cell::new(0),
@@ -1508,6 +1510,7 @@ impl X11NativeViews {
             .set_input_focus(xproto::InputFocus::PARENT, target, time)
             .log_err();
         self.moved_to.set(Some(target));
+        self.asked_for.set(None);
         self.tell_window_manager_focus_moved();
     }
 
@@ -1535,6 +1538,7 @@ impl X11NativeViews {
             .map(|attached| attached.view);
         if let Some(view) = target {
             self.move_focus(view, time);
+            self.asked_for.set(Some(id));
         }
         target.is_some()
     }
@@ -1548,6 +1552,7 @@ impl X11NativeViews {
 
     pub(crate) fn window_lost_focus(&self) {
         self.moved_to.set(None);
+        self.asked_for.set(None);
         self.view_may_return.set(true);
         self.step(Cause::FocusLost);
     }
@@ -1803,6 +1808,10 @@ impl X11NativeViews {
     }
 
     pub(crate) fn view_focused(&self, id: NativeViewId) {
+        let answers_us = self.asked_for.get() == Some(id);
+        if answers_us {
+            self.asked_for.set(None);
+        }
         let still_focused = self
             .container_of(id)
             .is_some_and(|container| self.input_focus_ancestors().contains(&container));
@@ -1811,7 +1820,9 @@ impl X11NativeViews {
                 self.tell_window_manager_focus_moved();
             }
             self.note_view_with_keys(Some(id));
-            self.notify_focused(id);
+            if !answers_us {
+                self.notify_focused(id);
+            }
         }
     }
 
