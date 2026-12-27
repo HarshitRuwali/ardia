@@ -76,6 +76,7 @@ pub enum EngineEvent {
         window: EngineWindowId,
         profile: Option<EngineProfileId>,
         kind: NewBrowserKind,
+        frame: Option<Rect>,
     },
     TabInserted {
         window: EngineWindowId,

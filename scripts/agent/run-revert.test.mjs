@@ -270,42 +270,89 @@ test("a mutant that survives or doesn't run to its end fails the run, after the 
   assert.match(broken.said, /NOT PROVEN: the command already fails as it is \(exit 3\), so no mutant was tried/);
 });
 
-test("a mutant that hangs is stopped with what it started, and the next one still runs", notWindows, () => {
-  const left = join(scratch, "left.pid");
-  fresh({ ...LIMITS, "test.sh": `if grep -q stop src/limit.txt; then sleep 300 & echo $! > "${left}"; wait; fi; grep -qx "low 10" src/limit.txt\n` });
-  process.env.AGENT_MUTANT_SECONDS = "2";
+const watched = (env, run) => {
+  const folder = mkdtempSync(join(scratch, "tmp-"));
+  const set = { TMPDIR: folder, ...env };
+  const before = Object.fromEntries(Object.keys(set).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, set);
   try {
-    const { status, said } = withMutants("== hangs\nsrc/limit.txt\n-high\n+stop\n== low limit\nsrc/limit.txt\n-10\n+11\n", "--", ...TEST_COMMAND);
-    assert.equal(status, 1, said);
-    assert.match(said, /RAN OUT OF TIME \(limit 2 s\): hangs .*\nmutants: caught: low limit/);
-    assert.ok(ended(readFileSync(left, "utf8").trim()), "what the mutant started is still running");
+    run();
+    assert.deepEqual(readdirSync(folder).filter((name) => /^(agent-re|agent-run-(mutants|revert)|deadline)/.test(name)), []);
   } finally {
-    delete process.env.AGENT_MUTANT_SECONDS;
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
-});
-
-test("a mutant whose build hangs is stopped with what it started, and the next one still runs", notWindows, () => {
+};
+const left = join(scratch, "left.pid");
+const HANG = `{ sleep 300 & echo $! > "${left}"; wait; }`;
+const stopsWhatItStarted = (check) =>
+  watched({ AGENT_TEST_SECONDS: "2", AGENT_BUILD_SECONDS: "2" }, () => {
+    rmSync(left, { force: true });
+    check();
+    assert.ok(ended(readFileSync(left, "utf8").trim()), "what the command started is still running");
+  });
+const withCargo = (script, run) => {
   const cargo = join(bin, "cargo");
-  const left = join(scratch, "left-build.pid");
-  writeFileSync(cargo, `#!/bin/bash
-if [ "\${!#}" = --no-run ]; then
-  if grep -q stop src/limit.txt; then sleep 300 & echo $! > "${left}"; wait; fi
-  exit 0
-fi
-grep -qx "low 10" src/limit.txt || exit 101
-`);
+  writeFileSync(cargo, `#!/bin/bash\nbuilds() { [ "\${!#}" = --no-run ]; }\n${script}`);
   chmodSync(cargo, 0o755);
-  fresh(LIMITS);
-  process.env.AGENT_MUTANT_SECONDS = "2";
   try {
-    const { status, said } = withMutants("== build hangs\nsrc/limit.txt\n-high\n+stop\n== low limit\nsrc/limit.txt\n-10\n+11\n", "--", "cargo", "test", "--lib");
-    assert.equal(status, 1, said);
-    assert.match(said, /RAN OUT OF TIME WHILE BUILDING \(limit 2 s\): build hangs .*\nmutants: caught: low limit .*\nmutants: NOT PROVEN: not caught: 1 of 2 mutants\n$/);
-    assert.ok(ended(readFileSync(left, "utf8").trim()), "what the mutant started is still running");
+    run();
   } finally {
-    delete process.env.AGENT_MUTANT_SECONDS;
     rmSync(cargo);
   }
+};
+
+test("a mutant that hangs is stopped with what it started, and the next one still runs", notWindows, () => {
+  const hangs = "== hangs\nsrc/limit.txt\n-high\n+stop\n== low limit\nsrc/limit.txt\n-10\n+11\n";
+  stopsWhatItStarted(() => {
+    fresh({ ...LIMITS, "test.sh": `grep -q stop src/limit.txt && ${HANG}; grep -qx "low 10" src/limit.txt\n` });
+    const { status, said } = withMutants(hangs, "--", ...TEST_COMMAND);
+    assert.equal(status, 1, said);
+    assert.match(said, /RAN OUT OF TIME \(limit \d+ s\): hangs .*\nmutants: caught: low limit/);
+  });
+  withCargo(`if builds "$@"; then grep -q stop src/limit.txt && ${HANG}; exit 0; fi\ngrep -qx "low 10" src/limit.txt || exit 101\n`, () =>
+    stopsWhatItStarted(() => {
+      fresh(LIMITS);
+      const { status, said } = withMutants(hangs, "--", "cargo", "test", "--lib");
+      assert.equal(status, 1, said);
+      assert.match(said, /RAN OUT OF TIME WHILE BUILDING \(limit \d+ s\): hangs .*\nmutants: caught: low limit .*\nmutants: NOT PROVEN: not caught: 1 of 2 mutants\n$/);
+    }),
+  );
+});
+
+test("a build or test that hangs without the fix is stopped with what it started, and proves nothing", notWindows, () => {
+  const reverted = '[ "$(cat src/limit.txt)" != 200 ]';
+  const stops = (expected, ...command) =>
+    stopsWhatItStarted(() => {
+      fresh({ ...FIX, "test.sh": `! ${reverted} || ${HANG}\n` });
+      const { status, said } = agentRun("--fail-on-revert", "src", "--", ...command);
+      assert.equal(status, 1, said);
+      assert.match(said, expected);
+      assert.doesNotMatch(said, /: PROVEN/);
+    });
+  stops(/NOT PROVEN: without the fix the command ran out of time \(exit 124\), .* The limit here was \d+ s\n$/, ...TEST_COMMAND);
+  withCargo(`builds "$@" && exit 0\n! ${reverted} || ${HANG}\n`, () => stops(/without the fix the command ran out of time/, "cargo", "test", "--lib"));
+  withCargo(`! builds "$@" || ! ${reverted} || ${HANG}\n`, () => stops(/without the fix the build ran out of time \(limit \d+ s\), so the test never ran\n$/, "cargo", "test", "--lib"));
+});
+
+test("whatever may be building gets the build's longer limit", notWindows, () => {
+  const slow = 'grep -qx 200 src/limit.txt || sleep 4\n';
+  watched({ AGENT_TEST_SECONDS: "1", AGENT_BUILD_SECONDS: "60" }, () => {
+    for (const proof of [["--fail-on-revert", "src"], ["--mutants", mutantsFile]]) {
+      writeFileSync(mutantsFile, "== limit\nsrc/limit.txt\n-200\n+10\n");
+      fresh({ ...FIX, "test.sh": `${slow}grep -qx 200 src/limit.txt\n` });
+      if (proof[0] === "--fail-on-revert") {
+        const script = agentRun(...proof, "--", ...TEST_COMMAND);
+        assert.equal(script.status, 0, script.said);
+      }
+      withCargo(`if builds "$@"; then ${slow}exit 0; fi\ngrep -qx 200 src/limit.txt || exit 101\n`, () => {
+        const cargo = agentRun(...proof, "--", "cargo", "test", "--lib");
+        assert.equal(cargo.status, 0, cargo.said);
+      });
+    }
+  });
 });
 
 test("a mutants file named from a subfolder is the one beside you", notWindows, () => {
@@ -372,20 +419,20 @@ test("mutants that can't be applied are refused before anything is sent", notWin
   assert.match(agentRun("--mutants", join(scratch, "absent"), "--", "true").stderr, /takes one readable file/);
 });
 
-test("preparing mutants leaves no temporary folder behind, whether they're sent or refused", notWindows, () => {
-  const { TMPDIR } = process.env;
-  process.env.TMPDIR = join(scratch, "tmp");
-  mkdirSync(process.env.TMPDIR);
-  try {
-    for (const [text, expected] of [["== x\nsrc/limit.txt\n-10\n+11\n", 0], ["== x\nsrc/limit.txt\n-12\n+11\n", 64], ["", 64]]) {
+test("preparing a revert or mutants leaves no temporary folder behind, whether they're sent or refused", notWindows, () => {
+  for (const [text, expected] of [["== x\nsrc/limit.txt\n-10\n+11\n", 0], ["== x\nsrc/limit.txt\n-12\n+11\n", 64], ["", 64]]) {
+    watched({}, () => {
       fresh(LIMITS);
       const { status, stderr } = withMutants(text, "--", ...TEST_COMMAND);
       assert.equal(status, expected, stderr);
-      assert.deepEqual(readdirSync(process.env.TMPDIR).filter((name) => /^(agent-re|agent-run-(mutants|revert))/.test(name)), [], `exit ${status}`);
-    }
-  } finally {
-    if (TMPDIR === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = TMPDIR;
+    });
+  }
+  for (const [path, expected] of [["src/limit.txt", 0], ["src/unrelated.txt", 64]]) {
+    watched({}, () => {
+      fresh(FIX);
+      const { status, stderr } = agentRun("--fail-on-revert", path, "--", ...TEST_COMMAND);
+      assert.equal(status, expected, stderr);
+    });
   }
 });
 

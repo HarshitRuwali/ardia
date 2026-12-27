@@ -10,6 +10,7 @@ mod downloads;
 mod extension_tabs;
 mod leaving;
 pub mod navigation;
+mod new_browser;
 mod page_chrome;
 mod services;
 mod sleep;
@@ -18,9 +19,7 @@ use crate::BrowserEngine;
 use crate::commands::*;
 use crate::error::{EngineError, EngineResult};
 use crate::events::{EngineEvent, EventBus, PromptKey};
-use crate::policy::{
-    ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
-};
+use crate::policy::{ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy};
 use crate::reply::{Reply, Responder};
 use crate::services::SecretValue;
 use crate::types::*;
@@ -1081,37 +1080,6 @@ impl MockBrowserEngine {
             },
         });
         Ok(())
-    }
-
-    pub fn simulate_new_browser(
-        &self,
-        profile: Option<EngineProfileId>,
-        kind: NewBrowserKind,
-    ) -> Option<EngineWindowId> {
-        let policy = self.policy.read().clone();
-        let decision = policy.new_browser_window(profile, kind);
-        let window = match decision {
-            NewBrowserWindow::Refuse => return None,
-            NewBrowserWindow::Use(window) => {
-                return self
-                    .state
-                    .lock()
-                    .windows
-                    .get(&window)
-                    .filter(|w| !w.closed)
-                    .map(|_| window);
-            }
-            NewBrowserWindow::Create => self
-                .state
-                .lock()
-                .add_window(Rect::new(0.0, 0.0, 1360.0, 860.0)),
-        };
-        self.bus.publish(EngineEvent::WindowCreatedByEngine {
-            window,
-            profile,
-            kind,
-        });
-        Some(window)
     }
 
     pub fn simulate_window_close_request(&self, window: EngineWindowId) -> bool {
@@ -2678,6 +2646,7 @@ impl BrowserEngine for MockBrowserEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::NewBrowserWindow;
     use futures::executor::block_on;
 
     fn engine_with_window() -> (MockBrowserEngine, EngineWindowId, EngineProfileId) {

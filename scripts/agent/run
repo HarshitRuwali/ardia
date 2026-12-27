@@ -76,6 +76,9 @@
 #                    path that holds one is refused, and so is a path that reverts no line. `cargo test` has to build
 #                    without the fix, too; give it as the command itself, not inside a script, and with --lib,
 #                    --test NAME or another target, since doctests can't be built on their own.
+#                    Without the fix, a build that hangs is stopped after 3 times what the first run took, 10 minutes
+#                    at least, and so is the command; tests whose build was checked get 2 minutes at least. The run
+#                    then fails.
 #                    It goes to CI, or to --host, and can't take --local or --artifact:
 #                    scripts/agent/run --fail-on-revert crates/ardia-fs/src/lib.rs -- cargo test -p ardia-app --lib replaced
 #   --mutants FILE   prove that the command notices each bug in FILE, which looks like a diff without line numbers:
@@ -87,8 +90,7 @@
 #                    line, or several lines. A mutant can have more edits, in more files. All of that is checked before
 #                    anything is sent. The command runs once as it is, which has to pass, then once with each mutant,
 #                    which has to fail. A mutant that survives, doesn't build or doesn't run to its end fails the run, and
-#                    the others still run: its build and its tests are each stopped after 3 times what the first run
-#                    took, 2 minutes at least.
+#                    the others still run; one that hangs is stopped as with --fail-on-revert.
 #                    The end lists every mutant with its time and the tests that caught it. It goes where
 #                    --fail-on-revert goes, with the same rules for `cargo test`, and not together with it.
 #   --timeout SECS   how long to wait for the CI or --host run (default 5400). Run this with run_in_background. CI itself
@@ -500,7 +502,7 @@ tree=$(GIT_INDEX_FILE="$index" git write-tree) || snapshot_failed "couldn't snap
 head=$(git rev-parse -q --verify 'HEAD^{commit}') || snapshot_failed "another Mac or CI needs a commit to snapshot on"
 add_to_snapshot() {
   local made=$1 folder=.agent-revert.${1##*.} file blob
-  cp "$here/revert-check" "$made/check" || return 1
+  cp "$here/revert-check" "$made/check" && cp "$here/deadline" "$made/deadline" || return 1
   for file in "$made"/*; do
     blob=$(git hash-object -w --no-filters -- "$file") && GIT_INDEX_FILE="$index" git update-index --add --cacheinfo "100644,$blob,$folder/${file##*/}" || return 1
   done
@@ -510,7 +512,7 @@ add_to_snapshot() {
 add_mutants() {
   local made status
   made=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-revert.XXXXXXXX") || exit 1
-  node "$here/mutants.mjs" "$mutants" "$tree" "$made" "$index" && cp "$here/deadline" "$made/deadline" && add_to_snapshot "$made"
+  node "$here/mutants.mjs" "$mutants" "$tree" "$made" "$index" && add_to_snapshot "$made"
   status=$?
   rm -rf "$made"
   [[ $status != 64 ]] || exit 64

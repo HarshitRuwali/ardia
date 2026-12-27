@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use ardia_engine::{
     BrowserEngine, EngineEvent, EngineProfileId, EngineTabId, EngineWindowId, EventSubscription,
-    NewBrowserKind, PasswordPrompt, PasswordPromptAction, PromptKey, SecurityLevel, TabInfo,
+    NewBrowserKind, PasswordPrompt, PasswordPromptAction, PromptKey, Rect, SecurityLevel, TabInfo,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate};
+use ardia_state::model::Frame;
 use ardia_state::new_tab_home::NewTabHome;
 use ardia_state::tabs::{FindState, SecurityState};
 use ardia_state::windows::{Popover, Toast, ToastKind, WindowKind};
@@ -1003,7 +1004,8 @@ impl AppCoordinator {
                 window,
                 profile,
                 kind,
-            } => self.adopt_engine_window(window, profile, kind),
+                frame,
+            } => self.adopt_engine_window(window, profile, kind, frame),
             EngineEvent::TabInserted {
                 window,
                 tab,
@@ -1769,6 +1771,7 @@ impl AppCoordinator {
         kind: WindowKind,
         known: Option<&Owner>,
         engine_profile: Option<EngineProfileId>,
+        frame: Option<Frame>,
     ) -> Option<(WindowId, Option<TabId>)> {
         let profile = known.map(|known| match &known.owner {
             ProfileOwner::Regular(owner) => {
@@ -1812,7 +1815,7 @@ impl AppCoordinator {
             kind,
             profile,
             url: None,
-            frame: None,
+            frame,
         }) {
             Ok(outcome) => outcome,
             Err(problem) => {
@@ -1847,6 +1850,7 @@ impl AppCoordinator {
         window: EngineWindowId,
         profile: Option<EngineProfileId>,
         kind: NewBrowserKind,
+        frame: Option<Rect>,
     ) {
         if self.state_window(window).is_some() {
             return;
@@ -1857,7 +1861,9 @@ impl AppCoordinator {
             (_, NewBrowserKind::Popup) => WindowKind::LittleArdia,
             _ => WindowKind::Main,
         };
-        let Some((state_window, _)) = self.open_window_for(kind, known.as_ref(), profile) else {
+        let frame = frame.map(|asked| Frame::new(asked.x, asked.y, asked.width, asked.height));
+        let Some((state_window, _)) = self.open_window_for(kind, known.as_ref(), profile, frame)
+        else {
             return;
         };
         {
@@ -1870,6 +1876,7 @@ impl AppCoordinator {
             }
         }
         self.wait_for_first_page(&state_window, kind, window);
+        self.place_engine_made_window(&state_window, kind, window, frame);
         self.open_gpui_window(&state_window, kind, window);
         if let Some(native) = self.hosted_native_window(window) {
             crate::window_frames::watch(
@@ -1882,9 +1889,35 @@ impl AppCoordinator {
         }
     }
 
+    fn place_engine_made_window(
+        &self,
+        window: &WindowId,
+        kind: WindowKind,
+        engine_window: EngineWindowId,
+        asked: Option<Frame>,
+    ) {
+        let first_opening = self.opens_for_the_first_time(window);
+        if asked.is_some() || kind == WindowKind::LittleArdia {
+            return;
+        }
+        if let Some(native) = self.hosted_native_window(engine_window) {
+            crate::window_frames::place(
+                native.handle(),
+                &crate::window_frames::Placement {
+                    kind,
+                    frame: None,
+                    display: None,
+                    little_size: self.store.snapshot().settings.little_ardia_size,
+                    pointer: None,
+                    first_opening,
+                },
+            );
+        }
+    }
+
     fn shelter_private_tab(&self, tab: EngineTabId, known: &Owner, info: &TabInfo, by_page: bool) {
         let Some((window, Some(placeholder))) =
-            self.open_window_for(WindowKind::Incognito, Some(known), info.profile)
+            self.open_window_for(WindowKind::Incognito, Some(known), info.profile, None)
         else {
             log::warn!("{tab} is private but has no private window, so it closes");
             self.bridge.lock().closing_tabs.insert(tab);
