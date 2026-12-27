@@ -6101,15 +6101,34 @@ mod tests {
         );
         assert_eq!(h.app.linux_page_keys_held(ctrl_tab), Some(false));
         assert!(
-            !ardia_ui::UiHost::switcher_keys_held(&*h.app, ctrl_tab),
+            !ardia_ui::UiHost::switcher_keys_held(&*h.app, ctrl_tab, gpui::Modifiers::control()),
             "Control let go before the queued Ctrl+Tab ran, so the switcher commits instead of staying open"
         );
+        for earlier in 1..hold {
+            h.app
+                .step_linux_page_hold(earlier, crate::linux_page_keys::HoldStep::Finish);
+        }
+        let settled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _settling = h
+            .app
+            .signal
+            .subscribe(ardia_ui::host_data::HostTopics::SWITCHER_KEYS, {
+                let settled = Arc::clone(&settled);
+                move |_| {
+                    settled.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
+            });
         h.app
             .step_linux_page_hold(hold, crate::linux_page_keys::HoldStep::Finish);
         assert_eq!(
             h.app.linux_page_keys_held(ctrl_tab),
             None,
             "once the command ran, the switcher follows GPUI's own key state again"
+        );
+        assert_eq!(
+            settled.load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "a switcher waiting for this shortcut hears that it ran"
         );
 
         let windows = SlotApp::build(EngineBackend::Windows, false);

@@ -451,7 +451,8 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   regular profile with no adoption id reads the history the engine kept for its key (`Ardia Tab History/<hex key>`)
   on a background thread and recreates the tab from it when the file is version 1, its URL or virtual URL is the
   tab's (fragment aside) and its generation is the profile's (`ac_tab_history_generation`, else the
-  `Ardia Tab History Cleared` marker), as macOS's `RestoreSavedHistory` does; otherwise the URL loads. Private
+  `Ardia Tab History Cleared` marker), as macOS's `RestoreSavedHistory` does; otherwise the URL loads. A line break
+  at the marker's end means that files from before the last clear may be left (#17669); readers trim it. Private
   profiles, temporary views and user navigations never read it (`ac_linux_saved_history.cc`, Chrome glue in
   `ac_linux_saved_history_engine.cc`). Test: `engine/ardiacore-linux/tests/test_saved_history.py`. As macOS's
   `loadURL:` does, the shell drops the first `loadUrl` of the URL a tab was created with when it comes within 2 s
