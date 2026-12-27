@@ -2223,7 +2223,8 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     any other instead of waiting for an opener to save it.
 - **Windows as extensions see them (GPUI app).** The GPUI app gives every tab its own hidden `Browser`, so without
   help `chrome.windows` and `chrome.tabs` would show one window per tab. `chromium-extension-app-windows.patch`
-  adds a registry (`ardia_app_windows`) that `ac_linux_extension_windows.cc` turns on at start.
+  adds a registry (`ardia_app_windows`) that `ac_desktop_extension_windows.cc`, shared with the Windows host, turns on
+  at start.
   - Extensions see one window per Ardia window and engine profile. Its tabs are listed in sidebar order, pinned
     first, and the active tab is the one on screen.
   - The app sends each changed window's tabs, focus and state as `window.op` `extensionWindow` and calls
@@ -2231,7 +2232,8 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     window events in Firefox's order.
   - `tabs.move`, `windows.create`, `windows.update` (`focused`, `state`) and `windows.remove` come back to the app
     as request events. Each call answers once a snapshot lists its id in `done`, except `windows.remove`, which is
-    never listed there and answers once its window leaves the registry. A request the app refuses fails with the
+    never listed there and answers once extensions have been told that the window's last tab and then the window are
+    gone. A page that takes longer than the 3 s doesn't turn that into an error. A request the app refuses fails with the
     app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
   - `windows.create` answers once the tabs it opened have an engine tab, so the answer lists them. A tab that never
     gets one, or a window that never gets the focus or the state asked for, holds the answer for 2 s, and then it lists
@@ -2240,7 +2242,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   - A window's bounds match stock Chromium: its place on the screen and its size, in DIPs. The host asks the X server
     on X11. Wayland tells no app where its window is, so there it is always at 0,0, and the size comes with the
     app's snapshot, about 100 ms after a resize. `windows.onBoundsChanged` isn't sent.
-  - Bounds requests are refused. `tabs.update({active: true})` doesn't yet switch the app's tab.
+  - Bounds requests are refused. `tabs.update({active: true})` switches the app's tab (`chromium-extension-tab-activation.patch`, shared with Windows).
   - A host without the `ArdiaShell.extensionWindows` capability gets no new traffic. Protocol: `spec/engine/api.md`.
 - **Install prompts.** These are never auto-accepted. They show in the window of the tab that asked and end with that
   tab. Nothing installs without Add Extension. Popups size between 25×25 and 800×600, within the window.
@@ -2618,7 +2620,51 @@ It works as on the Mac ([cli.md](../../spec/cli.md), [automation.md](../../spec/
 
 ### Default browser, launch at login and links to other apps
 
-`ac_linux_desktop_core.cc` holds the logic, with no Chromium in it, and `ac_linux_system.cc` the threads, the
+To make a particular installation the default from GPUI Settings, install `xdg-utils` and run the tarball's
+`install.sh` or install the distribution package. Launch the installed copy. If you use a custom prefix, include
+`<prefix>/share` in `XDG_DATA_DIRS`. Check for an older `applications/ardia.desktop` under `XDG_DATA_HOME`
+(default `~/.local/share`) before updating it. It takes precedence over the system entry. If there is no direct
+entry, check subfolders of `applications` too. A nested `ardia.desktop` can intercept links before
+`xdg-open` reaches the system entry.
+
+For an extracted tarball, use the absolute path to its `bin/ardia` in the entry below. The launcher looks
+for the runtime relative to its own directory. If you need a simpler path, symlink the whole extracted
+folder and use `<link>/bin/ardia`. A symlink to the wrapper alone loses that directory layout.
+For an AppImage, keep the executable in a stable location. To register it for your account, save this as
+`applications/ardia.desktop` under `XDG_DATA_HOME` with the absolute path to your image. Back up any existing
+entry first. Replacing it redirects existing links associated with that desktop ID. Start the image and
+open Settings → General.
+
+Use absolute paths for the XDG data directories. Avoid wildcards and remove leading or doubled
+colons in `XDG_DATA_DIRS`. An empty component can make GNOME or XFCE open links with a copy
+from the calling app's working directory. Leave `XDG_DATA_HOME` unset to use `~/.local/share`.
+When a launcher is named without an absolute path, keep all `PATH` directories through that launcher
+absolute. An empty component or `.` lets the calling app's directory change which program runs.
+Keep the first `xdg-settings` your account can execute in an absolute directory on Ardia's `PATH`.
+
+Linux stores the shared desktop ID. If an update changes the registration while you switch browsers,
+the desktop can save the change even if Ardia cannot confirm it. Check the active entry and reselect
+the intended browser for HTTP and HTTPS in your desktop settings.
+
+Save the file with Unix line endings and no spaces around group headers. Start the command line
+with `Exec=` exactly as shown and end it with a newline. Use plain spaces between arguments.
+Otherwise `xdg-open` can misread the command or launch a different copy.
+
+Use a plain absolute path with no spaces, quotes or special characters such as `%` and parentheses.
+The executable lookup in `xdg-settings` 1.2.1 treats quotes literally. For an AppImage with a more
+complex path, use a symlink to the image. Keep the full `MimeType=` line in the main group exactly
+as shown, especially if you add desktop actions. On a local entry with multiple groups, `xdg-settings`
+can move an incomplete list into the last group during repair.
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Ardia
+Exec=/home/alex/Applications/Ardia.AppImage %U
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/about;x-scheme-handler/unknown;
+```
+
+In the engine implementation, `ac_linux_desktop_core.cc` holds the logic, with no Chromium in it, and `ac_linux_system.cc` the threads, the
 `xdg-settings` process and the replies. The file and process work runs on one thread-pool sequence, never on the UI
 thread. The reply shapes are the Mac's (`packages/shell/ios/SystemModule.swift`, `AppModule.swift`).
 
@@ -3357,8 +3403,8 @@ These were open at the time of the PR.
   session without the stamp counts as version 9, the last one Linux's own shape checks cover. A migration that changes
   something is saved at launch against what was on disk. A session from a newer build is left as it is, and its stamp
   is written down to this build's on the next save; as on the Mac, downgrades aren't supported.
-- **Default browser.** An Ardia that isn't installed where the desktop looks (an extracted folder, a prefix outside
-  `XDG_DATA_DIRS`) still shows the default browser controls, and they answer false; the reason is only in the log.
+- **Default browser.** GPUI Settings offers the action only for a [registered copy](#default-browser-launch-at-login-and-links-to-other-apps).
+  First launch logs registration instructions if it cannot match the running installation.
   `xdg-settings` is the only backend: a desktop without it can't be asked or set. On a desktop it has no backend for,
   `BROWSER` is left out of the call, so apps that read `BROWSER` themselves (Python's `webbrowser`, `gh`, git) keep
   opening whatever it names. `ENLIGHTENMENT` keeps the plain call although `xdg-settings` treats it as generic, so a
