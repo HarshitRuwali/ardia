@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use ardia_ui::host_data::{ImportBrowser, ImportBrowserProfile, ImportSidebar};
 use serde_json::Value;
 
+use super::platform::default_places;
 use super::{BROWSERS, BrowserDefinition, Family, Places, Platform, SAFARI_KINDS, arc_folder_of};
 
 pub(crate) fn inside_root(root: &Path, relative: &str) -> Option<PathBuf> {
@@ -397,7 +398,7 @@ pub fn detect_browsers_with(
     home: &Path,
     installed: &dyn Fn(&[&str]) -> bool,
 ) -> Vec<ImportBrowser> {
-    detect_browsers_at(&Places::on(Platform::current(), home), installed)
+    detect_browsers_at(&default_places(home), installed)
 }
 
 pub(super) fn detect_browsers_at(
@@ -405,6 +406,7 @@ pub(super) fn detect_browsers_at(
     installed: &dyn Fn(&[&str]) -> bool,
 ) -> Vec<ImportBrowser> {
     let home = places.home.as_path();
+    let mut listed = std::collections::HashSet::new();
     BROWSERS
         .iter()
         .filter_map(|definition| {
@@ -415,7 +417,16 @@ pub(super) fn detect_browsers_at(
                     }
                     Vec::new()
                 }
-                Family::Firefox => firefox_profiles(definition, &definition.data_dir_in(places)?),
+                Family::Firefox => {
+                    let mut found = firefox_profiles(definition, &definition.data_dir_in(places)?);
+                    found.retain(|profile| {
+                        Path::new(&profile.path)
+                            .canonicalize()
+                            .ok()
+                            .is_none_or(|real| listed.insert(real))
+                    });
+                    found
+                }
                 Family::Chromium | Family::Arc => {
                     let root = definition.data_dir_in(places)?;
                     let mut found = chromium_profiles(definition, &root);

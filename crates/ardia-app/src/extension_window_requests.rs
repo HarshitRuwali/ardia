@@ -8,6 +8,8 @@ use crate::coordinator::{AppCoordinator, ShellEffect};
 
 type Applied = Result<(), String>;
 
+const UNKNOWN_PROFILE: &str = "that private window's profile isn't known";
+
 struct WindowWanted {
     tabs: Vec<EngineTabId>,
     urls: Vec<String>,
@@ -177,7 +179,7 @@ impl AppCoordinator {
             return Err("a Little Ardia window holds only its own tab".into());
         }
         self.move_tabs_into(&window, &tabs, before)?;
-        self.note_extension_request_done(&window, request, None, false);
+        self.note_extension_request_done(&window, request, None, false, None);
         Ok(())
     }
 
@@ -216,22 +218,26 @@ impl AppCoordinator {
         &self,
         wanted: &WindowWanted,
         tabs: &[TabId],
-    ) -> (WindowKind, Option<ProfileId>) {
+    ) -> Result<(WindowKind, Option<ProfileId>), String> {
         let state = self.store().snapshot();
         if let Some(first) = tabs.first().and_then(|tab| state.tab(tab.as_str())) {
-            return (WindowKind::Main, Some(first.profile_id.clone()));
+            return Ok((WindowKind::Main, Some(first.profile_id.clone())));
         }
         let owner = wanted
             .profile
             .and_then(|profile| self.profile_owner(profile));
-        match owner {
+        Ok(match owner {
+            Some(known) if !known.matched => return Err(UNKNOWN_PROFILE.into()),
             Some(known) if known.owner.is_private() || wanted.incognito => {
                 (WindowKind::Incognito, Some(known.owner.original().clone()))
             }
             Some(known) => (WindowKind::Main, Some(known.owner.original().clone())),
+            None if wanted.incognito && wanted.profile.is_some() => {
+                return Err(UNKNOWN_PROFILE.into());
+            }
             None if wanted.incognito => (WindowKind::Incognito, None),
             None => (WindowKind::Main, None),
-        }
+        })
     }
 
     fn create_window_for_extension(&self, request: &str, wanted: WindowWanted) -> Applied {
@@ -239,7 +245,7 @@ impl AppCoordinator {
         let before = self.store().snapshot();
         refuse_tabs_that_stay(&before, &tabs)?;
         let focused_before = self.platform_focus_window();
-        let (kind, profile) = self.extension_window_profile(&wanted, &tabs);
+        let (kind, profile) = self.extension_window_profile(&wanted, &tabs)?;
         let kind = if wanted.popup
             && tabs.is_empty()
             && wanted.urls.len() == 1
@@ -255,16 +261,24 @@ impl AppCoordinator {
             None
         };
         let torn = self.torn_off_group(&tabs, kind);
+        let mut opened = Vec::new();
         let window = if torn.is_empty() {
-            let window = self
-                .act_for_extension(Action::OpenWindow {
-                    kind,
-                    profile,
-                    url: first_url,
-                    frame: None,
-                })?
-                .window
-                .ok_or("no window opened")?;
+            let made = self.act_for_extension(Action::OpenWindow {
+                kind,
+                profile,
+                url: first_url,
+                frame: None,
+            })?;
+            let window = made.window.ok_or("no window opened")?;
+            opened.extend(made.tab);
+            if kind == WindowKind::LittleArdia {
+                let open = self.store().snapshot();
+                let mut bridge = self.bridge.lock();
+                bridge
+                    .opening_extension_popups
+                    .retain(|opening| open.window(opening.as_str()).is_some());
+                bridge.opening_extension_popups.insert(window.clone());
+            }
             self.gather_into_new_window(&window, &tabs)?;
             window
         } else {
@@ -285,7 +299,7 @@ impl AppCoordinator {
         };
         let more = if tabs.is_empty() { 1 } else { 0 };
         for url in wanted.urls.iter().skip(more) {
-            self.act_for_extension(Action::NewTab {
+            let made = self.act_for_extension(Action::NewTab {
                 window: window.clone(),
                 tab: NewTab {
                     url: Some(url.clone()),
@@ -293,6 +307,7 @@ impl AppCoordinator {
                     ..NewTab::default()
                 },
             })?;
+            opened.extend(made.tab);
         }
         let still_open = self.store().snapshot();
         let keep_focus = focused_before.filter(|previous| {
@@ -313,8 +328,13 @@ impl AppCoordinator {
             self.want_window_look(&window, look);
         }
         let awaits = awaits.filter(|look| *look != ExtensionWindowState::Minimized);
-        self.note_extension_request_done(&window, request, awaits, wanted.focused);
+        self.note_extension_request_done(&window, request, awaits, wanted.focused, Some(opened));
         Ok(())
+    }
+
+    pub(crate) fn take_opening_extension_popup(&self, window: &WindowId) -> bool {
+        let mut bridge = self.bridge.lock();
+        bridge.opening_extension_popups.remove(window) || bridge.engine_popups.contains(window)
     }
 
     fn torn_off_group(&self, tabs: &[TabId], kind: WindowKind) -> Vec<TabId> {
@@ -380,7 +400,7 @@ impl AppCoordinator {
             self.want_window_look(&window, look);
         }
         let awaits = look.filter(|look| *look != ExtensionWindowState::Minimized);
-        self.note_extension_request_done(&window, request, awaits, focused == Some(true));
+        self.note_extension_request_done(&window, request, awaits, focused == Some(true), None);
         Ok(())
     }
 

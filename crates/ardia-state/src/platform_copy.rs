@@ -42,10 +42,6 @@ pub const fn show_in_file_manager(platform: Platform) -> &'static str {
     }
 }
 
-pub const fn reveal_in_file_manager_label(platform: Platform) -> &'static str {
-    show_in_file_manager(platform)
-}
-
 pub const fn move_to_trash_label(platform: Platform) -> &'static str {
     match platform {
         Platform::Mac | Platform::Linux => "Move to Trash",
@@ -124,6 +120,20 @@ pub const fn open_at_login_approval(platform: Platform) -> &'static str {
     }
 }
 
+pub const fn import_part_not_answered(platform: Platform, key: bool) -> &'static str {
+    match (platform, key) {
+        (Platform::Mac, _) => {
+            "{name} hasn't answered yet. Ardia is still waiting for: {part}. macOS may be asking for permission to read {name}'s data. If no answer comes, Ardia goes on without it."
+        }
+        (Platform::Linux, true) => {
+            "{name} hasn't answered yet. Ardia is still waiting for: {part}. Your keyring may be asking you to unlock it. If no answer comes, Ardia goes on without it."
+        }
+        (Platform::Windows | Platform::Linux, _) => {
+            "{name} hasn't answered yet. Ardia is still waiting for: {part}. Its data may be on a slow or disconnected drive. If no answer comes, Ardia goes on without it."
+        }
+    }
+}
+
 pub fn import_unlock_copy(
     platform: Platform,
     app: &str,
@@ -188,67 +198,128 @@ pub const fn synced_folder_examples(platform: Platform) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PlatformCopy {
-    pub platform: Platform,
-    pub computer: &'static str,
-    pub computer_title: &'static str,
-    pub secret_store: &'static str,
-    pub file_manager: &'static str,
-    pub reveal_in_file_manager_label: &'static str,
-    pub move_to_trash_label: &'static str,
-    pub trash_noun: &'static str,
-    pub app_icon_places: &'static str,
-    pub auto_update_title: &'static str,
-    pub auto_update_explains: &'static str,
-    pub alt_key_label: &'static str,
-    pub extension_folder_stays: &'static str,
-    pub no_browsers_to_import: &'static str,
-    pub found_on_this_computer: &'static str,
-    pub open_at_login_approval: &'static str,
-    pub os_name: &'static str,
-    pub kept_on_this_computer: &'static str,
-    pub synced_folder_examples: &'static str,
-}
-
-impl PlatformCopy {
-    pub const fn for_os(platform: Platform) -> Self {
-        Self {
-            platform,
-            computer: computer(platform),
-            computer_title: computer_title(platform),
-            secret_store: secret_store(platform),
-            file_manager: file_manager(platform),
-            reveal_in_file_manager_label: reveal_in_file_manager_label(platform),
-            move_to_trash_label: move_to_trash_label(platform),
-            trash_noun: trash_noun(platform),
-            app_icon_places: app_icon_places(platform),
-            auto_update_title: auto_update_title(platform),
-            auto_update_explains: auto_update_explains(platform),
-            alt_key_label: alt_key_label(platform),
-            extension_folder_stays: extension_folder_stays(platform),
-            no_browsers_to_import: no_browsers_to_import(platform),
-            found_on_this_computer: found_on_this_computer(platform),
-            open_at_login_approval: open_at_login_approval(platform),
-            os_name: os_name(platform),
-            kept_on_this_computer: kept_on_this_computer(platform),
-            synced_folder_examples: synced_folder_examples(platform),
+pub const fn recovery_kit_intro(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "If you don’t have access to the Mac on which you first turned on sync, you can still get your synced data on another Mac:"
+        }
+        Platform::Windows | Platform::Linux => {
+            "If you don’t have access to the computer on which you first turned on sync, you can still get your synced data on another computer:"
         }
     }
+}
 
-    pub const fn current() -> Self {
-        Self::for_os(PLATFORM)
+pub const fn recovery_kit_moving_title(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Moving to a new Mac?",
+        Platform::Windows | Platform::Linux => "Moving to a new computer?",
     }
+}
 
-    pub fn import_unlock_copy(
-        &self,
-        app: &str,
-        service: &str,
-        browser_name: &str,
-        many: bool,
-    ) -> (String, String) {
-        import_unlock_copy(self.platform, app, service, browser_name, many)
+pub const fn recovery_kit_moving_text(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Scan this code with your iPhone’s camera to copy the words, then paste them on the new Mac with Universal Clipboard."
+        }
+        Platform::Windows | Platform::Linux => {
+            "Scan this code with your phone’s camera to copy the words, then paste them into Ardia on the new computer."
+        }
     }
+}
+
+pub const fn daily_count_short(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Either way, Ardia sends one anonymous “opened today” count a day, with its version and macOS version and no persistent ID."
+        }
+        Platform::Windows => {
+            "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Windows, and no OS version or persistent ID."
+        }
+        Platform::Linux => {
+            "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Linux, and no OS version or persistent ID."
+        }
+    }
+}
+
+pub const fn sharing_footnote(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Sent to ardia.dev with a random ID made on this Mac, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync."
+        }
+        Platform::Windows => {
+            "Sent to ardia.dev with a random ID made on this PC, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync."
+        }
+        Platform::Linux => {
+            "Sent to ardia.dev with a random ID made on this computer, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync."
+        }
+    }
+}
+
+pub const fn view_data_detail(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Saves the local copy to your Downloads folder and shows it in Finder.",
+        Platform::Windows => {
+            "Saves the local copy to your Downloads folder and shows it in File Explorer."
+        }
+        Platform::Linux => "Saves the local copy to your Downloads folder and shows it in Files.",
+    }
+}
+
+pub const fn reset_body(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this Mac is deleted."
+        }
+        Platform::Windows => {
+            "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this PC is deleted."
+        }
+        Platform::Linux => {
+            "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this computer is deleted."
+        }
+    }
+}
+
+pub const fn password_manager_apps_note(platform: Platform, in_applications: bool) -> &'static str {
+    match platform {
+        Platform::Linux => {
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps. For 1Password, add ardia on its own line to /etc/1password/custom_allowed_browsers (owned by root, writable only by root), then quit and reopen 1Password."
+        }
+        Platform::Windows => {
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps."
+        }
+        Platform::Mac if in_applications => {
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, add Ardia once: in the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
+        }
+        Platform::Mac => {
+            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose it."
+        }
+    }
+}
+
+pub const fn passwords_detail(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Saved on this Mac, separately for each profile, and encrypted with a key in your Keychain."
+        }
+        Platform::Windows => {
+            "Saved on this PC, separately for each profile, and encrypted with a key in Windows protected storage."
+        }
+        Platform::Linux => {
+            "Saved on this computer, separately for each profile, and encrypted with a key in your keyring."
+        }
+    }
+}
+
+pub const fn passwords_locked_detail(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Unlock with Touch ID or your login password to see them.",
+        Platform::Windows => "Unlock with Windows Hello or your Windows password to see them.",
+        Platform::Linux => "Unlock with your login password to see them.",
+    }
+}
+
+pub const fn current_password_manager_apps_note(in_applications: bool) -> &'static str {
+    password_manager_apps_note(PLATFORM, in_applications)
 }
 
 pub const COMPUTER: &str = computer(PLATFORM);
@@ -262,7 +333,18 @@ pub const APP_ICON_PLACES: &str = app_icon_places(PLATFORM);
 pub const AUTO_UPDATE_TITLE: &str = auto_update_title(PLATFORM);
 pub const AUTO_UPDATE_EXPLAINS: &str = auto_update_explains(PLATFORM);
 pub const ALT_KEY_LABEL: &str = alt_key_label(PLATFORM);
+pub const OPEN_AT_LOGIN_APPROVAL: &str = open_at_login_approval(PLATFORM);
 pub const OS_NAME: &str = os_name(PLATFORM);
+pub const RECOVERY_KIT_INTRO: &str = recovery_kit_intro(PLATFORM);
+pub const RECOVERY_KIT_MOVING_TITLE: &str = recovery_kit_moving_title(PLATFORM);
+pub const RECOVERY_KIT_MOVING_TEXT: &str = recovery_kit_moving_text(PLATFORM);
+pub const KEPT_ON_THIS_COMPUTER: &str = kept_on_this_computer(PLATFORM);
+pub const DAILY_COUNT_SHORT: &str = daily_count_short(PLATFORM);
+pub const SHARING_FOOTNOTE: &str = sharing_footnote(PLATFORM);
+pub const VIEW_DATA_DETAIL: &str = view_data_detail(PLATFORM);
+pub const RESET_BODY: &str = reset_body(PLATFORM);
+pub const PASSWORDS_DETAIL: &str = passwords_detail(PLATFORM);
+pub const PASSWORDS_LOCKED_DETAIL: &str = passwords_locked_detail(PLATFORM);
 
 pub const MAC_ONLY_WORDS: [&str; 7] = [
     "iCloud",
@@ -290,32 +372,42 @@ mod tests {
     #[test]
     fn windows_and_linux_copy_never_names_mac_only_things() {
         for platform in OTHERS {
-            let copy = PlatformCopy::for_os(platform);
             let (unlock_lead, unlock_detail) =
-                copy.import_unlock_copy("Ardia", "Chrome Safe Storage", "Chrome", true);
+                import_unlock_copy(platform, "Ardia", "Chrome Safe Storage", "Chrome", true);
             for text in [
-                copy.computer,
-                copy.computer_title,
-                copy.secret_store,
-                copy.file_manager,
-                copy.reveal_in_file_manager_label,
-                copy.move_to_trash_label,
-                copy.trash_noun,
-                copy.app_icon_places,
-                copy.auto_update_title,
-                copy.auto_update_explains,
-                copy.alt_key_label,
-                copy.extension_folder_stays,
-                copy.no_browsers_to_import,
-                copy.found_on_this_computer,
-                copy.open_at_login_approval,
-                copy.os_name,
-                copy.kept_on_this_computer,
-                copy.synced_folder_examples,
+                computer(platform),
+                computer_title(platform),
+                secret_store(platform),
+                file_manager(platform),
+                show_in_file_manager(platform),
+                move_to_trash_label(platform),
+                trash_noun(platform),
+                app_icon_places(platform),
+                auto_update_title(platform),
+                auto_update_explains(platform),
+                alt_key_label(platform),
+                extension_folder_stays(platform),
+                no_browsers_to_import(platform),
+                found_on_this_computer(platform),
+                open_at_login_approval(platform),
+                os_name(platform),
+                kept_on_this_computer(platform),
+                synced_folder_examples(platform),
+                recovery_kit_intro(platform),
+                recovery_kit_moving_title(platform),
+                recovery_kit_moving_text(platform),
+                daily_count_short(platform),
+                sharing_footnote(platform),
+                view_data_detail(platform),
+                reset_body(platform),
+                password_manager_apps_note(platform, true),
+                password_manager_apps_note(platform, false),
+                passwords_detail(platform),
+                passwords_locked_detail(platform),
                 &unlock_lead,
                 &unlock_detail,
-                &format!("this {}", copy.computer),
-                &format!("This {}", copy.computer_title),
+                &format!("this {}", computer(platform)),
+                &format!("This {}", computer_title(platform)),
             ] {
                 assert_eq!(
                     mac_only_words_in(text),
@@ -329,26 +421,26 @@ mod tests {
 
     #[test]
     fn file_manager_and_trash_labels_fit_each_platform() {
-        let mac = PlatformCopy::for_os(Platform::Mac);
-        assert_eq!(mac.reveal_in_file_manager_label, "Show in Finder");
-        assert_eq!(mac.move_to_trash_label, "Move to Trash");
-        assert_eq!(mac.trash_noun, "Trash");
-        assert_eq!(mac.alt_key_label, "⌥");
+        assert_eq!(show_in_file_manager(Platform::Mac), "Show in Finder");
+        assert_eq!(move_to_trash_label(Platform::Mac), "Move to Trash");
+        assert_eq!(trash_noun(Platform::Mac), "Trash");
+        assert_eq!(alt_key_label(Platform::Mac), "⌥");
 
-        let windows = PlatformCopy::for_os(Platform::Windows);
         assert_eq!(
-            windows.reveal_in_file_manager_label,
+            show_in_file_manager(Platform::Windows),
             "Show in File Explorer"
         );
-        assert_eq!(windows.move_to_trash_label, "Move to Recycle Bin");
-        assert_eq!(windows.trash_noun, "Recycle Bin");
-        assert_eq!(windows.alt_key_label, "Alt");
+        assert_eq!(
+            move_to_trash_label(Platform::Windows),
+            "Move to Recycle Bin"
+        );
+        assert_eq!(trash_noun(Platform::Windows), "Recycle Bin");
+        assert_eq!(alt_key_label(Platform::Windows), "Alt");
 
-        let linux = PlatformCopy::for_os(Platform::Linux);
-        assert_eq!(linux.reveal_in_file_manager_label, "Show in Files");
-        assert_eq!(linux.move_to_trash_label, "Move to Trash");
-        assert_eq!(linux.trash_noun, "Trash");
-        assert_eq!(linux.alt_key_label, "Alt");
+        assert_eq!(show_in_file_manager(Platform::Linux), "Show in Files");
+        assert_eq!(move_to_trash_label(Platform::Linux), "Move to Trash");
+        assert_eq!(trash_noun(Platform::Linux), "Trash");
+        assert_eq!(alt_key_label(Platform::Linux), "Alt");
     }
 
     #[test]
@@ -361,13 +453,156 @@ mod tests {
     }
 
     #[test]
+    fn the_recovery_kit_reads_exactly_as_written_on_each_platform() {
+        let kit = |platform| {
+            (
+                recovery_kit_intro(platform),
+                recovery_kit_moving_title(platform),
+                recovery_kit_moving_text(platform),
+            )
+        };
+        assert_eq!(
+            kit(Platform::Mac),
+            (
+                "If you don’t have access to the Mac on which you first turned on sync, you can still get your synced data on another Mac:",
+                "Moving to a new Mac?",
+                "Scan this code with your iPhone’s camera to copy the words, then paste them on the new Mac with Universal Clipboard.",
+            )
+        );
+        for platform in OTHERS {
+            assert_eq!(
+                kit(platform),
+                (
+                    "If you don’t have access to the computer on which you first turned on sync, you can still get your synced data on another computer:",
+                    "Moving to a new computer?",
+                    "Scan this code with your phone’s camera to copy the words, then paste them into Ardia on the new computer.",
+                ),
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_data_copy_reads_exactly_as_written_on_each_platform() {
+        let copy = |platform| {
+            [
+                kept_on_this_computer(platform),
+                daily_count_short(platform),
+                sharing_footnote(platform),
+                view_data_detail(platform),
+                reset_body(platform),
+            ]
+        };
+        assert_eq!(
+            copy(Platform::Mac),
+            [
+                "Kept on this Mac",
+                "Either way, Ardia sends one anonymous “opened today” count a day, with its version and macOS version and no persistent ID.",
+                "Sent to ardia.dev with a random ID made on this Mac, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync.",
+                "Saves the local copy to your Downloads folder and shows it in Finder.",
+                "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this Mac is deleted.",
+            ]
+        );
+        assert_eq!(
+            copy(Platform::Windows),
+            [
+                "Kept on this PC",
+                "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Windows, and no OS version or persistent ID.",
+                "Sent to ardia.dev with a random ID made on this PC, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync.",
+                "Saves the local copy to your Downloads folder and shows it in File Explorer.",
+                "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this PC is deleted.",
+            ]
+        );
+        assert_eq!(
+            copy(Platform::Linux),
+            [
+                "Kept on this computer",
+                "Either way, Ardia sends one anonymous “opened today” count a day, with its version, that it runs on Linux, and no OS version or persistent ID.",
+                "Sent to ardia.dev with a random ID made on this computer, and kept on our own servers. No third parties. Turning this off stops it at once and deletes anything waiting to be sent. This setting doesn't sync.",
+                "Saves the local copy to your Downloads folder and shows it in Files.",
+                "Ardia makes a new random ID. Anything sent from now on can't be tied to what was sent before, and the copy kept on this computer is deleted.",
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_passwords_copy_reads_exactly_as_written_on_each_platform() {
+        let copy = |platform| {
+            [
+                passwords_detail(platform),
+                passwords_locked_detail(platform),
+                password_manager_apps_note(platform, true),
+                password_manager_apps_note(platform, false),
+            ]
+        };
+        assert_eq!(
+            copy(Platform::Mac),
+            [
+                "Saved on this Mac, separately for each profile, and encrypted with a key in your Keychain.",
+                "Unlock with Touch ID or your login password to see them.",
+                "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, add Ardia once: in the 1Password app, open Settings › Browser › Add Browser and choose Ardia.",
+                "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose it.",
+            ]
+        );
+        let windows_apps = "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps.";
+        assert_eq!(
+            copy(Platform::Windows),
+            [
+                "Saved on this PC, separately for each profile, and encrypted with a key in Windows protected storage.",
+                "Unlock with Windows Hello or your Windows password to see them.",
+                windows_apps,
+                windows_apps,
+            ]
+        );
+        let linux_apps = "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps. For 1Password, add ardia on its own line to /etc/1password/custom_allowed_browsers (owned by root, writable only by root), then quit and reopen 1Password.";
+        assert_eq!(
+            copy(Platform::Linux),
+            [
+                "Saved on this computer, separately for each profile, and encrypted with a key in your keyring.",
+                "Unlock with your login password to see them.",
+                linux_apps,
+                linux_apps,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_current_platform_picks_its_own_settings_copy() {
+        let platform = Platform::current();
+        for (current, expected) in [
+            (KEPT_ON_THIS_COMPUTER, kept_on_this_computer(platform)),
+            (DAILY_COUNT_SHORT, daily_count_short(platform)),
+            (SHARING_FOOTNOTE, sharing_footnote(platform)),
+            (VIEW_DATA_DETAIL, view_data_detail(platform)),
+            (RESET_BODY, reset_body(platform)),
+            (PASSWORDS_DETAIL, passwords_detail(platform)),
+            (PASSWORDS_LOCKED_DETAIL, passwords_locked_detail(platform)),
+        ] {
+            assert_eq!(current, expected);
+        }
+        for in_applications in [true, false] {
+            assert_eq!(
+                current_password_manager_apps_note(in_applications),
+                password_manager_apps_note(platform, in_applications)
+            );
+        }
+    }
+
+    #[test]
     fn the_current_platform_picks_its_own_copy() {
-        let current = PlatformCopy::current();
-        assert_eq!(current, PlatformCopy::for_os(Platform::current()));
         assert_eq!(COMPUTER, computer(Platform::current()));
         assert_eq!(FILE_MANAGER, file_manager(Platform::current()));
         assert_eq!(MOVE_TO_TRASH, move_to_trash_label(Platform::current()));
         assert_eq!(TRASH_NOUN, trash_noun(Platform::current()));
+        assert_eq!(RECOVERY_KIT_INTRO, recovery_kit_intro(Platform::current()));
+        assert_eq!(
+            RECOVERY_KIT_MOVING_TITLE,
+            recovery_kit_moving_title(Platform::current())
+        );
+        assert_eq!(
+            RECOVERY_KIT_MOVING_TEXT,
+            recovery_kit_moving_text(Platform::current())
+        );
         if !Platform::current().is_mac() {
             for text in [
                 COMPUTER,

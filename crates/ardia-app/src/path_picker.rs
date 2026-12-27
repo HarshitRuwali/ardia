@@ -1,7 +1,10 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
+use ardia_state::platform::PlatformProfile;
 use futures::channel::oneshot;
 
+use crate::control_scope::PerScope;
 use crate::coordinator::AppCoordinator;
 
 pub type Picked = Result<Option<PathBuf>, String>;
@@ -57,11 +60,48 @@ impl PathRequest {
 }
 
 pub fn save_folder() -> PathBuf {
-    if cfg!(windows) {
+    if PlatformProfile::current()
+        .capabilities
+        .save_dialog_picks_its_first_folder()
+    {
         PathBuf::new()
     } else {
         crate::import::user_home().unwrap_or_default()
     }
+}
+
+const STOPPED: &str = "the work stopped";
+
+static WRITING: PerScope<HashMap<PathBuf, oneshot::Receiver<()>>> = PerScope::new();
+
+pub(crate) async fn write_picked(path: PathBuf, text: String) -> Result<PathBuf, String> {
+    let (written, writing) = oneshot::channel::<()>();
+    let earlier = WRITING.with(|paths| {
+        paths.retain(|_, writing| matches!(writing.try_recv(), Ok(None)));
+        paths.insert(path.clone(), writing)
+    });
+    if let Some(earlier) = earlier {
+        let _ = earlier.await;
+    }
+    crate::counted::prepare_in_background(None, "ardia-picked-write", move || {
+        let _written = written;
+        std::fs::write(&path, text).map_err(|problem| problem.to_string())?;
+        Ok(path)
+    })
+    .await
+    .unwrap_or_else(|_| Err(STOPPED.to_owned()))
+}
+
+pub(crate) async fn read_picked<T: Send + 'static>(
+    path: PathBuf,
+    parse: fn(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    crate::counted::prepare_in_background(None, "ardia-picked-read", move || {
+        let text = std::fs::read_to_string(&path).map_err(|problem| problem.to_string())?;
+        parse(&text)
+    })
+    .await
+    .unwrap_or_else(|_| Err(STOPPED.to_owned()))
 }
 
 #[derive(Default)]
@@ -104,6 +144,9 @@ impl AppCoordinator {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod slow_file_tests;
 
 #[cfg(test)]
 mod tests {
