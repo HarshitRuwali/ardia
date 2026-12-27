@@ -1,4 +1,5 @@
 use super::*;
+use crate::downloads::engine_profile_of_folder;
 
 type Arrivals = HashMap<(WindowId, u8), TabId>;
 
@@ -475,6 +476,43 @@ impl Tx<'_> {
         if let Some(last) = in_profile.last() {
             self.land_on(last, Self::activate);
         }
+        Ok(())
+    }
+
+    pub(super) fn share_profile_data(
+        &mut self,
+        id: &ProfileId,
+        with: &ProfileId,
+    ) -> Result<(), ActionError> {
+        let source = self
+            .s
+            .profiles
+            .get(with)
+            .ok_or_else(|| ActionError::NoProfile(with.to_string()))?;
+        let data_id = source
+            .data_id
+            .clone()
+            .unwrap_or_else(|| source.id.as_str().to_owned());
+        if id == with {
+            return Ok(());
+        }
+        let before = self.s.engine_profile(id);
+        let profiles = Arc::make_mut(&mut self.s.profiles);
+        let profile = profiles
+            .get_mut(id)
+            .map(Arc::make_mut)
+            .ok_or_else(|| ActionError::NoProfile(id.to_string()))?;
+        profile.data_id = Some(data_id);
+        let after = self.s.engine_profile(id);
+
+        if engine_profile_of_folder(&before) != engine_profile_of_folder(&after) {
+            Arc::make_mut(&mut self.s.settings)
+                .extension_search_engines
+                .retain(|e| e.profile != id.as_str());
+            self.out.changes.note(Topics::SETTINGS, false);
+        }
+        self.out.changes.note(Topics::PROFILES, false);
+        push_unique(&mut self.out.changes.profiles, id);
         Ok(())
     }
 }

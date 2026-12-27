@@ -391,6 +391,11 @@ a harness's `FAIL …` line. Read the issue before re-running: a listed test can
 issues, and delete the entry in the pull request that closes one. `gpui-tests.test.py` fails when a listed test or message is
 gone from the source.
 
+**A CI script waits for its threads through futures, never `Thread.join`.** Up to Python 3.12 (Ubuntu 24.04's `python3`), a
+Ctrl-C that lands in `Thread.join(timeout)` marks the running thread as ended ([python/cpython#90882](https://github.com/python/cpython/issues/90882)),
+so later joins and Python's own exit skip it, and a thread that is still printing crashes the exit with `_enter_buffered_busy`
+(#17946). Run a thread that prints in a `ThreadPoolExecutor` and wait with `wait_until_done` in `gpui-tests.py`.
+
 **What a label reruns.** Adding `land` or `full-ci` starts `gpui.yml` again, and `scripts/ci/gpui-reuse.mjs` skips each job
 whose newest run on the same head passed. `GPUI crates` accepts that skip, and still compares the Mac report with the Linux
 ones, from the earlier run if it has to. A job runs again when it failed, was cancelled or never ran, when its scope
