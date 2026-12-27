@@ -6,10 +6,10 @@ was typed. Until the values are back in the page, the state now holds what the r
 of every field that still waits for one, and the page's own value of a field that was edited meanwhile or that the
 restore skips. Once the restore has run, the state is the page's own again.
 
-Chromium also waits a second before it reports a change, so a restored field emptied just before the tab closed would
-come back with its old text. The first change to each restored field, and an edit made before the restore, are now
-reported at once, with one report for all the changes of one task. Later changes wait a second as before. A restore that
-leaves values without a field reports too, so the browser drops them and no later reopen brings them back.
+Chromium also waits a second before it reports a changed field, and doesn't report a changed checkbox or radio button at
+all, so a value changed just before the tab closed would come back as it was. In a page that came back with saved
+values, every change is now reported within 100 ms, and all the changes of that time share one report. The restore
+reports too, so values whose field no longer exists aren't carried on from reopen to reopen.
 
 --- a/third_party/blink/renderer/core/html/forms/form_controller.cc
 +++ b/third_party/blink/renderer/core/html/forms/form_controller.cc
@@ -22,7 +22,16 @@ leaves values without a field reports too, so the browser drops them and no late
  #include "third_party/blink/renderer/core/html/custom/custom_element.h"
  #include "third_party/blink/renderer/core/html/custom/element_internals.h"
  #include "third_party/blink/renderer/core/html/forms/control_key.h"
-@@ -75,6 +77,13 @@
+@@ -45,6 +47,8 @@
+ 
+ namespace {
+ 
++constexpr base::TimeDelta kReportDelay = base::Milliseconds(100);
++
+ inline HTMLFormElement* OwnerFormForState(const ListedElement& control) {
+   // Assume controls with form attribute have no owners because we restore
+   // state during parsing and form owners of such controls might be
+@@ -75,6 +79,13 @@
    return false;
  }
  
@@ -36,7 +45,7 @@ leaves values without a field reports too, so the browser drops them and no late
  }  // namespace
  
  // ----------------------------------------------------------------------------
-@@ -139,6 +148,7 @@
+@@ -139,6 +150,7 @@
                            const FormControlState&);
    FormControlState TakeControlState(const AtomicString& name,
                                      const AtomicString& type);
@@ -44,7 +53,7 @@ leaves values without a field reports too, so the browser drops them and no late
  
    Vector<String> GetReferencedFilePaths() const;
  
-@@ -228,6 +238,15 @@
+@@ -228,6 +240,15 @@
    return state;
  }
  
@@ -60,22 +69,23 @@ leaves values without a field reports too, so the browser drops them and no late
  Vector<String> SavedFormState::GetReferencedFilePaths() const {
    Vector<String> to_return;
    for (const auto& form_control : state_for_new_controls_) {
-@@ -381,6 +400,8 @@
+@@ -381,6 +402,9 @@
    auto* key_generator = MakeGarbageCollected<FormKeyGenerator>();
    std::unique_ptr<SavedFormStateMap> state_map =
        std::make_unique<SavedFormStateMap>();
++  const FormController& controller = document_->EnsureFormController();
 +  SavedFormStateMap to_restore;
-+  document_->EnsureFormController().CopyStatesToRestore(to_restore);
++  controller.CopyStatesToRestore(to_restore);
    for (auto& control : GetControlList()) {
      DCHECK(control->ToHTMLElement().isConnected());
      if (!control->ShouldSaveAndRestoreFormControlState())
-@@ -389,9 +410,27 @@
+@@ -389,9 +413,27 @@
          state_map->insert(key_generator->FormKey(*control), nullptr);
      if (result.is_new_entry)
        result.stored_value->value = std::make_unique<SavedFormState>();
 +    FormControlState state;
 +    auto saved = to_restore.find(result.stored_value->key);
-+    if (saved != to_restore.end()) {
++    if (saved != to_restore.end() && !controller.HasTakenState(*control)) {
 +      state = saved->value->TakeControlState(control->GetName(),
 +                                             ControlType(*control));
 +    }
@@ -99,18 +109,21 @@ leaves values without a field reports too, so the browser drops them and no late
    }
  
    Vector<String> state_vector;
-@@ -419,6 +458,7 @@
+@@ -419,6 +461,7 @@
    visitor->Trace(document_);
    visitor->Trace(document_state_);
    visitor->Trace(form_key_generator_);
-+  visitor->Trace(restored_controls_);
++  visitor->Trace(controls_with_taken_state_);
    visitor->Trace(last_autofill_invalidation_insertion_point_);
  }
  
-@@ -445,6 +485,19 @@
+@@ -443,6 +486,24 @@
+ void FormController::SetStateForNewControls(
+     const Vector<String>& state_vector) {
    ControlStatesFromStateVector(state_vector, saved_form_state_map_);
- }
- 
++  is_restored_page_ = HasControlStates();
++}
++
 +void FormController::CopyStatesToRestore(SavedFormStateMap& map) const {
 +  if (did_restore_all_ || !HasControlStates()) {
 +    return;
@@ -124,10 +137,22 @@ leaves values without a field reports too, so the browser drops them and no late
 +  ControlStatesFromStateVector(state_vector, map);
 +}
 +
- bool FormController::HasControlStates() const {
-   return !saved_form_state_map_.empty();
++bool FormController::HasTakenState(const ListedElement& control) const {
++  return controls_with_taken_state_.Contains(&control);
  }
-@@ -528,15 +581,42 @@
+ 
+ bool FormController::HasControlStates() const {
+@@ -453,6 +514,9 @@
+     const ListedElement& control) {
+   if (saved_form_state_map_.empty())
+     return FormControlState();
++  if (!did_restore_all_) {
++    controls_with_taken_state_.insert(&control);
++  }
+   if (!form_key_generator_)
+     form_key_generator_ = MakeGarbageCollected<FormKeyGenerator>();
+   SavedFormStateMap::iterator it =
+@@ -528,13 +592,10 @@
    FormControlState state = TakeStateForControl(control);
    if (state.ValueSize() <= 0)
      return;
@@ -142,58 +167,40 @@ leaves values without a field reports too, so the browser drops them and no late
 +  }
    // RestoreFormControlState might dispatch input/change events.
    control.RestoreFormControlState(state);
-+  restored_controls_.insert(&control);
+ }
+@@ -546,6 +607,26 @@
+   FormControlState state = TakeStateForControl(control);
+   if (state.ValueSize() > 0)
+     control.RestoreFormControlState(state);
++  ControlChanged();
 +}
 +
-+void FormController::ControlChanged(ListedElement& control) {
-+  const bool edited_before_restore =
-+      !did_restore_all_ && HasControlStates() && IsDirtyControl(control);
-+  auto restored = restored_controls_.find(&control);
-+  if (restored != restored_controls_.end()) {
-+    restored_controls_.erase(restored);
-+  } else if (!edited_before_restore) {
++void FormController::ControlChanged() {
++  if (!is_restored_page_ || is_report_scheduled_) {
 +    return;
 +  }
-+  ScheduleReport();
-+}
-+
-+void FormController::ScheduleReport() {
-+  if (report_scheduled_) {
-+    return;
-+  }
-+  report_scheduled_ = true;
++  is_report_scheduled_ = true;
 +  document_->GetTaskRunner(TaskType::kInternalDefault)
-+      ->PostTask(FROM_HERE, BindOnce(&FormController::ReportChange,
-+                                     WrapPersistent(this)));
++      ->PostDelayedTask(
++          FROM_HERE,
++          BindOnce(&FormController::ReportState, WrapPersistent(this)),
++          kReportDelay);
 +}
 +
-+void FormController::ReportChange() {
-+  report_scheduled_ = false;
++void FormController::ReportState() {
++  is_report_scheduled_ = false;
 +  if (document_->IsActive()) {
 +    document_->GetFrame()->Client()->NotifyCurrentHistoryItemChanged();
 +  }
  }
  
- void FormController::RestoreControlStateOnUpgrade(ListedElement& control) {
-@@ -544,8 +624,10 @@
-   if (!control.ShouldSaveAndRestoreFormControlState())
-     return;
-   FormControlState state = TakeStateForControl(control);
--  if (state.ValueSize() > 0)
-+  if (state.ValueSize() > 0) {
-     control.RestoreFormControlState(state);
-+    restored_controls_.insert(&control);
-+  }
- }
- 
  void FormController::ScheduleRestore() {
-@@ -578,6 +660,9 @@
+@@ -578,6 +659,8 @@
        RestoreControlStateIn(*owner);
    }
    did_restore_all_ = true;
-+  if (HasControlStates()) {
-+    ScheduleReport();
-+  }
++  controls_with_taken_state_.clear();
++  ControlChanged();
  }
  
  Vector<String> FormController::GetReferencedFilePaths(
@@ -207,45 +214,49 @@ leaves values without a field reports too, so the browser drops them and no late
  #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
  #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
  #include "third_party/blink/renderer/platform/heap/member.h"
-@@ -115,12 +116,15 @@
+@@ -115,6 +116,9 @@
    // Returns true if saved state is set to this object and there are entries
    // which are not consumed yet.
    bool HasControlStates() const;
 +  void CopyStatesToRestore(SavedFormStateMap&) const;
++  bool HasTakenState(const ListedElement&) const;
++  void ControlChanged();
    void WillDeleteForm(HTMLFormElement*);
    void RestoreControlStateFor(ListedElement&);
    void RestoreControlStateIn(HTMLFormElement&);
-   // For a upgraded form-associated custom element.
-   void RestoreControlStateOnUpgrade(ListedElement&);
- 
-+  void ControlChanged(ListedElement&);
-+
-   void ScheduleRestore();
-   // Call RestoreAllControlsInDocumentOrder() if it is not called yet in order
-   // to restore before 'pageshow' event.
 @@ -146,11 +150,15 @@
    // A helper for RestoreControlStateFor() and RestoreControlStateIn().
    void RestoreControlStateInternal(ListedElement& control);
    void RestoreAllControlsInDocumentOrder();
-+  void ScheduleReport();
-+  void ReportChange();
++  void ReportState();
  
    Member<Document> document_;
    Member<DocumentState> document_state_;
    SavedFormStateMap saved_form_state_map_;
    Member<FormKeyGenerator> form_key_generator_;
-+  HeapHashSet<WeakMember<ListedElement>> restored_controls_;
-+  bool report_scheduled_ = false;
++  HeapHashSet<WeakMember<const ListedElement>> controls_with_taken_state_;
++  bool is_restored_page_ = false;
++  bool is_report_scheduled_ = false;
    WeakMember<const ContainerNode> last_autofill_invalidation_insertion_point_;
    uint64_t last_autofill_invalidation_dom_tree_version_ = 0;
    bool did_restore_all_ = false;
+--- a/third_party/blink/renderer/core/html/forms/html_input_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_input_element.cc
+@@ -1212,6 +1212,7 @@
+ 
+   input_type_->WillUpdateCheckedness(now_checked);
+   is_checked_ = now_checked;
++  GetDocument().EnsureFormController().ControlChanged();
+ 
+   if (RadioButtonGroupScope* scope = GetRadioButtonGroupScope())
+     scope->UpdateCheckedState(this);
 --- a/third_party/blink/renderer/core/html/forms/listed_element.cc
 +++ b/third_party/blink/renderer/core/html/forms/listed_element.cc
 @@ -818,6 +818,7 @@
    // selection before the document is active (or even in a frame).
    if (!doc.IsActive())
      return;
-+  doc.EnsureFormController().ControlChanged(*this);
++  doc.EnsureFormController().ControlChanged();
    doc.GetFrame()->Client()->DidUpdateCurrentHistoryItem();
  }
  

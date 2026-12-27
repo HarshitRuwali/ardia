@@ -1,8 +1,8 @@
 #include <cstdio>
 #include <deque>
-#include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "third_party/blink/renderer/core/html/forms/form_controller.h"
@@ -16,12 +16,12 @@ FormController& Document::EnsureFormController() {
 
 namespace {
 
+enum class Is { kPlain, kReadonly, kDisabled, kNotKept, kLateElement };
+
 struct FieldSpec {
   const char* name;
   bool in_form = false;
-  bool readonly = false;
-  bool kept = true;
-  bool custom = false;
+  Is is = Is::kPlain;
 };
 struct Layout {
   const char* name;
@@ -48,7 +48,7 @@ struct CustomField : HTMLElement, ElementInternals {
 };
 
 struct Page {
-  Page(const Layout& layout, const Vector<String>& state) : layout(layout) {
+  Page(const Layout& layout, const Vector<String>& state, bool locked = true) : layout(layout), locked(locked) {
     if (state.size()) document.EnsureFormController().SetStateForNewControls(state);
     fields.resize(layout.fields.size());
     kept = Report();
@@ -57,19 +57,21 @@ struct Page {
       ++reports;
     };
   }
-  bool ParseNext() {
-    if (parsed == fields.size()) return false;
+  bool IsLate(size_t i) const { return layout.fields[i].is == Is::kLateElement; }
+  void ParseNext() {
     const bool form = layout.fields[parsed].in_form;
     do {
-      Add(parsed++);
+      const size_t i = parsed++;
+      if (IsLate(i) && !defined) continue;
+      Add(i);
+      document.EnsureFormController().RestoreControlStateFor(*fields[i]);
     } while (form && parsed < fields.size() && layout.fields[parsed].in_form);
-    return true;
   }
   void Add(size_t i) {
     const FieldSpec& spec = layout.fields[i];
     ListedElement* control;
     HTMLElement* element;
-    if (spec.custom) {
+    if (IsLate(i)) {
       auto* field = new CustomField;
       control = field, element = field;
     } else {
@@ -77,22 +79,33 @@ struct Page {
       control = field, element = field;
     }
     control->name = AtomicString(spec.name);
-    control->kept = spec.kept;
-    element->readonly = spec.readonly;
+    control->kept = spec.is != Is::kNotKept;
+    element->readonly = locked && spec.is == Is::kReadonly;
+    element->disabled = locked && spec.is == Is::kDisabled;
     element->document = &document;
     if (spec.in_form) {
       if (!form) {
         form = new HTMLFormElement;
         form->document = &document;
-        document.elements.push_back(form);
       }
       control->form = form;
       form->controls.push_back(control);
     }
-    document.elements.push_back(element);
-    document.EnsureFormController().InvalidateStatefulFormControlList();
-    document.EnsureFormController().RestoreControlStateFor(*control);
     fields[i] = control;
+    document.elements.clear();
+    if (form) document.elements.push_back(form);
+    for (ListedElement* field : fields) {
+      if (field) document.elements.push_back(&field->ToHTMLElement());
+    }
+    document.EnsureFormController().InvalidateStatefulFormControlList();
+  }
+  void Define() {
+    defined = true;
+    for (size_t i = 0; i < parsed; ++i) {
+      if (!IsLate(i) || fields[i]) continue;
+      Add(i);
+      document.EnsureFormController().RestoreControlStateOnUpgrade(*fields[i]);
+    }
   }
   void Finish() {
     document.finished = true;
@@ -107,45 +120,47 @@ struct Page {
   }
   void RunTasks() { Run(document.runner); }
   void RunReports() { Run(document.reports); }
-  void Changed(size_t i) {
+  void Load() { document.EnsureFormController().RestoreImmediately(); }
+  void Changed() {
 #if defined(PATCHED)
-    document.EnsureFormController().ControlChanged(*fields[i]);
+    document.EnsureFormController().ControlChanged();
 #endif
   }
-  void Script(size_t i, const std::string& value) {
-    Value(i) = value;
-    Changed(i);
-  }
-  void Load() { document.EnsureFormController().RestoreImmediately(); }
   std::string& Value(size_t i) {
     auto* input = dynamic_cast<Input*>(fields[i]);
     return input ? input->value : dynamic_cast<CustomField*>(fields[i])->value;
   }
-  void User(size_t i, const std::string& value) {
+  void Script(size_t i, const std::string& value) {
     Value(i) = value;
+    Changed();
+  }
+  void User(size_t i, const std::string& value) {
+    Script(i, value);
     if (auto* input = dynamic_cast<Input*>(fields[i])) {
       input->edited = true;
     } else {
       fields[i]->ToHTMLElement().focused = true;
     }
-    Changed(i);
   }
   Vector<String> Report() { return document.EnsureFormController().ControlStates()->ToStateVector(); }
   std::vector<std::string> Open() {
-    while (ParseNext()) {}
+    while (parsed < fields.size()) ParseNext();
     Finish();
     RunTasks();
     Load();
+    Define();
     std::vector<std::string> values;
     for (size_t i = 0; i < fields.size(); ++i) values.push_back(Value(i));
     return values;
   }
 
   const Layout& layout;
+  bool locked;
   Document document;
   HTMLFormElement* form = nullptr;
   std::vector<ListedElement*> fields;
   size_t parsed = 0;
+  bool defined = false;
   Vector<String> kept;
   int reports = 0;
 };
@@ -158,35 +173,39 @@ struct Model {
   size_t parsed = 0;
   bool finished = false;
   bool restored = false;
+  bool defined = false;
   std::vector<std::string> values;
   std::vector<bool> edited;
-  bool operator<(const Model& other) const {
-    return std::tie(parsed, finished, restored, values, edited) <
-           std::tie(other.parsed, other.finished, other.restored, other.values, other.edited);
-  }
+  std::vector<bool> settled;
+  auto Key() const { return std::tie(parsed, finished, restored, defined, values, edited, settled); }
+  bool operator<(const Model& other) const { return Key() < other.Key(); }
 };
 
 struct Tally {
   int states = 0;
   int wrong = 0;
-  int prompt = 0;
   int late = 0;
 };
 
 void Walk(const Layout& layout, unsigned typed, Tally& tally) {
   const size_t count = layout.fields.size();
-  Page first(layout, {});
+  Page first(layout, {}, false);
   first.Open();
   std::vector<std::string> saved(count);
   for (size_t i = 0; i < count; ++i) {
     if (typed >> i & 1) {
       saved[i] = "saved" + std::to_string(i);
       first.User(i, saved[i]);
+      if (layout.fields[i].is == Is::kNotKept) saved[i] = "";
     }
   }
   const Vector<String> state = first.Report();
-  auto restores = [&](size_t i) {
-    return !saved[i].empty() && layout.fields[i].kept && !layout.fields[i].readonly;
+  auto locked = [&](size_t i) { return layout.fields[i].is == Is::kReadonly || layout.fields[i].is == Is::kDisabled; };
+  auto late = [&](size_t i) { return layout.fields[i].is == Is::kLateElement; };
+  auto settle = [&](Model& model, size_t i) {
+    if (model.settled[i]) return;
+    model.settled[i] = true;
+    if (!model.edited[i] && !saved[i].empty() && !locked(i)) model.values[i] = saved[i];
   };
 
   std::set<Model> seen;
@@ -194,6 +213,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
   Model start;
   start.values.resize(count);
   start.edited.resize(count);
+  start.settled.resize(count);
   todo.push_back({start, {}});
   seen.insert(start);
   while (!todo.empty()) {
@@ -201,54 +221,49 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
     todo.pop_front();
     ++tally.states;
 
-    Page page(layout, state);
-    for (const Step& step : steps) {
-      switch (step.kind) {
-        case 'p': page.ParseNext(); break;
-        case 'f': page.Finish(); break;
-        case 'r': page.RunTasks(); break;
-        case 'l': page.Load(); break;
-        case 'u': page.User(step.field, "user"); break;
-        case 'c': page.User(step.field, ""); break;
-        case 's': page.Script(step.field, "script"); break;
+    auto play = [&, &steps = steps](Page& page, bool report_each_step) {
+      for (const Step& step : steps) {
+        switch (step.kind) {
+          case 'p': page.ParseNext(); break;
+          case 'd': page.Define(); break;
+          case 'f': page.Finish(); break;
+          case 'r': page.RunTasks(); break;
+          case 'l': page.Load(); break;
+          case 'u': page.User(step.field, "user"); break;
+          case 'c': page.User(step.field, ""); break;
+          case 's': page.Script(step.field, "script"); break;
+        }
+        if (report_each_step) page.RunReports();
       }
-    }
-    page.RunReports();
+      page.RunReports();
+    };
+    Page page(layout, state);
+    play(page, false);
+    Page stepped(layout, state);
+    play(stepped, true);
     std::vector<std::string> want(count);
     for (size_t i = 0; i < count; ++i) {
-      const bool waiting = !model.restored && !model.edited[i] && restores(i);
-      if (layout.fields[i].kept && !(layout.fields[i].readonly && i < model.parsed && !model.edited[i])) {
-        want[i] = waiting ? saved[i] : model.values[i];
-      }
-      if (layout.fields[i].readonly) want[i] = "";
+      if (layout.fields[i].is == Is::kNotKept) continue;
+      const bool own = model.settled[i] || model.edited[i] || saved[i].empty() || (locked(i) && i < model.parsed);
+      const bool gone = !own && late(i) && !model.defined && model.restored;
+      want[i] = own ? model.values[i] : gone ? "" : saved[i];
     }
-    Page again(layout, page.Report());
-    const std::vector<std::string> got = again.Open();
-    Page closed(layout, page.kept);
-    const std::vector<std::string> kept = closed.Open();
-    for (size_t i = 0; i < count; ++i) {
-      int changes = 0;
-      bool restored = false;
-      bool plain = restores(i);
-      for (const Step& step : steps) {
-        if (step.kind == 'r' || step.kind == 'l') restored = true;
-        if (step.field != i || (step.kind != 'u' && step.kind != 'c' && step.kind != 's')) continue;
-        ++changes;
-        if (step.kind == 's' && !restored) plain = false;
-      }
-      if (!plain || changes > 1) continue;
-      ++tally.prompt;
-      tally.late += kept[i] != want[i];
+    const std::vector<std::string> got = Page(layout, page.Report(), false).Open();
+    const std::vector<std::string> kept = Page(layout, page.kept, false).Open();
+    const std::vector<std::string> kept_each = Page(layout, stepped.kept, false).Open();
+    std::vector<std::string> held = want;
+    for (size_t i = 0; i < count && !page.reports; ++i) {
+      if (locked(i)) held[i] = saved[i];
     }
-    if (got != want) {
-      ++tally.wrong;
-      if (tally.wrong <= 3) {
-        std::printf("wrong %s typed=%u after '", layout.name, typed);
-        for (const Step& step : steps) std::printf("%c%zu ", step.kind, step.field);
-        std::printf("'");
-        for (size_t i = 0; i < count; ++i) std::printf(" [%s|%s]", got[i].c_str(), want[i].c_str());
-        std::printf("\n");
-      }
+    for (const auto& [reopened, wanted, off] :
+         {std::tuple(&got, &want, &tally.wrong), {&kept, &held, &tally.late}, {&kept_each, &held, &tally.late}}) {
+      if (*reopened == *wanted) continue;
+      if (++*off > 3) continue;
+      std::printf("%s %s typed=%u after '", off == &tally.wrong ? "wrong" : "late", layout.name, typed);
+      for (const Step& step : steps) std::printf("%c%zu ", step.kind, step.field);
+      std::printf("'");
+      for (size_t i = 0; i < count; ++i) std::printf(" [%s|%s]", (*reopened)[i].c_str(), (*wanted)[i].c_str());
+      std::printf("\n");
     }
 
     auto go = [&](Model next, Step step) {
@@ -272,13 +287,25 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
       Model next = model;
       next.restored = true;
       for (size_t i = 0; i < count; ++i) {
-        if (!next.edited[i] && restores(i)) next.values[i] = saved[i];
+        if (!late(i) || next.defined) settle(next, i);
       }
       go(next, {'r'});
       go(next, {'l'});
     }
+    bool any_late = false;
+    for (size_t i = 0; i < count; ++i) any_late |= late(i);
+    if (any_late && !model.defined) {
+      Model next = model;
+      next.defined = true;
+      for (size_t i = 0; i < model.parsed; ++i) {
+        if (late(i)) settle(next, i);
+      }
+      go(next, {'d'});
+    }
     for (size_t i = 0; i < model.parsed; ++i) {
+      if (late(i) && !model.defined) continue;
       for (const auto& [kind, value] : {std::pair<char, const char*>{'u', "user"}, {'c', ""}, {'s', "script"}}) {
+        if (kind != 's' && locked(i)) continue;
         Model next = model;
         next.values[i] = value;
         if (kind != 's') next.edited[i] = true;
@@ -292,56 +319,57 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
 
 }
 
+Vector<String> first_state(const blink::Layout& layout) {
+  blink::Page page(layout, {}, false);
+  page.Open();
+  for (size_t i = 0; i < layout.fields.size(); ++i) page.User(i, "text");
+  return page.Report();
+}
+
 int main() {
   using namespace blink;
   const std::vector<Layout> layouts = {
       {"one", {{"a"}}},
       {"same-names", {{""}, {""}, {""}}},
       {"form-and-field", {{"q"}, {"who", true}, {"pick", true}}},
-      {"readonly-and-off", {{"a"}, {"b", false, true}, {"c", false, false, false}}},
-      {"custom", {{"a"}, {"w", false, false, true, true}}},
+      {"locked-and-off", {{"a", false, Is::kReadonly}, {"b", false, Is::kDisabled}, {"c", false, Is::kNotKept}}},
+      {"late-elements", {{"w", false, Is::kLateElement}, {"w", false, Is::kLateElement}, {"w"}}},
   };
   for (const Layout& layout : layouts) {
     Tally tally;
     for (unsigned typed = 0; typed < 1u << layout.fields.size(); ++typed) Walk(layout, typed, tally);
-    std::printf("%s states=%d wrong=%d prompt=%d late=%d\n", layout.name, tally.states, tally.wrong, tally.prompt,
-                tally.late);
+    std::printf("%s states=%d wrong=%d late=%d\n", layout.name, tally.states, tally.wrong, tally.late);
   }
-  const Layout before = {"before", {{"a"}, {"gone"}}};
-  Page full(before, {});
-  full.Open();
-  full.User(1, "old text");
+
   auto holds = [](const Vector<String>& state) {
     int found = 0;
     for (const String& part : state) found += part == String("old text");
     return found;
   };
+  const Layout before = {"before", {{"a"}, {"gone"}}};
+  Page full(before, {});
+  full.Open();
+  full.User(1, "old text");
   Page shorter(layouts[0], full.Report());
-  std::printf("removed-field %d", holds(shorter.Report()));
+  std::printf("removed-field %d", holds(shorter.kept));
   shorter.Open();
-  std::printf(" %d %d", holds(shorter.Report()), holds(shorter.kept));
   shorter.RunReports();
   std::printf(" %d\n", holds(shorter.kept));
-  Page typed(layouts[1], {});
-  typed.Open();
-  for (size_t i = 0; i < 3; ++i) typed.User(i, "text");
-  Page many(layouts[1], typed.Report());
+
+  Page many(layouts[1], first_state(layouts[1]));
   many.Open();
+  many.RunReports();
   std::printf("reports %d", many.reports);
-  for (size_t i = 0; i < 3; ++i) many.Script(i, "");
-  many.RunReports();
-  std::printf(" %d", many.reports);
-  for (size_t i = 0; i < 3; ++i) many.Script(i, "again");
-  many.RunReports();
-  std::printf(" %d\n", many.reports);
-  Page turns(layouts[1], typed.Report());
-  turns.Open();
-  for (size_t i = 0; i < 3; ++i) {
-    turns.Script(i, "");
-    turns.RunReports();
+  for (int turn = 0; turn < 2; ++turn) {
+    for (int change = 0; change < 100; ++change) many.Script(change % 3, std::to_string(change));
+    many.RunReports();
+    std::printf(" %d", many.reports);
   }
-  std::printf("reports-in-turn %d\n", turns.reports);
-  Page empty(layouts[0], {});
-  std::printf("nothing-kept %zu\n", empty.Report().size());
+  Page fresh(layouts[1], {});
+  fresh.Open();
+  fresh.User(0, "typed");
+  fresh.RunReports();
+  std::printf(" fresh %d\n", fresh.reports);
+  std::printf("nothing-kept %zu\n", Page(layouts[0], {}).Report().size());
   return 0;
 }

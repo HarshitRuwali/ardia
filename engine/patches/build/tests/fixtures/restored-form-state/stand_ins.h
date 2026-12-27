@@ -2,6 +2,7 @@
 #define RESTORED_FORM_STATE_STAND_INS_H_
 
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -22,6 +23,11 @@
 #define DCHECK_GT(a, b) assert((a) > (b))
 #define DEFINE_STATIC_LOCAL(type, name, arguments) static type& name = *new type arguments
 #define FROM_HERE 0
+
+namespace base {
+using TimeDelta = std::chrono::milliseconds;
+constexpr TimeDelta Milliseconds(int count) { return TimeDelta(count); }
+}
 
 using wtf_size_t = uint32_t;
 using UChar = char16_t;
@@ -185,12 +191,10 @@ template <class T>
 class HeapHashSet {
  public:
   struct AddResult { bool is_new_entry; };
-  using iterator = std::set<const void*>::iterator;
   template <class Value>
   AddResult insert(Value* value) { return {seen_.insert(value).second}; }
-  iterator find(const void* value) { return seen_.find(value); }
-  iterator end() { return seen_.end(); }
-  void erase(iterator it) { seen_.erase(it); }
+  bool Contains(const void* value) const { return seen_.contains(value); }
+  void clear() { seen_.clear(); }
 
  private:
   std::set<const void*> seen_;
@@ -323,6 +327,10 @@ std::function<void()> BindOnce(void (C::*method)(), C* target) {
 struct TaskRunner {
   std::vector<std::function<void()>> tasks;
   void PostTask(int, std::function<void()> task) { tasks.push_back(std::move(task)); }
+  void PostDelayedTask(int, std::function<void()> task, base::TimeDelta delay) {
+    assert(delay <= base::Milliseconds(100));
+    tasks.push_back(std::move(task));
+  }
 };
 struct LocalFrameClient {
   std::function<void()> report;
