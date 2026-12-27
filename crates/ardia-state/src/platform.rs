@@ -167,6 +167,25 @@ impl PlatformCapabilities {
     pub const fn launch_carries_an_activation_token(self) -> bool {
         matches!(self.0, Platform::Linux)
     }
+
+    pub const fn mac_text_field_keys(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn copies_recovery_kit(self) -> bool {
+        matches!(self.0, Platform::Mac | Platform::Windows)
+    }
+
+    pub const fn shares_recovery_kit(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn keeps_windows_on_top(self, wayland: bool) -> bool {
+        match self.0 {
+            Platform::Mac | Platform::Windows => true,
+            Platform::Linux => !wayland,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -276,6 +295,11 @@ mod tests {
         assert!(!mac.capabilities.engine_uses_windows_profile_layout());
         assert!(mac.capabilities.bundle_id_marks_a_release());
         assert!(!mac.capabilities.launch_carries_an_activation_token());
+        assert!(mac.capabilities.mac_text_field_keys());
+        assert!(mac.capabilities.copies_recovery_kit());
+        assert!(mac.capabilities.shares_recovery_kit());
+        assert!(mac.capabilities.keeps_windows_on_top(false));
+        assert!(mac.capabilities.keeps_windows_on_top(true));
         assert_eq!(mac.chrome.chrome_background, ChromeBackground::LiquidGlass);
         assert_eq!(mac.chrome.floating_kind, FloatingWindowKind::Normal);
         assert!(!mac.chrome.inline_delete_profile_dialog);
@@ -311,6 +335,11 @@ mod tests {
         assert!(windows.capabilities.engine_uses_windows_profile_layout());
         assert!(!windows.capabilities.bundle_id_marks_a_release());
         assert!(!windows.capabilities.launch_carries_an_activation_token());
+        assert!(!windows.capabilities.mac_text_field_keys());
+        assert!(windows.capabilities.copies_recovery_kit());
+        assert!(!windows.capabilities.shares_recovery_kit());
+        assert!(windows.capabilities.keeps_windows_on_top(false));
+        assert!(windows.capabilities.keeps_windows_on_top(true));
         assert!(windows.capabilities.app_saves_frames());
         assert_eq!(windows.chrome.chrome_background, ChromeBackground::Opaque);
         assert_eq!(windows.chrome.floating_kind, FloatingWindowKind::Normal);
@@ -347,6 +376,11 @@ mod tests {
         assert!(!linux.capabilities.engine_uses_windows_profile_layout());
         assert!(!linux.capabilities.bundle_id_marks_a_release());
         assert!(linux.capabilities.launch_carries_an_activation_token());
+        assert!(!linux.capabilities.mac_text_field_keys());
+        assert!(!linux.capabilities.copies_recovery_kit());
+        assert!(!linux.capabilities.shares_recovery_kit());
+        assert!(linux.capabilities.keeps_windows_on_top(false));
+        assert!(!linux.capabilities.keeps_windows_on_top(true));
         assert!(linux.capabilities.app_saves_frames());
         assert_eq!(linux.chrome.chrome_background, ChromeBackground::Opaque);
         assert_eq!(linux.chrome.floating_kind, FloatingWindowKind::Floating);
