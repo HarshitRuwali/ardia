@@ -130,6 +130,11 @@ installers smoke tests the x64 app inside `Windows GPUI (x64 build)`, so `Window
 build and test what it changed. A job is skipped only when `identity` clearly answers `false`, and never in a release: without a
 clear answer it runs and fails.
 
+Adding `full-ci` to an open pull request that changes a file in `linux.yml`'s `paths` starts it again (#17704).
+For any other pull request, start it by hand twice, because one run covers one CPU:
+`gh workflow run linux.yml --ref <branch> -f cpu=x64 -f build=everything`, then the same with `cpu=arm64`. No other label starts it: `land` changes nothing it builds on a ready pull request,
+and marking such a draft ready starts it anyway.
+
 Adding `land` or `full-ci` starts `windows.yml` again, and `scripts/ci/windows-reuse.mjs` skips each job whose newest run on
 the same head passed with the same scope. Every pull request run records that scope as a hash per job in a `Windows job scopes`
 notice on `identity`. The build number isn't part of it, since it changes with every commit on main. A build runs again whenever
@@ -138,6 +143,12 @@ old, from before a base change or without a readable notice don't count, and a f
 everything. A job that reads a new `needs.identity.outputs` value needs it in `JOBS` in that script
 (`windows-reuse.test.mjs` checks). `vouch.cjs` tells a fork's fully reused run from one its gate held back by `identity`,
 which succeeds only in the first, so keep that job running.
+
+`scripts/ci/linux-reuse.mjs` does the same for `full-ci` on `linux.yml`, with a `Linux job scopes` notice and a check per
+install suite (#17755). After a green run that already packaged everything, `full-ci` adds arm64 and the four other
+distros. Those installs wait for `linux-ci-bins-x64`, so `Linux GPUI (x64)` builds again, while the scripts, the verify jobs
+and the suites that passed don't run again. After a run without installers only the scripts are kept: its x64 build uses the
+runner's own glibc, so it can't stand in for one that other distros install. `linux-reuse.test.mjs` checks each job's scope.
 
 A manual `windows.yml` run without a version on a branch other than main cancels the one before it on that branch. Start one
 with `build=everything` if you need both the x64 and arm64 apps.
@@ -266,10 +277,13 @@ execution environment.
   Join the parts into a file before unpacking: piping them through Git Bash's `cat` into Windows `tar` took 135 seconds, a file 17.
 - `GPUI Windows (x64)` does the same for its test cache, which Blacksmith dropped 22 minutes after a save (#17583). `main` uploads
   `gpui-windows-cargo-cache-x64-<toolchain>.tar.zst`, kept 2 days, after the `gpui-windows-cache-saved` marker. At 3.7 to 3.9 GB it adds
-  about 33 seconds to a `main` run that saves. A 3.5 GB copy restored in 49 to 60 seconds on a fresh runner, and a cold build took 268. 40 parts were no faster than 16.
+  about 30 seconds to a `main` run that uploads it. A 3.5 GB copy restored in 49 to 60 seconds on a fresh runner, and a cold build took 268. 40 parts were no faster than 16.
   `fallback_workflow` names the one workflow whose `main` runs may supply a copy, so `gpui.yml` and `windows.yml` never restore
   each other's. The cache carries its lockfile hash in `target/gpui-lock-hash`: a copy has no cache key to show it, and a focused build
   must turn on `UNIFY_CRATES` when it matches, or Cargo rebuilds dependencies with other features.
+- A push to `main` that saves one of these three caches uploads its copy only when it has to (`windows-cache.sh copy-is-fresh`, #17643).
+  It keeps the newest copy when the same workflow made it on `main` under 6 hours ago from the same `Cargo.lock`. A manual run, a run that
+  matched no cache, and any lookup that fails or takes too long still upload, so a copy can be about 6 hours behind `main`, plus the time to the next save.
 - On a warm macOS or Windows test build, select `ardia-test-features` alongside the requested packages.
   Focused Windows pushes also need it on a lockfile miss so the next full PR can reuse the saved dependency
   features. Keep fresh tests for packages used only for feature unification when pruning a scoped cache.
@@ -305,14 +319,16 @@ execution environment.
   `cargo` command that can't start them; anything it can't read gets both. The Mac run sets the same `RUSTFLAGS` and `CARGO_INCREMENTAL` as `GPUI macOS (native)`, or nothing in it
   would match. The Ubuntu one links with lld where the GPUI job uses mold, so it still rebuilds. `macos-26` and
   `macos-15` runs build from scratch. Windows runs skip Cargo cache restore because `gpui-windows-v5` lives on Blacksmith in `-tar-v1` / `-tar-zstd-v2` format.
-- An x64 Linux agent run whose command, or a script it names, reaches the Android build gets the finished Arm64 Rust core that
+- An x64 Linux agent run whose command, or a script it names, reaches the Android build gets the finished Rust core (Arm64, x86_64 and the JVM tests' library) that
   `mobile-core.yml` built on `main` from the same sources (`.github/actions/android-core` has its key; `android-release.yml` repeats the list, and a test keeps both equal). The
   cache can lose it within half an hour, so `main` also uploads a copy for 14 days. Before the command starts,
   `build-android-core.sh --check` compares it with the sources and a core that doesn't match is removed. That check is stricter than the key on purpose:
   any change to the root `Cargo.toml` or `Cargo.lock` builds the core again. Such a run sets `ARDIA_MOBILE_PROFILE=mobile-ci`,
   also when no core was found, so the cache never changes what a command builds; pass `--profile mobile` for the release profile. Keep calling
   `scripts/mobile/build-android-core.sh --abi arm64-v8a --host` in the command: it takes 5 seconds with that core and about
-  two minutes without. `film-android` needs an x86_64 core, which `main` doesn't build (#17592).
+  two minutes without. `film-android` uses its x86_64 part. Pull requests build only Arm64
+  and save nothing, so they don't pay for it (#17592, #17626). Build all parts in one call: a second call for another ABI
+  marks the first one's parts as outdated.
 
 ## Cost
 

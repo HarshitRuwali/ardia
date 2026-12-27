@@ -5,6 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use ardia_shell::HostModule;
+use ardia_state::platform::PlatformProfile;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -249,7 +250,9 @@ impl Pillars {
     }
 
     fn webkit_inbound(&self) -> Option<Inbound> {
-        if !ardia_platform::OsKind::current().is_mac()
+        if !PlatformProfile::current()
+            .capabilities
+            .webkit_engine_option()
             || self.manifest.capabilities.scripts.is_none()
         {
             return None;
@@ -373,7 +376,8 @@ impl Pillars {
             let journaled = self.shared.journal.lock().ids_of(&self.id, &decl.name);
             let staged = staging::stage_prepared(&self.dir, &decl.path, &target, |next| {
                 let checked = self.checked.as_ref();
-                if checked.is_some_and(|checked| !checked.is_what_was_copied(&decl.path, next)) {
+                if checked.is_some_and(|checked| !checked.is_what_was_copied(&decl.stored_as, next))
+                {
                     return Err(CHANGED_SINCE_ITS_CHECK.into());
                 }
                 if super::extension_access::permissions(next, decl.crx)? != decl.permissions {
