@@ -1,0 +1,235 @@
+A page that comes back with saved form values (a reopened tab, Back, a relaunch) commits before its fields are parsed
+and before the values are put into them. DocumentState::ToStateVector only read the fields already in the page, so the
+commit replaced the saved values with an empty form, in the browser and in everything it writes. The next report came
+1 second later in a visible page and 5 seconds later in one that loaded hidden, and a tab closed before it lost what
+was typed. Until the values are back in the page, the state now holds what the restore will put there: the saved value
+of every field that still waits for one, and the page's own value of a field that was edited meanwhile or that the
+restore skips. Once the restore has run, the state is the page's own again.
+
+Chromium also waits a second before it reports a change, so a restored field emptied just before the tab closed would
+come back with its old text. The first change to each restored field, and an edit made before the restore, are now
+reported at once, with one report for all the changes of one task. Later changes wait a second as before.
+
+--- a/third_party/blink/renderer/core/html/forms/form_controller.cc
++++ b/third_party/blink/renderer/core/html/forms/form_controller.cc
+@@ -28,6 +28,8 @@
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/events/scoped_event_queue.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/frame/local_frame_client.h"
+ #include "third_party/blink/renderer/core/html/custom/custom_element.h"
+ #include "third_party/blink/renderer/core/html/custom/element_internals.h"
+ #include "third_party/blink/renderer/core/html/forms/control_key.h"
+@@ -75,6 +77,13 @@
+   return false;
+ }
+ 
++bool KeepsOwnState(const ListedElement& control) {
++  const HTMLElement& element = control.ToHTMLElement();
++  return element.IsDisabledFormControl() ||
++         element.FastHasAttribute(html_names::kReadonlyAttr) ||
++         IsDirtyControl(control);
++}
++
+ }  // namespace
+ 
+ // ----------------------------------------------------------------------------
+@@ -139,6 +148,7 @@
+                           const FormControlState&);
+   FormControlState TakeControlState(const AtomicString& name,
+                                     const AtomicString& type);
++  void AppendAll(const SavedFormState&);
+ 
+   Vector<String> GetReferencedFilePaths() const;
+ 
+@@ -228,6 +238,15 @@
+   return state;
+ }
+ 
++void SavedFormState::AppendAll(const SavedFormState& other) {
++  for (const auto& form_control : other.state_for_new_controls_) {
++    for (const FormControlState& state : form_control.value) {
++      AppendControlState(form_control.key.GetName(), form_control.key.GetType(),
++                         state);
++    }
++  }
++}
++
+ Vector<String> SavedFormState::GetReferencedFilePaths() const {
+   Vector<String> to_return;
+   for (const auto& form_control : state_for_new_controls_) {
+@@ -381,6 +400,8 @@
+   auto* key_generator = MakeGarbageCollected<FormKeyGenerator>();
+   std::unique_ptr<SavedFormStateMap> state_map =
+       std::make_unique<SavedFormStateMap>();
++  SavedFormStateMap to_restore;
++  document_->EnsureFormController().CopyStatesToRestore(to_restore);
+   for (auto& control : GetControlList()) {
+     DCHECK(control->ToHTMLElement().isConnected());
+     if (!control->ShouldSaveAndRestoreFormControlState())
+@@ -389,9 +410,27 @@
+         state_map->insert(key_generator->FormKey(*control), nullptr);
+     if (result.is_new_entry)
+       result.stored_value->value = std::make_unique<SavedFormState>();
++    FormControlState state;
++    auto saved = to_restore.find(result.stored_value->key);
++    if (saved != to_restore.end()) {
++      state = saved->value->TakeControlState(control->GetName(),
++                                             ControlType(*control));
++    }
++    if (!state.ValueSize() || KeepsOwnState(*control)) {
++      state = control->SaveFormControlState();
++    }
+     result.stored_value->value->AppendControlState(
+-        control->GetName(), ControlType(*control),
+-        control->SaveFormControlState());
++        control->GetName(), ControlType(*control), state);
++  }
++  for (const auto& saved : to_restore) {
++    if (saved.value->IsEmpty()) {
++      continue;
++    }
++    SavedFormStateMap::AddResult result = state_map->insert(saved.key, nullptr);
++    if (result.is_new_entry) {
++      result.stored_value->value = std::make_unique<SavedFormState>();
++    }
++    result.stored_value->value->AppendAll(*saved.value);
+   }
+ 
+   Vector<String> state_vector;
+@@ -419,6 +458,7 @@
+   visitor->Trace(document_);
+   visitor->Trace(document_state_);
+   visitor->Trace(form_key_generator_);
++  visitor->Trace(restored_controls_);
+   visitor->Trace(last_autofill_invalidation_insertion_point_);
+ }
+ 
+@@ -445,6 +485,19 @@
+   ControlStatesFromStateVector(state_vector, saved_form_state_map_);
+ }
+ 
++void FormController::CopyStatesToRestore(SavedFormStateMap& map) const {
++  if (did_restore_all_ || !HasControlStates()) {
++    return;
++  }
++  Vector<String> state_vector;
++  state_vector.push_back(FormStateSignature());
++  for (const auto& saved : saved_form_state_map_) {
++    state_vector.push_back(saved.key);
++    saved.value->SerializeTo(state_vector);
++  }
++  ControlStatesFromStateVector(state_vector, map);
++}
++
+ bool FormController::HasControlStates() const {
+   return !saved_form_state_map_.empty();
+ }
+@@ -528,15 +581,38 @@
+   FormControlState state = TakeStateForControl(control);
+   if (state.ValueSize() <= 0)
+     return;
+-  HTMLElement& element = control.ToHTMLElement();
+-  if (element.IsDisabledFormControl() ||
+-      element.FastHasAttribute(html_names::kReadonlyAttr))
+-    return;
+   // If a user already edited the control, we should not overwrite it.
+-  if (IsDirtyControl(control))
++  if (KeepsOwnState(control)) {
+     return;
++  }
+   // RestoreFormControlState might dispatch input/change events.
+   control.RestoreFormControlState(state);
++  restored_controls_.insert(&control);
++}
++
++void FormController::ControlChanged(ListedElement& control) {
++  const bool edited_before_restore =
++      !did_restore_all_ && HasControlStates() && IsDirtyControl(control);
++  auto restored = restored_controls_.find(&control);
++  if (restored != restored_controls_.end()) {
++    restored_controls_.erase(restored);
++  } else if (!edited_before_restore) {
++    return;
++  }
++  if (report_scheduled_) {
++    return;
++  }
++  report_scheduled_ = true;
++  document_->GetTaskRunner(TaskType::kInternalDefault)
++      ->PostTask(FROM_HERE, BindOnce(&FormController::ReportChange,
++                                     WrapPersistent(this)));
++}
++
++void FormController::ReportChange() {
++  report_scheduled_ = false;
++  if (document_->IsActive()) {
++    document_->GetFrame()->Client()->NotifyCurrentHistoryItemChanged();
++  }
+ }
+ 
+ void FormController::RestoreControlStateOnUpgrade(ListedElement& control) {
+@@ -544,8 +620,10 @@
+   if (!control.ShouldSaveAndRestoreFormControlState())
+     return;
+   FormControlState state = TakeStateForControl(control);
+-  if (state.ValueSize() > 0)
++  if (state.ValueSize() > 0) {
+     control.RestoreFormControlState(state);
++    restored_controls_.insert(&control);
++  }
+ }
+ 
+ void FormController::ScheduleRestore() {
+--- a/third_party/blink/renderer/core/html/forms/form_controller.h
++++ b/third_party/blink/renderer/core/html/forms/form_controller.h
+@@ -27,6 +27,7 @@
+ #include <memory>
+ 
+ #include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
+@@ -115,12 +116,15 @@
+   // Returns true if saved state is set to this object and there are entries
+   // which are not consumed yet.
+   bool HasControlStates() const;
++  void CopyStatesToRestore(SavedFormStateMap&) const;
+   void WillDeleteForm(HTMLFormElement*);
+   void RestoreControlStateFor(ListedElement&);
+   void RestoreControlStateIn(HTMLFormElement&);
+   // For a upgraded form-associated custom element.
+   void RestoreControlStateOnUpgrade(ListedElement&);
+ 
++  void ControlChanged(ListedElement&);
++
+   void ScheduleRestore();
+   // Call RestoreAllControlsInDocumentOrder() if it is not called yet in order
+   // to restore before 'pageshow' event.
+@@ -146,11 +150,14 @@
+   // A helper for RestoreControlStateFor() and RestoreControlStateIn().
+   void RestoreControlStateInternal(ListedElement& control);
+   void RestoreAllControlsInDocumentOrder();
++  void ReportChange();
+ 
+   Member<Document> document_;
+   Member<DocumentState> document_state_;
+   SavedFormStateMap saved_form_state_map_;
+   Member<FormKeyGenerator> form_key_generator_;
++  HeapHashSet<WeakMember<ListedElement>> restored_controls_;
++  bool report_scheduled_ = false;
+   WeakMember<const ContainerNode> last_autofill_invalidation_insertion_point_;
+   uint64_t last_autofill_invalidation_dom_tree_version_ = 0;
+   bool did_restore_all_ = false;
+--- a/third_party/blink/renderer/core/html/forms/listed_element.cc
++++ b/third_party/blink/renderer/core/html/forms/listed_element.cc
+@@ -818,6 +818,7 @@
+   // selection before the document is active (or even in a frame).
+   if (!doc.IsActive())
+     return;
++  doc.EnsureFormController().ControlChanged(*this);
+   doc.GetFrame()->Client()->DidUpdateCurrentHistoryItem();
+ }
+ 
