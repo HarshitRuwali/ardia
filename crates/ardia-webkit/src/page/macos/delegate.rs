@@ -376,6 +376,16 @@ crate::context_menu::mac::present(
                 }
             }
 
+            #[unsafe(method(ardiaFinishFullscreenRetire))]
+            fn finish_fullscreen_retire(&self) {
+                run_scheduled_fullscreen_retire(self);
+            }
+
+            #[unsafe(method(ardiaFullscreenRetireTimeout))]
+            fn fullscreen_retire_timeout(&self) {
+                run_fullscreen_retire_timeout(self);
+            }
+
             #[unsafe(method(ardiaShowNextDialog))]
             fn show_next_dialog_now(&self) {
                 show_next_dialog_later(self);

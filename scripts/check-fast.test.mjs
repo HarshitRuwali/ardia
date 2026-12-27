@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./lib/scratch-git.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "check-fast-shaders-")));
@@ -23,6 +24,7 @@ function makeTree(name, crates) {
   mkdirSync(join(tree, "scripts", "lib"), { recursive: true });
   copyFileSync(join(repo, "scripts", "check-fast.sh"), join(tree, "scripts", "check-fast.sh"));
   copyFileSync(join(repo, "scripts", "lib", "runtime-shaders.sh"), join(tree, "scripts", "lib", "runtime-shaders.sh"));
+  copyFileSync(join(repo, "scripts", "lib", "rust-format.sh"), join(tree, "scripts", "lib", "rust-format.sh"));
   tool(join(tree, "scripts"), "lint-patterns.sh", 'echo "patterns: 0 findings"');
   writeFileSync(join(tree, "scripts", "lint-render-reach.mjs"), 'console.log("reach: 0 findings");\n');
   for (const crate of crates) mkdirSync(join(tree, "crates", crate), { recursive: true });
@@ -188,5 +190,47 @@ test("gpui-checks.sh and check-fast.sh share one copy of the probe", () => {
     const source = readFileSync(join(repo, "scripts", script), "utf8");
     assert.match(source, /^\. "\$\w+\/scripts\/lib\/runtime-shaders\.sh"$/m, script);
     assert.doesNotMatch(source, /xcrun -sdk "|runtime_shaders_needed\(\) \{|set_shader_flags\(\) \{|has_runtime_shaders/, script);
+  }
+});
+
+test("fmt checks changed and new files whatever their names are, and remembers the ones that failed", () => {
+  const names = ["crates/ardia-ui/café.rs", "crates/ardia-ui/new 日本.rs", 'crates/ardia-ui/a"b\\c.rs'];
+  const fake = join(root, "fmt-bin");
+  mkdirSync(fake);
+  tool(fake, "rustfmt", [
+    'while [ "$1" != -- ]; do shift; done',
+    "shift",
+    "status=0",
+    'for file in "$@"; do',
+    '  printf "%s\\n" "$file" >> "$FAKE_LOG"',
+    '  if grep -q drift "$file"; then printf "Diff in %s/%s:1:\\n" "$PWD" "$file"; status=1; fi',
+    "done",
+    "exit $status",
+  ].join("\n"));
+  for (const all of [false, true]) {
+    for (const { path, major } of shells) {
+      const tree = makeTree(`a|b ${all} ${major}`, ["ardia-ui"]);
+      const git = (...args) => execFileSync("git", ["-C", tree, ...args]);
+      git("init", "-q");
+      writeFileSync(join(tree, names[0]), "clean\n");
+      git("add", "crates");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first");
+      for (const name of names) writeFileSync(join(tree, name), "drift\n");
+      const log = join(root, `fmt-${all}-${major}.log`);
+      const check = (args) => {
+        writeFileSync(log, "");
+        const result = spawnSync(path, [join(tree, "scripts", "check-fast.sh"), "--no-clippy", ...args], {
+          cwd: tree, encoding: "utf8", env: { ...hostEnv(), PATH: `${fake}:${process.env.PATH}`, FAKE_LOG: log },
+        });
+        return { ...result, files: readFileSync(log, "utf8").split("\n").filter(Boolean).sort() };
+      };
+      const label = `all files ${all}, bash ${major}`;
+      const first = check(all ? ["--all-files"] : []);
+      assert.equal(first.status, 1, `${label}: ${first.stdout}${first.stderr}`);
+      assert.deepEqual(first.files, [...names].sort(), label);
+      const failed = readFileSync(join(tree, "target", "check-fast", "fmt-failed"), "utf8").split("\n").filter(Boolean).sort();
+      assert.deepEqual(failed, [...names].sort(), label);
+      assert.deepEqual(check([]).files, [...names].sort(), `${label}: a failed file is checked again`);
+    }
   }
 });

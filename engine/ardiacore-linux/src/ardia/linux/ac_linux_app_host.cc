@@ -1901,24 +1901,33 @@ class LinuxAppHost : public BrowserCollectionObserver,
     DetachAllWindows();
     StopWatchingBrowsers();
     weak_factory_.InvalidateWeakPtrs();
-    keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
     g_ardia_linux_tab_shown = nullptr;
     g_ardia_show_tab_for_extension = nullptr;
     g_ardia_linux_present_companion = nullptr;
-    ChromeDevToolsManagerDelegate::AllowBrowserToClose();
     if (!ui_task_runner_) {
+      keep_alive_.reset();
+      ChromeDevToolsManagerDelegate::AllowBrowserToClose();
       return;
     }
-    if (PrepareX11Relaunch()) {
-      ui_task_runner_->PostTask(FROM_HERE,
-                                base::BindOnce(&chrome::AttemptRestart));
-      return;
-    }
+    const bool relaunch_on_x11 = PrepareX11Relaunch();
     ui_task_runner_->PostTask(
-        FROM_HERE, base::BindOnce(&chrome::CloseAllBrowsersAndQuit));
+        FROM_HERE,
+        base::BindOnce(&LinuxAppHost::FinishFailedStart,
+                       std::move(keep_alive_), relaunch_on_x11));
+  }
+
+  static void FinishFailedStart(std::unique_ptr<ScopedKeepAlive> keep_alive,
+                                bool relaunch_on_x11) {
+    keep_alive.reset();
+    ChromeDevToolsManagerDelegate::AllowBrowserToClose();
+    if (relaunch_on_x11) {
+      chrome::AttemptRestart();
+      return;
+    }
+    chrome::CloseAllBrowsersAndQuit();
   }
 
   static bool PrepareX11Relaunch() {

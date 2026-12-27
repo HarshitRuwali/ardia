@@ -1418,6 +1418,34 @@ class Extend(unittest.TestCase):
                 with self.assertRaises(series_base.Problem):
                     packer.pristine_extensions(self.src, self.checkouts, [path], "HEAD")
 
+    def test_helium_is_read_once_however_many_files_are_checked(self):
+        asked = []
+
+        def git(checkout, *args, **kwargs):
+            asked.append(args)
+            return real(checkout, *args, **kwargs)
+
+        real = packer.pinned_git
+        packer.helium_selectors.cache_clear()
+        paths = [f"components/store/{name}.cc" for name in ("new", "helium", "domsub", *(f"more{at}" for at in range(40)))]
+        with mock.patch.object(packer, "pinned_git", side_effect=git):
+            blocked = packer.step3_blockers(paths, self.checkouts, named=set())
+        self.assertEqual(sorted(blocked), ["components/store/helium.cc"])
+        self.assertIn("helium/patches/core/p.patch", blocked["components/store/helium.cc"])
+        self.assertEqual(len(asked), len(set(asked)))
+        self.assertLessEqual(len(asked), 3)
+
+    def test_another_helium_commit_is_read_for_itself(self):
+        path = "components/store/new.cc"
+        self.assertEqual(packer.helium_mentions(self.checkouts, path), [])
+        pathlib.Path(self.helium, "patches/core/later.patch").write_text(f"+++ b/{path}\n")
+        git = ["git", "-C", self.helium, "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-qm", "later"], check=True)
+        later = packer.git_head(self.helium)
+        self.assertEqual(packer.helium_mentions([(self.helium, later)], path), ["helium/patches/core/later.patch"])
+        self.assertEqual(packer.helium_mentions(self.checkouts, path), [])
+
     def test_a_patch_the_series_lists_under_any_name_still_names_its_file(self):
         pathlib.Path(self.helium, "patches/core/update.diff").write_text("+++ b/components/store/new.cc\n")
         subprocess.run(["git", "-C", self.helium, "-c", "user.email=t@t", "-c", "user.name=t", "add", "."], check=True)

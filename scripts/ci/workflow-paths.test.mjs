@@ -4686,7 +4686,7 @@ test("gpui.yml runs a main push only on its pull request paths and every release
   }
   for (const path of ["crates/ardia-app/src/probe.rs", "crates/ardia-mobile-sync/tests/vectors/crypto.json", "third_party/gpui/gpui/src/probe.rs", "Cargo.lock", ".github/workflows/gpui.yml", "scripts/linux/apt-install.sh", "scripts/linux/install.sh", "scripts/linux/package.py", "scripts/linux/linux_formats.py", "scripts/linux/rpm/ardia.repo", "scripts/windows/sign-update.mjs", "scripts/release/windows-feeds.sh"]) assert.ok(matched(triggers, path), `${path} starts gpui.yml`);
   for (const path of ["version.env", "apps/site/src/content/release-notes/0.0.0-nightly.1.md", "apps/phone/src/lib/probe.ts", "crates/ardia-mobile/src/lib.rs", "crates/ardia-mobile/resources/icon.png", "crates/ardia-mobile-store/src/lib.rs", "crates/ardia-uniffi-bindgen/src/main.rs", "scripts/linux/build-gpui.sh", "scripts/windows/make-installer.ps1", "scripts/windows/engine/accepted-patches.txt", "scripts/release/windows-installer.sh"]) assert.ok(!matched(triggers, path), `${path} leaves gpui.yml alone, and release preflight carries the run over`);
-  assert.ok(readFileSync(join(REPO, "scripts/gpui-checks.sh"), "utf8").includes("-- '*.rs' ':!packages/core-rs' ':!extras/plugins/pdf-viewer/engine' |"), "the fmt step leaves out only what gpui.yml leaves out");
+  assert.ok(readFileSync(join(REPO, "scripts/gpui-checks.sh"), "utf8").includes("check_format 2024 '*.rs' ':!packages/core-rs' ':!extras/plugins/pdf-viewer/engine' ;;"), "the fmt step leaves out only what gpui.yml leaves out");
   const mobileFormat = YAML.parse(workflow("mobile-core.yml")).jobs;
   const mobileFiles = Object.values(mobileFormat).flatMap((job) => job.steps ?? []).find((step) => step.name === "Format").run.match(/git ls-files -z (.+) \| xargs -0 rustfmt --edition 2024 --check --$/m)[1];
   const mobileTriggers = triggerPaths(workflow("mobile-core.yml"), "pull_request");
@@ -4857,7 +4857,7 @@ test("Rust sparse checkouts include each job's actions, build inputs and cross-p
       "scripts/windows/sign-update.mjs", "scripts/linux/package.py", "scripts/linux/update-verify.sh", "engine/ardiacore-linux/copies.tsv",
       "engine/ardiacore-linux/src/ardia/linux/ac_linux_sync_keys.cc", "engine/ardiacore-linux/src/ardia/linux/ac_linux_sync_keys.h",
       "engine/ardiacore-linux/src/ardia/linux/ac_linux_self_update_policy.h", "packages/sync/tests/fixtures/sync-vectors/expected.json",
-      "packages/sync/ios/Core/Wordlist.swift", "packages/phone/android/src/main/java/com/ardia/sync/core/Wordlist.kt"],
+      "packages/sync/ios/Core/Wordlist.swift", "packages/phone/android/src/main/java/com/ardia/sync/core/Wordlist.kt", "scripts/lib/rust-format.sh"],
     "core-linux-exports": [...keys, "packages/core-rs/tests/check_exports.py"],
     "core-linux-boringssl": ["packages/core-rs/tests/boringssl/check.sh"],
     "core-macos": ["scripts/ci/core-smoke.sh", "packages/import/ios/Core/NetscapeBookmarks.swift"],
@@ -6707,7 +6707,7 @@ test("rust.yml parallelizes checkouts, overlaps fmt with clippy, and narrows cor
   }
   const fmtClippy = jobs["core-linux"].steps.find((s) => s.name === "Format and Clippy");
   assert.ok(fmtClippy, "core-linux combines Format and Clippy");
-  assert.match(fmtClippy.run, /\{ cargo fmt --check && git ls-files -z 'tests\/boringssl\/\*\.rs' \| xargs -0 rustfmt --edition 2021 --check --; \} >"\$fmt_log" 2>&1 &/, "tests/boringssl is a workspace of its own, which cargo fmt never opens");
+  assert.match(fmtClippy.run, /^check_format "" '\*\.rs' ':!target' >"\$fmt_log" 2>&1 &$/m, "every Rust file in packages/core-rs is checked, also one cargo fmt never opens, but never what a restored cache built: this job has no .gitignore");
   assert.match(fmtClippy.run, /cargo clippy --locked --all-targets --all-features -- -D warnings \|\| clippy_rc=\$\?/);
   assert.match(fmtClippy.run, /\[ "\$fmt_rc" -eq 0 \] \|\| exit "\$fmt_rc"/);
   assert.match(fmtClippy.run, /\[ "\$clippy_rc" -eq 0 \] \|\| exit "\$clippy_rc"/);

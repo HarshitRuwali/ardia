@@ -13,6 +13,7 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 . "$root/scripts/lib/runtime-shaders.sh"
+. "$root/scripts/lib/rust-format.sh"
 
 clippy=1
 fmt=1
@@ -62,17 +63,18 @@ fmt_check() {
   local status=0
   rustfmt --edition 2024 --check -- "$@" >"$scratch/fmt-output" 2>&1 || status=$?
   cat "$scratch/fmt-output"
-  sed -n 's|^Diff in \(.*\):[0-9]*:$|\1|p' "$scratch/fmt-output" | sed "s|^$root/||" | sort -u >"$fmt_failed"
+  sed -n 's|^Diff in \(.*\):[0-9]*:$|\1|p' "$scratch/fmt-output" | without_root "$root" | sort -u >"$fmt_failed"
   mv "$scratch/fmt-stamp-next" "$fmt_stamp"
   return $status
 }
 
 if [ "$fmt" -eq 1 ]; then
   if [ "$all_files" -eq 1 ]; then
-    git ls-files --cached --others --exclude-standard -- 'crates/*.rs' 'third_party/*.rs' >"$scratch/fmt-files"
+    git ls-files -z --cached --others --exclude-standard -- 'crates/*.rs' 'third_party/*.rs'
   else
-    { git diff --name-only HEAD -- 'crates/*.rs' 'third_party/*.rs'; git ls-files --others --exclude-standard -- 'crates/*.rs' 'third_party/*.rs'; } | sort -u >"$scratch/fmt-files"
-  fi
+    git diff -z --name-only HEAD -- 'crates/*.rs' 'third_party/*.rs'
+    git ls-files -z --others --exclude-standard -- 'crates/*.rs' 'third_party/*.rs'
+  fi | tr '\0' '\n' | sort -u >"$scratch/fmt-files"
   : >"$scratch/fmt-wanted"
   while IFS= read -r file; do
     [ -f "$file" ] || continue
