@@ -6164,6 +6164,23 @@ test("engine-series.yml uses blobless sparse checkout, main-only cache save, and
   assert.equal(conv.filter, "blob:none");
 });
 
+test("every series-base cache key changes with every table the engine series check downloads from (#17932)", (t) => {
+  const folder = "~/.cache/ardia/series-base";
+  const tables = readdirSync(new URL("../engine/", import.meta.url)).filter((name) => /^series-.*\.tsv$/.test(name)).map((name) => `scripts/engine/${name}`);
+  assert.ok(tables.includes("scripts/engine/series-extensions.tsv") && tables.includes("scripts/engine/series-bases.tsv"));
+  const cached = readdirSync(new URL("../../.github/workflows/", import.meta.url)).filter((name) => name.endsWith(".yml")).flatMap((name) =>
+    Object.values(YAML.parse(workflow(name)).jobs ?? {}).flatMap(({ steps = [] }) =>
+      steps.filter((step) => step.uses?.startsWith("actions/cache") && String(step.with?.path).includes(folder)).map((step) => ({ name, step, steps }))));
+  assert.ok(cached.length >= 2, "engine-series.yml restores and saves the cache");
+  for (const { name, step, steps } of cached) {
+    const hashed = [...(step.with.key.match(/hashFiles\(([^)]*)\)/)?.[1] ?? "").matchAll(/'([^']+)'/g)].map((match) => match[1]);
+    assert.deepEqual(tables.filter((table) => !hashed.includes(table)), [], `${name}: a file pinned in a table that the key leaves out is downloaded again on every run`);
+    const checkout = steps.find((other) => other.uses?.startsWith("actions/checkout@")).with;
+    assert.deepEqual(sparseSelection(t, () => checkout)(name, hashed), hashed, `${name}: hashFiles skips a file that isn't checked out`);
+    if (!step.uses.startsWith("actions/cache/save@")) assert.equal(step.with["restore-keys"], "series-base-", `${name}: a new key starts from the newest files`);
+  }
+});
+
 test("Linux dev packages default to compile-only while agent-check opts into runtime packages", (t) => {
   const script = repoFile("scripts/ci/gpui-linux-dev-packages.sh");
   assert.match(script, /--runtime\)/);

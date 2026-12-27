@@ -41,6 +41,12 @@ pub enum FloatingWindowKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrimaryModifier {
+    Command,
+    Control,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PlatformCapabilities(Platform);
 
 impl PlatformCapabilities {
@@ -180,6 +186,65 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
+    pub const fn native_glass_switches(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn renames_hidden_groups_in_a_sheet(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn primary_modifier(self) -> PrimaryModifier {
+        match self.0 {
+            Platform::Mac => PrimaryModifier::Command,
+            Platform::Windows | Platform::Linux => PrimaryModifier::Control,
+        }
+    }
+
+    pub const fn keyboard_layout_lists_shifted_symbols(self) -> bool {
+        !self.0.is_mac()
+    }
+
+    pub const fn reserves_menu_shortcuts_from_pages(self) -> bool {
+        !self.0.is_mac()
+    }
+
+    pub const fn menu_handles_quit(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn reserves_switcher_chords_from_pages(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn option_types_characters(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn command_return_opens_a_new_tab(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn option_return_opens_a_new_tab(self) -> bool {
+        !self.0.is_mac()
+    }
+
+    pub const fn alternate_submit_is_control_return(self) -> bool {
+        !self.0.is_mac()
+    }
+
+    pub const fn prepares_updates_early(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn video_upscaling(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn app_menu_button(self) -> bool {
+        !self.0.is_mac()
+    }
+
     pub const fn keeps_windows_on_top(self, wayland: bool) -> bool {
         match self.0 {
             Platform::Mac | Platform::Windows => true,
@@ -298,6 +363,24 @@ mod tests {
         assert!(mac.capabilities.mac_text_field_keys());
         assert!(mac.capabilities.copies_recovery_kit());
         assert!(mac.capabilities.shares_recovery_kit());
+        assert!(mac.capabilities.native_glass_switches());
+        assert!(mac.capabilities.renames_hidden_groups_in_a_sheet());
+        assert_eq!(
+            mac.capabilities.primary_modifier(),
+            PrimaryModifier::Command
+        );
+        assert!(!mac.capabilities.keyboard_layout_lists_shifted_symbols());
+        assert!(!mac.capabilities.reserves_menu_shortcuts_from_pages());
+        assert!(mac.capabilities.menu_handles_quit());
+        assert!(mac.capabilities.reserves_switcher_chords_from_pages());
+        assert!(mac.capabilities.option_types_characters());
+        assert!(!mac.capabilities.app_handles_undo_redo());
+        assert!(mac.capabilities.command_return_opens_a_new_tab());
+        assert!(!mac.capabilities.option_return_opens_a_new_tab());
+        assert!(!mac.capabilities.alternate_submit_is_control_return());
+        assert!(mac.capabilities.prepares_updates_early());
+        assert!(mac.capabilities.video_upscaling());
+        assert!(!mac.capabilities.app_menu_button());
         assert!(mac.capabilities.keeps_windows_on_top(false));
         assert!(mac.capabilities.keeps_windows_on_top(true));
         assert_eq!(mac.chrome.chrome_background, ChromeBackground::LiquidGlass);
@@ -338,6 +421,24 @@ mod tests {
         assert!(!windows.capabilities.mac_text_field_keys());
         assert!(windows.capabilities.copies_recovery_kit());
         assert!(!windows.capabilities.shares_recovery_kit());
+        assert!(!windows.capabilities.native_glass_switches());
+        assert!(!windows.capabilities.renames_hidden_groups_in_a_sheet());
+        assert_eq!(
+            windows.capabilities.primary_modifier(),
+            PrimaryModifier::Control
+        );
+        assert!(windows.capabilities.keyboard_layout_lists_shifted_symbols());
+        assert!(windows.capabilities.reserves_menu_shortcuts_from_pages());
+        assert!(!windows.capabilities.menu_handles_quit());
+        assert!(!windows.capabilities.reserves_switcher_chords_from_pages());
+        assert!(!windows.capabilities.option_types_characters());
+        assert!(windows.capabilities.app_handles_undo_redo());
+        assert!(!windows.capabilities.command_return_opens_a_new_tab());
+        assert!(windows.capabilities.option_return_opens_a_new_tab());
+        assert!(windows.capabilities.alternate_submit_is_control_return());
+        assert!(!windows.capabilities.prepares_updates_early());
+        assert!(!windows.capabilities.video_upscaling());
+        assert!(windows.capabilities.app_menu_button());
         assert!(windows.capabilities.keeps_windows_on_top(false));
         assert!(windows.capabilities.keeps_windows_on_top(true));
         assert!(windows.capabilities.app_saves_frames());
@@ -379,6 +480,24 @@ mod tests {
         assert!(!linux.capabilities.mac_text_field_keys());
         assert!(!linux.capabilities.copies_recovery_kit());
         assert!(!linux.capabilities.shares_recovery_kit());
+        assert!(!linux.capabilities.native_glass_switches());
+        assert!(!linux.capabilities.renames_hidden_groups_in_a_sheet());
+        assert_eq!(
+            linux.capabilities.primary_modifier(),
+            PrimaryModifier::Control
+        );
+        assert!(linux.capabilities.keyboard_layout_lists_shifted_symbols());
+        assert!(linux.capabilities.reserves_menu_shortcuts_from_pages());
+        assert!(!linux.capabilities.menu_handles_quit());
+        assert!(!linux.capabilities.reserves_switcher_chords_from_pages());
+        assert!(!linux.capabilities.option_types_characters());
+        assert!(linux.capabilities.app_handles_undo_redo());
+        assert!(!linux.capabilities.command_return_opens_a_new_tab());
+        assert!(linux.capabilities.option_return_opens_a_new_tab());
+        assert!(linux.capabilities.alternate_submit_is_control_return());
+        assert!(!linux.capabilities.prepares_updates_early());
+        assert!(!linux.capabilities.video_upscaling());
+        assert!(linux.capabilities.app_menu_button());
         assert!(linux.capabilities.keeps_windows_on_top(false));
         assert!(!linux.capabilities.keeps_windows_on_top(true));
         assert!(linux.capabilities.app_saves_frames());

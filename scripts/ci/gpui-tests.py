@@ -1750,19 +1750,24 @@ def heartbeat(interval=HEARTBEAT_SECONDS, clock=time.monotonic):
     stop = threading.Event()
 
     def beat():
-        while not stop.wait(interval):
-            with ACTIVE_PROCESSES_LOCK:
-                running = list(RUNNING.values())
-            for line in heartbeat_lines(running, clock(), interval):
-                print(line, flush=True)
+        try:
+            while not stop.wait(interval):
+                with ACTIVE_PROCESSES_LOCK:
+                    running = list(RUNNING.values())
+                for line in heartbeat_lines(running, clock(), interval):
+                    print(line, flush=True)
+        except Exception:
+            sys.excepthook(*sys.exc_info())
 
-    thread = threading.Thread(target=beat, name="gpui-tests-heartbeat", daemon=True)
-    thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join(timeout=1)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpui-tests-heartbeat") as pool:
+        beating = None
+        try:
+            beating = pool.submit(beat)
+            yield
+        finally:
+            stop.set()
+            if beating is not None:
+                wait_until_done(beating)
 
 
 def stop_active_processes():
@@ -2466,9 +2471,13 @@ def run_doctests(pkg_flags, packages, *, root=REPO, focused=False):
     return sum(row[0] for row in doc_results), sum(row[2] for row in doc_results)
 
 
-def wait_for_result(future):
+def wait_until_done(future):
     while not future.done():
         concurrent.futures.wait([future], timeout=SIGNAL_CHECK_SECONDS)
+
+
+def wait_for_result(future):
+    wait_until_done(future)
     return future.result(timeout=0)
 
 
@@ -2937,21 +2946,22 @@ def run_libtest_jobs(jobs, *, workers, race_limit, race_first=True, run_job=None
                 cancelled.set()
             stop_active_processes()
 
-    threads = [threading.Thread(target=work, args=(lane,)) for lane in [None] * workers + list(reserved_lanes)]
-    threads += [threading.Thread(target=work, kwargs={"waiting": True}) for _ in range(queue.waiting_lanes)]
-    for thread in threads:
-        thread.start()
-    try:
-        for thread in threads:
-            join_thread(thread)
-    except KeyboardInterrupt:
-        with queue.ready:
-            queue.pending.clear()
-            queue.ready.notify_all()
-        stop_active_processes()
-        for thread in threads:
-            join_thread(thread)
-        raise
+    lanes = [(lane, False) for lane in [None] * workers + list(reserved_lanes)] + [(None, True)] * queue.waiting_lanes
+    futures = []
+    with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        try:
+            for lane, waiting in lanes:
+                futures.append(pool.submit(work, lane, waiting))
+            for future in futures:
+                wait_until_done(future)
+        except KeyboardInterrupt:
+            with queue.ready:
+                queue.pending.clear()
+                queue.ready.notify_all()
+            stop_active_processes()
+            for future in futures:
+                wait_until_done(future)
+            raise
     if queue.failures:
         raise ValueError("\n".join(queue.failures))
     return queue.passed

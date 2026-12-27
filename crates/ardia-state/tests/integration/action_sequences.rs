@@ -1542,10 +1542,10 @@ fn missing_top_apps(s: &BrowserState) -> BTreeSet<(ProfileId, String)> {
 #[test]
 fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
     let mut runner = TestRunner::deterministic();
-    let step = (op(), any::<u8>(), any::<u8>(), 0u8..8);
+    let step = (op(), any::<u8>(), any::<u8>(), 0u8..10);
     let sequences = proptest::collection::vec(step, 1..60);
     let mut checked = 0;
-    for n in 0..450 {
+    for n in 0..600 {
         let steps = sequences.new_tree(&mut runner).expect("steps").current();
         let mut w = sharing_top_apps(2 + n % 2);
         let away = w.create_profile("Away");
@@ -1582,7 +1582,29 @@ fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
             };
             let first = shown.filter(is_tile).take(1).cloned().collect();
             let tile = brought.map_or(first, |tab| vec![tab]);
-            let action = if *kind == 7 {
+            let shows_target = w.state.windows[&window].profile_id == profile;
+            let drops = *kind > 7 && shows_target;
+            let from_another = |id: &&TabId| {
+                let tab = &w.state.tabs[*id];
+                tab.profile_id != profile && tab.pin.as_ref().is_some_and(TabPin::is_tile)
+            };
+            let listed = w.state.windows[&window].tab_ids.iter();
+            let dragged = listed.filter(from_another).take(1).cloned().collect();
+            let action = if drops {
+                let lane = if *kind == 8 {
+                    ProfileLane::Row
+                } else {
+                    ProfileLane::List(None)
+                };
+                Action::DropTabsInProfile {
+                    tabs: dragged,
+                    profile,
+                    before: None,
+                    lane,
+                }
+            } else if *kind > 7 {
+                continue;
+            } else if *kind == 7 {
                 Action::CloseWindow { window }
             } else if *kind == 0 {
                 Action::SwitchProfile { window, profile }
@@ -1613,7 +1635,11 @@ fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
             if w.try_act(action.clone()).is_err() {
                 continue;
             }
+            check_invariants(&w.state);
             checked += 1;
+            if drops {
+                continue;
+            }
             let moves = (3..7).contains(kind);
             if moves && !leads_to_a_sharing_profile {
                 continue;
