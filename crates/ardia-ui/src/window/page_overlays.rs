@@ -2572,12 +2572,12 @@ mod tests {
     fn a_link_file_that_is_a_pipe_or_a_folder_is_refused_without_waiting() {
         let dir = scratch_dir("pipe-drop");
         let pipe = dir.join("Pipe.webloc");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&pipe)
-                .status()
-                .unwrap()
-                .success()
+        let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(
+            unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
         );
         let folder = dir.join("Folder.url");
         std::fs::create_dir(&folder).unwrap();

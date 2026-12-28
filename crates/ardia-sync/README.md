@@ -52,3 +52,30 @@ What stays:
 - If a person goes on in a left-over shared tab and pins it, the old page can stay as an extra tab: if another computer has the
   tab awake, after a restart, or if sync was turned off and on just before.
 - If an earlier left-over tab was cleaned up on only one computer, a shared tab can become two (#18731).
+
+## A page visited at two addresses
+
+The history lists `docs`, `docs/` and `docs#part` as one entry, but each address has a record of its own in sync (#18490).
+`adapters/history.rs` and `adapters/history/extract.rs` keep them from deleting each other:
+
+- When an entry moves to another address, sync sends the new address and the deletion of the old one together. That deletion's
+  stamp is right after the version it replaces (`Extraction::replacing`), so any newer visit to the old address wins. A page that
+  a person deleted keeps the time of the sync, and so does an address whose version is older than 15 days. Otherwise its deletion
+  would be cleaned up too soon.
+- While two addresses of an entry are live, neither is deleted. A leftover record goes away with the page or when it gets too old.
+- An address that was deleted doesn't remove the entry while another one is live. The browser engine keeps its visits, too: when
+  the engine reports a deleted address, the app drops the whole entry. Once the last address goes, the engine deletes all of them.
+  That includes the one with or without the last slash, for which there may be no record any more.
+- All addresses of a page go to the engine in one delete call, even if that makes the call longer than usual. When a call fails,
+  the next sync only asks for pages that are still in history (#18739). For the same reason, Recently Closed and typed redirects are cleaned after the
+  calls even if one failed.
+- A moved address leaves Recently Closed and typed redirects alone. A deleted one is forgotten in both (#18703). It was a move if the live address came from the
+  same device and still has a visit of the old one.
+- Of two live addresses, the one with the older last visit is listed. Versions before this rule do the same, so an old and a new
+  version agree.
+
+`same_page_tests.rs` tries every order of up to five visits, deletions and syncs on two devices, also with one on the old version
+(`before_18490.rs`), and compares them with two old ones. It checks the history list, not the engine's own rows. `SAME_PAGE_STEPS=6` takes half a minute.
+
+What stays, only with six steps and a deletion: next to a device with the old version, 5 of about 600,000 orders lose a visit that
+two old ones keep. In a few orders deleted visits come back, for the same reason as at one address (#18476).

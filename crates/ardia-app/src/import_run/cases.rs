@@ -855,6 +855,7 @@ fn reimporting_arcs_archive_with_fractional_times_adds_nothing_new() {
         spaces: &spaces,
         named: &named,
         fallback: target,
+        picked: None,
     };
     assert_eq!(app.import_arc_archive(&archive, &homes).tabs, 1);
     let again = app.import_arc_archive(&archive, &homes);

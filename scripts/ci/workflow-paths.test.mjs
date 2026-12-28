@@ -257,12 +257,17 @@ test("Linux engine fixtures scope a pull request's run to the modules it reaches
   const paths = checkout.with["sparse-checkout"].trim().split("\n");
   for (const path of [".github/workflows", "scripts/ci", ...SUITES]) assert.ok(paths.includes(path), path);
   const matrix = jobs.scope.steps.find((step) => step.id === "shards");
+  assert.equal(matrix.env.ENGINE, "${{ steps.scope.outputs.engine }}");
   const dir = mkdtempSync(join(tmpdir(), "linux-matrix-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [label, env, expected] of [
     ["scoped-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "test_cast.py", LABELS: "[]" }, [1]],
-    ["unscoped-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: "[]" }, []],
-    ["land-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["land"]' }, [1, 2, 3, 4, 5]],
+    ["unscoped-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "false", LABELS: "[]" }, []],
+    ["unanswered-scope-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "", LABELS: "[]" }, [1, 2, 3, 4, 5]],
+    ["engine-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "true", LABELS: "[]" }, [1, 2, 3, 4, 5]],
+    ["scoped-engine-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "test_cast.py", ENGINE: "true", LABELS: "[]" }, [1]],
+    ["other-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "false", LABELS: '["true ","landing"]' }, []],
+    ["land-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "false", LABELS: '["land"]' }, [1, 2, 3, 4, 5]],
     ["push", { GITHUB_EVENT_NAME: "push", ONLY: "", LABELS: "[]" }, [1, 2, 3, 4, 5]],
   ]) {
     const output = join(dir, `shards-${label}`);
@@ -325,7 +330,7 @@ test("Tier 3 low-catch workflows gate routine PRs to land/full-ci while keeping 
   };
   const shardsRun = fixturesDoc.jobs.scope.steps.find((step) => step.id === "shards").run;
   const runShards = (env) => runStep(shardsRun, env);
-  assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["bug"]' }), "shards=[]");
+  assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "false", LABELS: '["bug"]' }), "shards=[]");
   assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["land"]' }), "shards=[1,2,3,4,5]");
   assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["full-ci"]' }), "shards=[1,2,3,4,5]");
   assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "test_cast.py", LABELS: '["bug"]' }), "shards=[1]");
@@ -3720,14 +3725,19 @@ test("desktop builds expand sources during setup and join before reusing timesta
   }
 });
 
-test("Windows starts Peek after smoke navigation, joins both processes and reports both failures", (t) => {
+test("Windows starts Peek after smoke navigation, then checks the unmarked package, and reports every failure", (t) => {
   const { jobs } = YAML.parse(workflow("windows.yml"));
   const smoke = (job) => jobs[job].steps.find((step) => step.name === "Smoke test and Peek clicks");
   const { run } = smoke("gpui-x64-smoke");
   assert.equal(smoke("gpui-x64-build").run, run);
+  for (const job of ["gpui-x64-build", "gpui-x64-smoke"]) {
+    const kept = jobs[job].steps.find((step) => step.with?.name === "smoke-gpui-windows-${{ env.SLUG }}");
+    assert.match(kept.if, /always\(\)/);
+    for (const folder of ["smoke-gpui", "smoke-gpui-unmarked"]) assert.ok(kept.with.path.includes(`/${folder}/content-blocker.json\n`), `${job} ${folder}`);
+  }
   const script = repoFile("scripts/windows/smoke-gpui.ps1");
   assert.match(script, /ARDIA_BACKGROUND"\] = "1"[\s\S]*if \(-not \$loadedTab\)[\s\S]*WriteAllText\(\$ReadyFile[\s\S]*& node @featureArgs/);
-  for (const [smokeCode, peekCode] of [[0, 0], [0, 42], [17, 0], [17, 42]]) {
+  for (const [smokeCode, peekCode, unmarkedCode] of [[0, 0, 0], [0, 42, 0], [17, 0, 0], [17, 42, 0], [0, 0, 5]]) {
     const dir = mkdtempSync(join(tmpdir(), "windows smoke "));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const summary = join(dir, "summary");
@@ -3735,6 +3745,12 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
       pwsh() {
         [[ $4 == -App && $6 == -Out ]] || return 88
         mkdir -p "$7"
+        if [[ $7 == */smoke-gpui-unmarked ]]; then
+          [[ $3 == scripts/windows/smoke-gpui.ps1 && $8 == -ExpectedVersion && $9 == 1.2.3 && \${10} == -NoFeatures && $# == 10 ]] || return 93
+          echo unmarked > "$7/smoke-gpui.md"
+          echo "unmarked ran"
+          return "$UNMARKED_CODE"
+        fi
         name=\${7##*/}
         echo "$name" > "$7/$name.md"
         if [[ $3 == scripts/windows/smoke-gpui.ps1 ]]; then
@@ -3755,12 +3771,14 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
     `;
     const result = spawnSync("bash", ["-c", stub + run], {
       encoding: "utf8", cwd: dir, timeout: 10000,
-      env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "1.2.3", SMOKE_CODE: smokeCode, PEEK_CODE: peekCode },
+      env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "1.2.3", SMOKE_CODE: smokeCode, PEEK_CODE: peekCode, UNMARKED_CODE: unmarkedCode },
     });
-    assert.equal(result.status, smokeCode || peekCode ? 1 : 0, result.error?.message ?? result.stdout + result.stderr);
+    assert.equal(result.status, smokeCode || peekCode || unmarkedCode ? 1 : 0, result.error?.message ?? result.stdout + result.stderr);
     assert.ok(result.stdout.includes(`smoke-gpui (exit ${smokeCode})`), result.stdout);
     assert.ok(result.stdout.includes(`peek-clicks (exit ${peekCode})`), result.stdout);
-    assert.equal(readFileSync(summary, "utf8"), "smoke-gpui\npeek-clicks\n");
+    assert.ok(result.stdout.indexOf("unmarked ran") > result.stdout.indexOf("peek-clicks (exit"), result.stdout);
+    assert.equal(result.stdout.includes("::error::smoke-gpui-unmarked exited with status 5"), unmarkedCode === 5, result.stdout);
+    assert.equal(readFileSync(summary, "utf8"), "smoke-gpui\npeek-clicks\nunmarked\n");
   }
 });
 

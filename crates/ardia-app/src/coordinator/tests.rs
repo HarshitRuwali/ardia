@@ -529,7 +529,7 @@ fn background_tab(app: &AppCoordinator, window: &WindowId, url: &str) -> TabId {
     .unwrap()
 }
 
-fn setup_rejected_update(with_copy: bool) -> tempfile::TempDir {
+pub(super) fn setup_rejected_update(with_copy: bool) -> tempfile::TempDir {
     let caches = tempfile::tempdir().unwrap();
     if with_copy {
         let copy = caches.path().join("abc").join("Ardia.app");

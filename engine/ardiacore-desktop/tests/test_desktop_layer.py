@@ -14,7 +14,8 @@ DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
-                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
+                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_requests.h',
+                    'ac_desktop_extension_view.h',
                     'ac_desktop_extension_windows.h', 'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_swipe_back.h', 'ac_desktop_tab_observer.h',
@@ -3857,6 +3858,15 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('args.FindInt("pinned")', self.host)
         self.assertIn('found->second.state, active, pinned,', self.host)
 
+    def test_a_popup_is_never_opened_in_a_window_that_was_not_asked_for(self):
+        start = self.patch.index('ActionOpenPopupFunction::Run() {')
+        popup = self.patch[start:self.patch.index('\ndiff --git ', start)]
+        self.assertRegex(
+            popup,
+            r'GetWindowIdOfTab\(\s*\+?\s*active_tab->GetContents\(\)\) != window_id\) \{\n'
+            r'\+      return RespondNow\(Error\(kOpenPopupInactiveWindow\)\);',
+        )
+
     def test_the_first_tab_of_an_empty_window_gets_its_own_page(self):
         create = patch_function(self.patch, 'ExtensionFunction::ResponseAction TabsCreateFunction::Run() {')
         self.assertRegex(create, r'if \(!browser\) \{\n\+    browser = ardia_app_windows::OpenEmptyWindowAnchor\(')
@@ -4348,6 +4358,37 @@ class MediaPolicyTests(unittest.TestCase):
             for platform in ('linux', 'windows', 'linux-video-reports', 'inline-frames', 'linux-app-host-tab-call'):
                 with self.subTest(platform=platform):
                     subprocess.run([str(binary), platform], check=True, timeout=60)
+
+    def test_the_card_gets_the_volume_of_the_player_you_hear_in_every_order(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-player-volume-') as scratch:
+            binary = pathlib.Path(scratch, 'player_volume')
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                            str(ROOT / 'tests/player_volume_test.cc'), '-o', str(binary)], check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_every_change_of_a_players_volume_reaches_the_app(self):
+        name = 'chromium-media-volume-to-app.patch'
+        self.assertIn(f'chromium {name} linux,win', (REPO / 'engine/patches/series').read_text().splitlines())
+        hunks = re.split(r'^@@.*$', (REPO / 'engine/patches' / name).read_text(), flags=re.M)
+        reports = [hunk for hunk in hunks if re.search(r'^\+ +ArdiaReportVolume\(\);$', hunk, re.M)]
+        self.assertEqual(len(reports), 3)
+        for place, times in (('web_media_player_->SetVolume(EffectiveMediaVolume());', 2), ('AddMediaPlayerObserverAndPassReceiver()', 1)):
+            self.assertEqual(sum(place in hunk for hunk in reports), times, place)
+        observer = (DESKTOP / 'ac_desktop_tab_observer.cc').read_text()
+        self.assertIn('content::g_ardia_media_volume = &DesktopTabObserver::NoteMediaVolume;', observer)
+
+        def body(name):
+            start = observer.index(f'void DesktopTabObserver::{name}(')
+            return observer[start:observer.index('\n}\n', start)]
+
+        for event in ('NoteMediaVolume', 'MediaStartedPlaying', 'MediaStoppedPlaying', 'MediaMetadataChanged', 'MediaDestroyed'):
+            self.assertIn('ReportVolumeSoon();', body(event), event)
+        self.assertIn('media_session_sample_.volume = player_volumes_.Heard();', body('UpdateNowPlaying'))
+        self.assertIn('volume_timer_.Stop();', body('WebContentsDestroyed'))
+        app = (REPO / 'crates/ardia-ui/src/media/session.rs').read_text()
+        self.assertIn('payload.Set("volume", ', body('EmitNowPlaying'))
+        self.assertIn('fields.get("volume")', app)
+        self.assertNotIn('endless', observer)
 
     def test_playback_rate_bounds_and_script_builder(self):
         compiler = os.environ.get('CXX', 'c++')

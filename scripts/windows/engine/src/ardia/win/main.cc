@@ -15,6 +15,7 @@
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_launch_links.h"
+#include "ardia/desktop/ac_desktop_launch_policy.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
 #include "ardia/linux/ac_linux_close_hooks.h"
@@ -351,6 +352,14 @@ void DecideTestGate(base::CommandLine* command_line) {
   }
 }
 
+void KeepCoveredPagesDrawing(base::CommandLine* command_line) {
+  if (!launch_features::InstanceFlag(
+          base::WideToUTF8(Environment(L"ARDIA_INSTANCE")), "allowOcclusion")) {
+    command_line->AppendSwitch(
+        switches::kDisableBackgroundingOccludedWindowsForTesting);
+  }
+}
+
 void AddLaunchSwitches(base::CommandLine* command_line) {
   command_line->AppendSwitch(switches::kNoStartupWindow);
   command_line->AppendSwitch(switches::kNoFirstRun);
@@ -361,7 +370,7 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
     command_line->AppendSwitchASCII(switches::kProfileDirectory, "Default");
   }
   AddFeatures(command_line, switches::kDisableFeatures,
-              "CalculateNativeWinOcclusion,SettingsGlowupJourneys");
+              "SettingsGlowupJourneys");
   AddDefaultDisabledFeatures(command_line,
                              ardia_win::launch_features::kFrozenTabMemoryPoll);
   AddDefaultDisabledFeatures(command_line,
@@ -377,6 +386,7 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
                             ardia_win::launch_features::kCanvas2dDeferredFlush);
   AddDefaultEnabledFeatures(command_line,
                             ardia_win::launch_features::kRustParsers);
+  ardia::desktop_launch::Apply(command_line, AddDefaultDisabledFeatures);
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   std::wstring data_dir = Environment(L"ARDIA_DATA_DIR");
   while (!data_dir.empty() &&
@@ -390,6 +400,7 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
   }
   if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
+    KeepCoveredPagesDrawing(command_line);
     command_line->AppendSwitch(switches::kMuteAudio);
     command_line->AppendSwitch(switches::kUseFakeDeviceForMediaStream);
   }
@@ -983,8 +994,6 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
   command_line->AppendSwitch(switches::kNoFirstRun);
   command_line->AppendSwitch(switches::kNoDefaultBrowserCheck);
   command_line->AppendSwitch(switches::kHideCrashRestoreBubble);
-  AddFeatures(command_line, switches::kDisableFeatures,
-              "CalculateNativeWinOcclusion");
   AddDefaultDisabledFeatures(command_line,
                              ardia_win::launch_features::kFrozenTabMemoryPoll);
   AddDefaultDisabledFeatures(command_line,
@@ -999,9 +1008,11 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
                             ardia_win::launch_features::kCanvas2dDeferredFlush);
   AddDefaultEnabledFeatures(command_line,
                             ardia_win::launch_features::kRustParsers);
+  ardia::desktop_launch::Apply(command_line, AddDefaultDisabledFeatures);
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
+    KeepCoveredPagesDrawing(command_line);
     command_line->AppendSwitch(switches::kMuteAudio);
   }
   g_ardia_win_add_main_parts = &AddWebUIMainParts;

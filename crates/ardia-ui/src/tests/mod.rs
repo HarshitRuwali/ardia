@@ -200,6 +200,7 @@ mod sidebar_scrolling;
 mod site;
 mod site_engines;
 mod sleeping_titles;
+mod slider_set_text;
 mod slider_set_value;
 mod space_colour;
 mod space_swipe_top_apps;
