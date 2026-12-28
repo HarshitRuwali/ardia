@@ -227,7 +227,7 @@ fn merge_delta(
 
 #[cfg(test)]
 thread_local! {
-    static HELD_WORK: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static HELD_WORK: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
 }
 
 pub(crate) async fn history_worker<T: Send + 'static>(
@@ -491,6 +491,26 @@ impl AppCoordinator {
         self.wake();
     }
 
+    pub(crate) fn forget_visits_between(
+        &self,
+        profile: &ProfileId,
+        since: Option<ardia_state::Millis>,
+        until: ardia_state::Millis,
+    ) {
+        let state = self.store.snapshot();
+        let engine = state.engine_profile(profile);
+        self.bridge
+            .lock()
+            .history_loaded
+            .retain(|owner, _| state.engine_profile(owner) != engine);
+        self.dispatch_quietly(Action::ClearHistory {
+            profile: profile.clone(),
+            since,
+            until,
+        });
+        self.wake();
+    }
+
     pub(crate) fn load_engine_history(&self) {
         let state = self.store.snapshot();
         for profile in state.profile_order.iter() {
@@ -579,6 +599,11 @@ impl AppCoordinator {
                     deleted.extend(urls.iter().copied().map(str::to_owned));
                 }
             }
+        }
+        if reload {
+            let engines = owners.iter().map(|profile| state.engine_profile(profile));
+            self.store
+                .commit_histories(|histories| engines.for_each(|engine| histories.wiped(engine)));
         }
         if urls.is_empty() {
             return;
@@ -900,6 +925,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wipe_inside_chromium_leaves_nothing_to_save_for_the_next_launch() {
+        let (app, profile, _) = history_app();
+        let mut history = History::default();
+        history.record_visit("https://gone.example/", "", None, 10);
+        app.store
+            .commit_histories(|histories| histories.load(String::new(), Arc::new(history)));
+        app.engine_history_changed(&ServiceEvent {
+            topic: "history.changed".into(),
+            profile: Some("Default".into()),
+            off_the_record: false,
+            payload: json!({"changes":[{"kind":"deleted","all":true}]}),
+        });
+        let state = app.store.snapshot();
+        assert!(state.engine_profile(&profile).is_empty());
+        assert!(state.history.settled("").unwrap().is_empty());
+        assert!(!app.history_ready(&profile));
+    }
+
+    #[test]
     fn mixed_deletions_keep_other_profiles_and_invalidate_only_the_named_load() {
         let (app, profile, other) = history_app();
         let mut history = History::default();
@@ -929,7 +973,7 @@ mod tests {
             ]}),
         });
         let state = app.store.snapshot();
-        assert_eq!(app.store.revision() - revision, 1);
+        assert_eq!(app.store.revision() - revision, 2);
         assert!(!app.history_ready(&profile));
         assert!(app.history_ready(&other));
         assert_eq!(state.history_of(&other).unwrap().len(), 3);

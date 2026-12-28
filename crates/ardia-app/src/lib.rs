@@ -141,6 +141,7 @@ pub mod menu_tracking;
 pub mod middle_click_autoscroll;
 pub mod mouse_gestures;
 pub mod mouse_shortcuts;
+pub(crate) mod moved_pages;
 #[cfg(unix)]
 pub use platform::messaging as native_messaging;
 pub mod native_messaging_probe;
@@ -151,6 +152,7 @@ pub mod new_tab_links;
 pub mod new_tab_pages;
 pub mod notifications;
 pub mod ntp_extras;
+mod omnibox_cache;
 pub mod onboarding_doc;
 pub mod onboarding_launch;
 pub use ardia_import_readers::opened_file;
@@ -203,6 +205,7 @@ pub mod prompts;
 mod quote_link;
 #[cfg(test)]
 mod race_lab;
+mod random;
 pub mod reader;
 pub mod reconcile;
 pub mod recorder;

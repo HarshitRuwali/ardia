@@ -25,13 +25,20 @@ GitHub's five Macs are left to these jobs, which `GITHUB_MAC_JOBS` in `scripts/c
 - `ios-release.yml` `upload` and `engine-pgo.yml` `train` for Mac engines.
 - `macos-scripts.yml` `test`, a few minutes on a pull request that changes a Mac-only script test or a script it names
   (#10104). A free Linux job decides first, so other pull requests take no Mac.
+- `mac-keyboard.yml` `test`, about ten minutes on a pull request that changes keyboard or activation code in Ardia's Mac windows (#18152).
+  Its tests ask macOS which window has the keyboard. On Blacksmith's macOS 27 Macs a test app can't come to the front, so
+  no window has it there. A free Linux job looks at the changed lines first, so other changes to those files take no Mac.
 
 ## When a release needs the machines
 
 GitHub starts waiting jobs oldest first and has no priorities. `scripts/agent/ci-lane release --minutes 90 --reason "nightly 2"`
 holds CI for a release, and `scripts/agent/ci-lane normal` gives it back. A hold always ends by itself, after four hours at
 most. `scripts/release/nightly.mjs` does both for the builds it starts. `scripts/agent/run` waits for it before a CI run; the release's own runs set `ARDIA_CI_LANE=release`. Pull request
-workflows don't obey it yet (#13659). The switch is a file on the `ci-lane` branch, read through git, so it costs no API quota.
+workflows don't obey it yet (#13659).
+Start any other workflow by hand with `scripts/agent/start-workflow <workflow>.yml --ref <branch>`, which waits for the
+hold and then runs `gh workflow run` with the same arguments (#18780). Plain `gh workflow run` skips the hold, so only a
+release's own workflows (`release.yml`, `arch.yml`, `deploy.yml`, `ios-release.yml`) are started with it. Before you
+re-run a workflow by hand, look at `scripts/agent/ci-lane show`. The switch is a file on the `ci-lane` branch, read through git, so it costs no API quota.
 
 ## GitHub runners (short jobs)
 
@@ -70,7 +77,7 @@ runners with fewer than 6 cores `gpui-tests.py` builds the test binaries before 
 | Label | Jobs |
 | - | - |
 | `blacksmith-32vcpu-ubuntu-2404` | `engine-ci.yml` `pr-tree` and `main-tree`, `engine-pgo.yml` `build` (Linux and Windows x64 cross-builds need the Chromium sticky disk), `engine-seed-tree.yml` `chunk`, `engine-series-base.yml` `pack-linux` |
-| `blacksmith-16vcpu-ubuntu-2404` | `mobile-core.yml` `android` (with an empty Cargo cache it ended after 450 s on 4 vCPUs, 301 s on 8 and 216 s on 16, #16357), `gpui.yml` `linux` (build-only with sticky disk + `CARGO_INCREMENTAL=1`, fanning shards to `blacksmith-4vcpu-ubuntu-2404`; costs the same as 8 vCPU only while it stays under 60 s), `linux.yml` `gpui-x64` (x64) for releases only (`inputs.version != ''`), `android-release.yml` `release` |
+| `blacksmith-16vcpu-ubuntu-2404` | `mobile-core.yml` `android` (with an empty Cargo cache it ended after 450 s on 4 vCPUs, 301 s on 8 and 216 s on 16, #16357; its sticky disk holds Cargo and Gradle, #18497), `gpui.yml` `linux` (build-only with sticky disk + `CARGO_INCREMENTAL=1`, fanning shards to `blacksmith-4vcpu-ubuntu-2404`; costs the same as 8 vCPU only while it stays under 60 s), `linux.yml` `gpui-x64` (x64) for releases only (`inputs.version != ''`), `android-release.yml` `release` |
 | `blacksmith-16vcpu-ubuntu-2404-arm` | `linux.yml` `gpui-arm64` whenever it builds the packages (on arm64/engine/packaging `main` pushes, releases, `full-ci`, and `prebuilt-engines-linux-arm64.tsv` changes) |
 | `blacksmith-8vcpu-ubuntu-2404` | `scripts/agent/run --ci` (the default runner) and `--runner ubuntu`, `linux.yml` `gpui-x64` (all unversioned x64 `ci-package` builds with sticky disk, including full CI), `deploy.yml` `docs` and `dashboard`, `deploy-site.yml` `build` |
 | `blacksmith-8vcpu-ubuntu-2404-arm` | `linux.yml` `gpui-verify-arm64` (X11 and Wayland smokes, one runner each) |
@@ -132,7 +139,7 @@ clear answer it runs and fails.
 
 Adding `full-ci` to an open pull request that changes a file in `linux.yml`'s `paths` starts it again (#17704).
 For any other pull request, start it by hand twice, because one run covers one CPU:
-`gh workflow run linux.yml --ref <branch> -f cpu=x64 -f build=everything`, then the same with `cpu=arm64`. No other label starts it: `land` changes nothing it builds on a ready pull request,
+`scripts/agent/start-workflow linux.yml --ref <branch> -f cpu=x64 -f build=everything`, then the same with `cpu=arm64`. No other label starts it: `land` changes nothing it builds on a ready pull request,
 and marking such a draft ready starts it anyway.
 
 Adding `land` or `full-ci` starts `windows.yml` again, and `scripts/ci/windows-reuse.mjs` skips each job whose newest run on
@@ -154,7 +161,7 @@ A manual `windows.yml` run without a version on a branch other than main cancels
 with `build=everything` if you need both the x64 and arm64 apps.
 
 `installer-check.ps1` waits out the installer's own 30-second limit three times, so its checks have seven shards: `1` is
-the installed copy's update settings, `2`, `3` and `4` are the updates something blocks, `5` is the locked legacy file,
+the installed copy's update and uBlock Origin settings, `2`, `3` and `4` are the updates something blocks, `5` is the locked legacy file,
 `6` is the blocked installers and `7` is an update while a scanner reads `Ardia.exe`. Every shard but `6` alone checks the
 install, its registration and the uninstall. A shard whose last update was blocked installs once more after it.
 Unversioned Arm64 runs pass the installer `/waitlimit=3000`, so its three waits take 3 seconds. x64 runs and
@@ -199,7 +206,7 @@ matrix with no listed runner, a runner group, `self-hosted`) fails. An allowlist
 fails too, so the list only shrinks. Every job that calls `vouch.gate` (one per gated workflow, `engine-ci.yml`'s `vouch` included) must run
 on `ubuntu-24.04`, so an unvouched fork PR starts no paid job. Moving a job onto Blacksmith means adding it there with the reason in the commit.
 
-The privileged workflows (`land.yml`, `vouch-*.yml`, `cla.yml`, `stale.yml`, `engine-command.yml`, `engine-store.yml`)
+The privileged workflows (`land.yml`, `land-tables.yml`, `vouch-*.yml`, `cla.yml`, `stale.yml`, `engine-command.yml`, `engine-store.yml`)
 run only on `ubuntu-24.04`: `.github/land/gate.test.cjs` (`REVIEWED_RUNNERS`) flags any other runner as a changed
 execution environment.
 
@@ -207,8 +214,14 @@ execution environment.
 
 - Turborepo's remote cache is on for the org (Blacksmith Settings › Caching) and reaches only Blacksmith jobs; on
   GitHub's runners `pnpm typecheck` and the turbo test tasks run in full.
-- The Android job in `mobile-core.yml` runs Gradle with `--build-cache`. Successful pushes to `main` save dependencies
-  and the wrapper once per build file hash, excluding local build outputs. Pull requests restore read-only.
+- `mobile-core.yml` `rust` and `android` keep Cargo, rustup and `target` on two Blacksmith sticky disks,
+  `mobile-core-lint-linux-v1` and `mobile-core-android-linux-v1` (#18497). Only a successful push to `main` commits them;
+  every other run mounts them with `commit: "false"` under a throwaway overlay. Above 20 GiB, `prune-sticky` first drops the
+  Cargo and Gradle downloads read longest ago, until they take a quarter of that, and only then build outputs.
+- The Android job in `mobile-core.yml` runs Gradle with `--build-cache`, and `~/.gradle` links to its sticky disk. The
+  Gradle cache in `actions/cache` stays, because `android-engine` and `android-release.yml` restore it: pushes to `main` save it
+  when no copy for the build file hash is left. That save trims a hard-linked copy, so the disk keeps the transforms.
+  The disk's own Gradle home is trimmed only above 6 GiB. Gradle and Kotlin daemons must end before the disk is unmounted.
 - Give Xcode's `COMPILATION_CACHE_LIMIT_SIZE` a unit, such as `3G`. A bare number is bytes, so `512` kept clearing the
   cache while the app and the simulator tests in `mobile-core.yml` were reading it (#17241).
 - `core-rs` keeps its Cargo registry and `target` in the Actions cache, keyed by the toolchain and lockfiles.
@@ -245,6 +258,8 @@ execution environment.
 - Blacksmith's Windows runners have a signed-in desktop (session 1, Explorer, a 1024x768 screen) and no Defender, so
   `attached_windows`, `refusal_dialog_attached` and the `gpui_windows` checks run there (#16307). Shards on `windows-latest`
   spent 30 seconds each on setup, and one NTFS test that takes under 5 seconds on Blacksmith took 41 to 50 there.
+- `GPUI Windows (x64)` runs the desktop harnesses one at a time, and up to two headless sweeps, while Cargo is still compiling
+  (#18217). Tests that may open a window wait until the last harness ends.
 - `windows-build` and `windows.yml`'s x64 build compile incrementally, except in a release. On 8 vCPUs an `ardia-state` edit
   rebuilds the tests in 30 seconds instead of 102 and the app in 19 instead of 68. Saves keep the state of the slowest
   crates in `target/windows-incremental`, because `rust-cache-save` deletes every `incremental` folder.

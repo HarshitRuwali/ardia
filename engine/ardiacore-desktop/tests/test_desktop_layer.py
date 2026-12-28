@@ -14,7 +14,8 @@ DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
-                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
+                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_requests.h',
+                    'ac_desktop_extension_view.h',
                     'ac_desktop_extension_windows.h', 'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_swipe_back.h', 'ac_desktop_tab_observer.h',
@@ -33,7 +34,7 @@ def without_comments(text):
 
 
 def gn_sources(text):
-    return re.findall(r'^\s*"([^"/:]+\.(?:h|cc))",$', text, re.M)
+    return re.findall(r'^\s*(?:sources = \[ )?"([^"/:]+\.(?:h|cc))"(?:,| \])$', text, re.M)
 
 
 class DesktopLayerTests(unittest.TestCase):
@@ -140,6 +141,40 @@ class StandaloneHeaderTests(unittest.TestCase):
             binary = pathlib.Path(scratch, 'extension_view_policy_test')
             subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
                             str(ROOT / 'tests/extension_view_policy_test.cc'), '-o', str(binary)],
+                           check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_a_tab_muted_while_it_plays_keeps_its_media_session_in_every_order(self):
+        name = 'chromium-muted-tab-keeps-media-session.patch'
+        self.assertIn(f'chromium {name} linux,win', (REPO / 'engine/patches/series').read_text().splitlines())
+        patch = (REPO / 'engine/patches' / name).read_text()
+        patched = '\n'.join(line[1:] for line in patch.splitlines() if line[:1] in ('+', ' ') and not line.startswith('+++'))
+
+        def part(start, end):
+            self.assertEqual(patched.count(start), 1, start)
+            at = patched.index(start)
+            return patched[at:patched.index(end, at) + len(end)]
+
+        source = (ROOT / 'tests/muted_media_session_test.cc').read_text()
+        for place, text in (('PATCHED_NEEDS_SESSION', part('  return has_audio_ && ', ';')),
+                            ('PATCHED_HAS_SESSION', part('bool HasMediaSession(', '\n}')),
+                            ('PATCHED_NEW_PLAYER', part('    it->second->set_keeps_session_while_muted(', ';')),
+                            ('PATCHED_MUTED', part('  const bool kept = ', '    return;\n  }'))):
+            self.assertEqual(source.count(place), 1)
+            source = source.replace(place, text)
+        with tempfile.TemporaryDirectory(prefix='ardia-muted-media-') as scratch:
+            code, binary = pathlib.Path(scratch, 'muted.cc'), pathlib.Path(scratch, 'muted')
+            code.write_text(source)
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', str(code), '-o', str(binary)],
+                           check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_a_running_ardia_gets_every_link_of_a_launch_in_order(self):
+        compiler = os.environ.get('CXX', 'c++')
+        with tempfile.TemporaryDirectory(prefix='ardia-launch-links-') as scratch:
+            binary = pathlib.Path(scratch, 'launch_links_test')
+            subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                            str(ROOT / 'tests/launch_links_test.cc'), '-o', str(binary)],
                            check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=60)
 
@@ -1208,6 +1243,63 @@ int main() {
     assert(session.ending && session.names.empty());
     assert(!profiles.IsReleased(other));
   }
+}
+""")
+
+    def test_an_offered_tab_says_whether_a_person_opened_it(self):
+        patches = REPO / 'engine/patches'
+        self.assertIn('chromium chromium-new-tab-user-gesture.patch linux,win', (patches / 'series').read_text().splitlines())
+        patch = (patches / 'chromium-new-tab-user-gesture.patch').read_text()
+        self.assertIn('+          params->user_gesture && params->original_user_gesture);', patch)
+        extension = (patches / 'chromium-extension-tab-opener.patch').read_text()
+        self.assertIn('   navigate_params.user_gesture = false;', extension)
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.assertIn('  g_ardia_new_tab_navigation = &OpenedByUser::Note;', core)
+        build = core[core.index('DesktopOpenedTab DesktopHostCore::BuildOpenedTab('):]
+        self.assertRegex(build[:build.index('\n}\n')],
+                         r'Set\("userGesture",\s*OpenedByUser::FromWebContents\(contents\) != nullptr\);')
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_only_the_last_navigation_decides_whether_a_person_opened_the_tab(self):
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        opened = core[core.index('class OpenedByUser :'):core.index('WEB_CONTENTS_USER_DATA_KEY_IMPL(OpenedByUser);')]
+        self.compile_and_run(r"""
+#include <cassert>
+#include <map>
+#include <memory>
+#define WEB_CONTENTS_USER_DATA_KEY_DECL() static_assert(true)
+namespace content {
+struct Data { virtual ~Data() = default; };
+struct WebContents {
+  std::map<const void*, std::unique_ptr<Data>> data;
+  void RemoveUserData(const void* key) { data.erase(key); }
+};
+template <typename T>
+class WebContentsUserData : public Data {
+ public:
+  explicit WebContentsUserData(WebContents&) {}
+  static const void* UserDataKey() { static const int key = 0; return &key; }
+  static void CreateForWebContents(WebContents* contents) {
+    if (!FromWebContents(contents)) contents->data[UserDataKey()].reset(new T(contents));
+  }
+  static T* FromWebContents(WebContents* contents) {
+    auto found = contents->data.find(UserDataKey());
+    return found == contents->data.end() ? nullptr : static_cast<T*>(found->second.get());
+  }
+};
+}
+""" + opened + r"""
+int main() {
+  content::WebContents clicked, by_itself;
+  assert(!OpenedByUser::FromWebContents(&clicked));
+  OpenedByUser::Note(&clicked, true);
+  OpenedByUser::Note(&by_itself, false);
+  assert(OpenedByUser::FromWebContents(&clicked));
+  assert(!OpenedByUser::FromWebContents(&by_itself));
+  OpenedByUser::Note(&clicked, true);
+  assert(OpenedByUser::FromWebContents(&clicked));
+  OpenedByUser::Note(&clicked, false);
+  assert(!OpenedByUser::FromWebContents(&clicked));
 }
 """)
 
@@ -3626,6 +3718,15 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('args.FindInt("pinned")', self.host)
         self.assertIn('found->second.state, active, pinned,', self.host)
 
+    def test_a_popup_is_never_opened_in_a_window_that_was_not_asked_for(self):
+        start = self.patch.index('ActionOpenPopupFunction::Run() {')
+        popup = self.patch[start:self.patch.index('\ndiff --git ', start)]
+        self.assertRegex(
+            popup,
+            r'GetWindowIdOfTab\(\s*\+?\s*active_tab->GetContents\(\)\) != window_id\) \{\n'
+            r'\+      return RespondNow\(Error\(kOpenPopupInactiveWindow\)\);',
+        )
+
     def test_the_first_tab_of_an_empty_window_gets_its_own_page(self):
         create = patch_function(self.patch, 'ExtensionFunction::ResponseAction TabsCreateFunction::Run() {')
         self.assertRegex(create, r'if \(!browser\) \{\n\+    browser = ardia_app_windows::OpenEmptyWindowAnchor\(')
@@ -3651,6 +3752,43 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
                         refresh.index('policy::Diff(announced_, after, arrived_);'))
         removed = text[text.index('ardia_closing ='):]
         self.assertLess(removed.index('DispatchTabRemovedEvent('), removed.index('ardia_app_windows::TabGone(web_contents);'))
+
+    def test_a_removal_answers_after_the_events_and_a_slow_page_is_no_error(self):
+        refresh = patch_function(self.patch, '+  void Refresh() {')
+        self.assertLess(refresh.index('announced_ = std::move(after);'), refresh.index('Dispatch(event, '))
+        self.assertLess(refresh.index('Dispatch(event, '), refresh.index('FinishRemovals();'))
+        self.assertEqual(self.patch.count('FinishRemovals();'), 1)
+        asked = patch_function(self.patch, '+  policy::Removal RemovalOf(')
+        for source in ('Current().Find(request.window_id)', 'announced_.Find(request.window_id)'):
+            self.assertIn(source, asked)
+        for caller, expired in (('+  void FinishRemovals() {', 'false'), ('+  void ExpireRequest(', 'true')):
+            body = self.patch[self.patch.index(caller):]
+            body = body[:body.index('\n+  }\n+\n')]
+            self.assertRegex(body, r'RemovalOf\([^)]*, %s\) == policy::Removal::kDone' % expired)
+
+    def test_a_new_window_carries_the_bounds_an_extension_asked_for(self):
+        create = patch_function(self.patch, 'WindowsCreateFunction::CreateArdiaWindow(')
+        for side in ('left', 'top', 'width', 'height'):
+            self.assertIn(f'create_data_->{side}', create)
+        self.assertLess(create.index('SetWindowBounds(*create_data_, *bounds)'), create.index('CreateAppWindow('))
+        self.assertIn('return RespondNow(Error(std::move(bounds_error)));', create)
+        self.assertRegex(create, r'tabs, urls, focused, state, bounds, window_profile,')
+        registry = patch_function(self.patch, '+bool CreateAppWindow(')
+        self.assertRegex(registry, r'SendCreateWindow\(request, tabs, urls, focused, state,\n\+\s+bounds, profile\)')
+        send = self.host[self.host.index('DesktopExtensionWindows::SendCreateWindow('):]
+        send = send[:send.index('\n}\n')]
+        self.assertIn('delegate_->PlaceInApp(*bounds)', send)
+        for side in ('x', 'y', 'width', 'height'):
+            self.assertIn(f'sides.Set("{side}", frame.{side}());', send)
+        self.assertIn('payload.Set("bounds", std::move(sides));', send)
+        self.assertRegex(send, r'if \(place\.display\) \{\s+payload\.Set\("display", HandleText\(place\.display\)\);')
+
+    def test_the_default_size_is_the_apps(self):
+        policy = (DESKTOP / 'ac_desktop_extension_windows_policy.h').read_text()
+        engine = [int(re.search(rf'kDefault{side} = (\d+);', policy)[1]) for side in ('Width', 'Height')]
+        window = (REPO / 'crates/ardia-ui/src/window/mod.rs').read_text()
+        app = re.search(r'pub const DEFAULT_SIZE: \[f32; 2\] = \[([\d.]+), ([\d.]+)\];', window)
+        self.assertEqual(engine, [int(float(side)) for side in app.groups()])
 
     def test_window_bounds_are_dips_on_the_screen(self):
         self.assertIn('delegate_->WindowBounds(', self.host)
