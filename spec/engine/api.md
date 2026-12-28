@@ -555,11 +555,20 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `actionStates` | `tab.op` | `ids` | a map from extension id to `ExtensionActionState`, as the Mac bridge answers | `extension_action_states` |
 | `sidePanelUrl` | `tab.op` | `extensionId` | URL or null | `side_panel_url` |
 | `askBeforeLeaving` | `tab.op` | none | `{leave}` | `ask_before_leaving` |
+| `endSilentPage` | `tab.op` | `document` from the original question | `{ok}` acknowledges the request only | `TabCommand::EndSilentPage` |
 | `enterPip` | `tab.op` | `clickTime` | `PipEntry` | `enter_pip` |
 | `coverPage` / `uncoverPage` | `tab.op` | `keepShape` / `cover, fade` (`cover` a decimal string) | `{covered, cover}` with `cover` a decimal string / `{ok}` | `cover_page`, `uncover_page` |
 | `devToolsCall` | `tab.op` | `method, params, timeoutSeconds` | `{result}` | `devtools_call` |
 | `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout` | `devtools_layout` |
 | `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or null | `native_view_handle`, `devtools_view_handle` |
+
+After two seconds, `endSilentPage` asks the engine to stop the original document's renderer (#18917).
+The macOS host requires an unanswered question, no visible prompt and exclusive ownership on Chromium's
+UI sequence. If Chromium declines renderer shutdown, a deferred native close of that same silent
+document waits two more seconds for a reply, then starts the bounded per-tab unload. Showing a
+question, answering it or changing documents disarms the fallback. A task list cannot prove ownership. A worker can have no tab ID, and an OS PID can be reused.
+Linux and Windows return unsupported until they can track the pending question (#6739). No caller may
+fall back to terminating a process by PID or treat the command as a Leave answer.
 
 Deleting a profile's data is one service on every OS, `engineCall("ac_profile_data_delete", "", {"folder"})` with the
 app's folder name, whether or not the profile is loaded (`ac_profile_deletion.cc`). `{"deleted": true}` means the

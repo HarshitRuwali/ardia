@@ -42,24 +42,27 @@ impl AppCoordinator {
             self.bridge.lock().lifecycle.menu_sleeps.forget(&listed.id);
             return false;
         }
-        match listed.page.kind {
-            PageKind::Frozen { .. } => true,
-            PageKind::Asleep => {
-                let kept_by = self.webkit_kept_by(listed);
-                self.settle_menu_sleep(&listed.id, kept_by, false);
-                if kept_by.is_some() {
-                    log::info!("{} stays awake: it's busy", listed.id);
-                    self.mark_page_awake(listed);
-                } else if listed.page.made_by.is_some() {
-                    self.dispatch_quietly(Action::MarkPageMade {
-                        tab: listed.id.clone(),
-                        engine: None,
-                    });
-                }
-                kept_by.is_none()
-            }
-            _ => false,
+        let mut kept_by = match listed.page.kind {
+            PageKind::Frozen { .. } => None,
+            PageKind::Asleep => self.webkit_kept_by(listed),
+            _ => return false,
+        };
+        if kept_by.is_none()
+            && page::has(&listed.id)
+            && !page::prepare_sleep(&listed.id, super::webkit_destination(listed))
+        {
+            kept_by = Some(KeptAwake::Other);
         }
+        self.settle_menu_sleep(&listed.id, kept_by, false);
+        if kept_by.is_some() {
+            self.mark_page_awake(listed);
+        } else if listed.page.made_by.is_some() {
+            self.dispatch_quietly(Action::MarkPageMade {
+                tab: listed.id.clone(),
+                engine: None,
+            });
+        }
+        kept_by.is_none()
     }
 }
 

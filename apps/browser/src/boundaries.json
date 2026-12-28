@@ -35,7 +35,7 @@
     "ardia:shadow-probe": "Dispatched on that private element, never on the document. Names the element about to be put into one new shadow root; each root gets its own, so a page that sees one can't use it to reach another root",
     "ardia:shadow-ask": "The isolated world asks for the private element at document start, in case its own script ran second. The page-world shim answers one time and carries nothing back but the element",
     "ardia:shadow-root": "Dispatched on a root's own element while it is inside that root, never on the document. The isolated world adds media and press listeners to the root, which act only on trusted events",
-    "ardia:media-fault": "Page-world shim relays a media error on the listed media sites only; a string of at most 64 characters, at most 200 per page, classified natively by WebKitMediaFaults.event",
+    "ardia:media-fault": "Page-world shim relays a media error or a video key's status on the listed media sites only; a fixed name, never a key ID or licence data; a string of at most 64 characters, at most 200 per page, classified natively by WebKitMediaFaults.event",
     "ardia:media-session": "Page-world shim relays the page's own Media Session: actions filtered to a fixed list, positions must be finite numbers; it describes only the page's own media",
     "ardia:app-badge": "Page-world shim relays the Badging API from the top frame; native requires the main frame and takes the origin from frameInfo, as for the badge API itself",
     "ardia:media-action": "Dispatched by the isolated world into the page world to run a media action on the page's own elements. A page that dispatches its own only acts on itself",
@@ -530,7 +530,21 @@
     {
       "id": "page-script-listener:load",
       "source": "page",
-      "guard": "lifecycle; sends state that native checks"
+      "guard": "Lifecycle reports send state that native checks. On macOS only a trusted image load in the sampled top band can request a picture refresh. These refreshes are at least 250 ms apart.",
+      "checks": [
+        "crates/ardia-engine/tests/page_script.test.mjs#a late hero load or video readiness refreshes a stable picture once after paint",
+        "crates/ardia-engine/tests/page_script.test.mjs#rapid hero readiness events share a time limit and the final frame still refreshes"
+      ]
+    },
+    {
+      "id": "page-script-listener:loadeddata",
+      "source": "page",
+      "guard": "The Mac script registers this event from a list. Only trusted events reset the first playback marker. Only a video in the sampled top band can request a rate-limited picture refresh.",
+      "detected": false,
+      "checks": [
+        "crates/ardia-engine/src/page_script.js#pictureReady",
+        "crates/ardia-engine/tests/page_script.test.mjs#a late hero load or video readiness refreshes a stable picture once after paint"
+      ]
     },
     {
       "id": "page-script-listener:mousedown",
@@ -566,7 +580,10 @@
     {
       "id": "page-script-listener:playing",
       "source": "page",
-      "guard": "can only cancel a pending protected-video report, or forget one from another address; sends nothing"
+      "guard": "Cancels a pending protected-video report or forgets one from another address. On macOS the first trusted playback of a sampled top-band video also requests a rate-limited picture refresh and one frame callback.",
+      "checks": [
+        "crates/ardia-engine/tests/page_script.test.mjs#the first presented video frame replaces the poster even if loadeddata preceded sampling"
+      ]
     },
     {
       "id": "gpui-capture:block-lookup",
@@ -752,7 +769,7 @@
       "id": "page-script-listener-count:crates/ardia-engine/src/page_script.js",
       "source": "page",
       "guard": "The script the Mac app injects. Listener calls excluding aliases supplied through object arguments. Each event type has its own row",
-      "count": 81,
+      "count": 82,
       "checks": [
         "crates/ardia-engine/src/page_script.js"
       ]
@@ -2179,7 +2196,7 @@
         "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn sidebar_link_drop",
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_file_drop"
       ],
-      "count": 1
+      "count": 5
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/tab_row.rs",
@@ -2190,7 +2207,7 @@
         "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn items_drop",
         "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn row_items_drop"
       ],
-      "count": 4
+      "count": 8
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/tab_strip.rs",
@@ -2199,6 +2216,45 @@
       "checks": [
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
         "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn strip_link_drop"
+      ],
+      "count": 4
+    },
+    {
+      "id": "rust-external-drop:ardia-ui/src/window/outside_drop.rs",
+      "source": "other-app",
+      "guard": "OutsideDrop puts a drop listener on an element together with the check for what it can use: a file drag needs at least one path, a link or text drag has to pass the place's own check (a link that opens a tab, an http(s) link, or words). A refused drag never reaches the listener, and the other app hears that nothing took it. The check opens and reads nothing; what an accepted drop may do is guarded by the listener's own row",
+      "checks": [
+        "crates/ardia-ui/src/window/outside_drop.rs#fn takes(",
+        "crates/ardia-ui/src/window/outside_drop.rs#fn opens_a_tab(",
+        "crates/ardia-ui/src/window/outside_drop.rs#pub fn web_links",
+        "crates/ardia-ui/src/tests/outside_drop.rs#each_place_in_the_sidebar_and_the_bars_reports_a_drop_as_what_it_did"
+      ],
+      "count": 15
+    },
+    {
+      "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
+      "source": "other-app",
+      "guard": "Files dropped on window chrome that no closer target claims go through root_drop (see rust-external-drop:ardia-ui/src/window/file_drop.rs)",
+      "checks": [
+        "crates/ardia-ui/src/window/file_drop.rs#pub fn root_drop"
+      ],
+      "count": 1
+    },
+    {
+      "id": "rust-external-drop:ardia-ui/src/sidebar/group_list.rs",
+      "source": "other-app",
+      "guard": "Links dropped on a folder's header go through drag::folder_link_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs)",
+      "checks": [
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn folder_link_drop"
+      ],
+      "count": 1
+    },
+    {
+      "id": "rust-external-drop:ardia-ui/src/sidebar/pinned_grid.rs",
+      "source": "other-app",
+      "guard": "Links dropped on Top Apps go through drag::tile_link_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs)",
+      "checks": [
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn tile_link_drop"
       ],
       "count": 2
     },
@@ -2213,7 +2269,7 @@
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn web_url",
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_inputs"
       ],
-      "count": 3
+      "count": 4
     },
     {
       "id": "rust-external-drop:ardia-ui/src/primitives/text_input.rs",
@@ -2223,7 +2279,7 @@
         "crates/ardia-ui/src/primitives/text_input.rs#ClipboardEntry::ExternalPaths",
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
       ],
-      "count": 6
+      "count": 7
     },
     {
       "id": "rust-external-drop:ardia-ui/src/import/steps.rs",

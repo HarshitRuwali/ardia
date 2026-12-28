@@ -15,6 +15,7 @@ import tarfile
 REPO = pathlib.Path(__file__).resolve().parents[2]
 BUILD = REPO / "engine/patches/build"
 TABLE = REPO / "scripts/engine/series-bases.tsv"
+EXTENSIONS = TABLE.with_name("series-extensions.tsv")
 IDENTITY = ("platform", "cpu", "chromium", "helium_chromium", "helium_platform", "inputs")
 TABLE_FIELDS = IDENTITY + ("tag", "asset", "sha256")
 DEFAULT_CPU = {"mac": "arm64", "linux": "x64"}

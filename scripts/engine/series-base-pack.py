@@ -4,6 +4,7 @@
   series-base-pack.py pack --platform linux|mac [--cpu CPU] [--base DIR] [--src DIR] [--dest DIR] [--no-verify]
   series-base-pack.py extend --platform linux|mac [--cpu CPU] [--archive ARCHIVE | --cache DIR] [--src DIR] [--dest DIR]
                              [--check-only] [--helium DIR] [--helium-platform DIR]
+  series-base-pack.py pin [ROWS.extensions.tsv]...
   series-base-pack.py publish ARCHIVE [--repo OWNER/NAME]
 
 pack runs on the builder, read-only on its tree. It takes from the series base (AC_SERIES_BASE, default
@@ -42,20 +43,27 @@ holds there too. It takes a file only when no other part of step 3 can have chan
   sparse or edited checkout can't hide one), nor ardia_resources.txt, names it, also through a wildcard, and Helium's
   own chromium/ sources don't hold it;
 - Chromium's repository tracks it as a regular file at the pinned tag's commit (resolved on chromium.googlesource.com),
-  which must be the tree's HEAD, and the bytes and mode come from that commit (git replacement refs ignored);
+  which must be the tree's HEAD, or a DEPS checkout does at the revision that commit links it to (a submodule .gitmodules
+  names, like third_party/devtools-frontend/src), and the bytes and mode come from there (git replacement refs ignored);
 - the archive doesn't already hold it or record it as absent;
 - the tree, after step 3, holds the resulting bytes and mode (a difference means something touched it: re-pack).
 Any other file stops it with the reason: re-pack that one from a fresh step-3 run. The new archive keeps the pinned
-archive's provenance and records each added file under "extensions", with the tag commit and, for a file the domain
-substitution changed, "domsub": the helium-chromium commit and the sha256 of Chromium's own file. Every reader refuses
-an archive whose records are broken or name other files than it holds. Publish it as usual.
+archive's provenance and records each added file under "extensions", with the tag commit (or the DEPS checkout and its
+revision) and, for a file the domain substitution changed, "domsub": the helium-chromium commit and the sha256 of
+Chromium's own file. Every reader refuses an archive whose records are broken or name other files than it holds.
+Publish it as usual.
 
 extend checks the step-3 rules that need no tree (the name, the archive, and every Helium patch and listing at the
 pinned commits) before it reads the tree, so a file Helium patches stops it in seconds. --check-only stops there and
 needs no tree at all: it fetches the pinned archive when it isn't cached, reads Helium from --helium and
 --helium-platform, else from the checkouts beside the tree, else from a depth-1 fetch of the pinned commits cached
-beside the archives. It exits 0 when extend can add every missing file (the tree checks still run on the builder)
+beside the archives, and asks googlesource.com whether the tag or a DEPS checkout it links holds each file. It exits 0
+when extend can add every missing file (only the comparison with the builder's tree is left)
 and 3 when a file needs a full re-pack, which the Engine series base workflow does on CI's runners.
+
+pin merges the rows extend wrote beside its archive into scripts/engine/series-extensions.tsv and keeps that table
+sorted by path, then archive, so two changes that each add a row rarely touch the same lines. A row for the same path
+and archive replaces the old one. Without a file it only sorts. scripts/engine/tests fails on an unsorted table.
 
 publish runs where gh is signed in. It creates the prerelease series-base-<chromium>-<helium12> if needed, uploads
 the archive, its .sha256 and manifest (each one already there must match; an archive of the same files packed
@@ -75,6 +83,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -286,6 +295,43 @@ def head_blob(src, path, commit="HEAD"):
     return blob.stdout, 0o755 if fields[0] == "100755" else 0o644
 
 
+GITLINK = "160000"
+PUBLIC_REPOSITORY = re.compile(r"https://(?!chrome-internal\.)[a-z0-9-]+\.googlesource\.com/[\w./+-]+")
+
+
+def dep_checkouts(gitmodules):
+    modules = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        modules.read_string(gitmodules)
+    except configparser.Error as error:
+        raise series_base.Problem(f"can't read Chromium's .gitmodules: {error}")
+    found = {modules.get(name, "path", fallback=""): modules.get(name, "url", fallback="") for name in modules.sections()}
+    return {path: url for path, url in found.items() if series_base.safe_relative(path) and PUBLIC_REPOSITORY.fullmatch(url)}
+
+
+def checkout_holding(path, checkouts):
+    return max((checkout for checkout in checkouts if path.startswith(f"{checkout}/")), key=len, default=None)
+
+
+def linked_revision(src, checkout, commit):
+    fields = pinned_git(src, "ls-tree", commit, "--", checkout).stdout.split()
+    return fields[2] if len(fields) == 4 and fields[0] == GITLINK and fields[3] == checkout else None
+
+
+def tagged_blob(src, path, commit):
+    checkout = checkout_holding(path, dep_checkouts(pinned_git(src, "show", f"{commit}:.gitmodules").stdout))
+    if checkout is None:
+        return head_blob(src, path, commit), f"chromium {commit}"
+    revision = linked_revision(src, checkout, commit)
+    blob = head_blob(os.path.join(src, checkout), path[len(checkout) + 1:], revision) if revision else None
+    return blob, f"{checkout} {revision}"
+
+
+def untracked(path, at):
+    return (f"{path}: Chromium {at} doesn't track it as a regular file, in its own repository or in a DEPS checkout it "
+            "links")
+
+
 DOMSUB_LIST = "domain_substitution.list"
 DOMSUB_INPUTS = (DOMSUB_LIST, "domain_regex.list", "utils")
 HELIUM_RESOURCES = "resources/helium_resources.txt"
@@ -442,10 +488,9 @@ def pristine_extensions(src, helium_checkouts, paths, commit, absent=(), named=N
         if reason:
             problems.append(reason)
             continue
-        blob = head_blob(src, path, commit)
+        blob, _ = tagged_blob(src, path, commit)
         if blob is None:
-            problems.append(f"{path}: Chromium's own repository doesn't track it as a regular file at {commit} "
-                            "(a file of a DEPS checkout, or a new one)")
+            problems.append(untracked(path, commit))
             continue
         pristine[path] = blob
     extensions = domain_substituted(helium_checkouts[0], pristine) if pristine else {}
@@ -476,7 +521,7 @@ def extension_entry(path, data, origin, helium_commit, substituted):
     return entry
 
 
-def extend_archive(archive, extensions, dest, origin, series_commit, substituted=None):
+def extend_archive(archive, extensions, dest, origin, series_commit, substituted=None, origins=None):
     with tempfile.TemporaryDirectory(prefix="ac-series-extend-") as scratch:
         manifest = series_base.extract(archive, scratch)
         snapshot = series_base.snapshot_base(scratch)
@@ -485,7 +530,8 @@ def extend_archive(archive, extensions, dest, origin, series_commit, substituted
         raise series_base.Problem(f"{archive} already holds {overlap[0]}, or records it as absent")
     snapshot.update(extensions)
     fields = {key: value for key, value in manifest.items() if key not in ("format", "files", "absent")}
-    added = [extension_entry(path, data, origin, manifest["helium_chromium"], substituted or {})
+    added = [extension_entry(path, data, (origins or {}).get(path, origin), manifest["helium_chromium"],
+                             substituted or {})
              for path, (data, _) in sorted(extensions.items())]
     fields["extensions"] = sorted(manifest.get("extensions", []) + added, key=lambda entry: entry["path"])
     fields["extended_from"] = {"asset": os.path.basename(archive), "sha256": series_base.sha256_file(archive)}
@@ -510,11 +556,36 @@ def extension_pins(extended, paths, commit):
                    for path in sorted(paths))
 
 
-def fetch_pinned(row, cache):
+def merged_pins(*texts):
+    rows = {}
+    for text in texts:
+        for line in text.splitlines():
+            fields = line.split("\t")
+            if len(fields) != 5:
+                raise series_base.Problem(f"expected five tab-separated fields: {line!r}")
+            rows[fields[4], fields[0]] = line
+    return "".join(rows[key] + "\n" for key in sorted(rows))
+
+
+def cmd_pin(args):
+    table = series_base.EXTENSIONS
+    old = table.read_text() if table.exists() else ""
+    new = merged_pins(old, *(pathlib.Path(rows).read_text() for rows in args.rows))
+    if new != old:
+        table.write_text(new)
+    print(f"{table.name}: {len(new.splitlines())} rows, {'updated' if new != old else 'unchanged'}")
+
+
+def load_checker():
     spec = importlib.util.spec_from_file_location("series_zero_fuzz", series_base.REPO / "scripts/engine/series-zero-fuzz.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.fetch(row, cache, module.DEFAULT_REPO)
+    return module
+
+
+def fetch_pinned(row, cache):
+    checker = load_checker()
+    return checker.fetch(row, cache, checker.DEFAULT_REPO)
 
 
 def pinned_archive(ident, given, private, cache=None, download=False):
@@ -603,6 +674,10 @@ def cmd_extend(args):
             print(f"adding {path} (changed by {required[path]})")
         checkouts = helium_for_check(ident, args.cache, src, args.helium, args.helium_platform)
         blocked = step3_blockers(missing, checkouts, manifest["absent"])
+        if args.check_only:
+            checker, cache = load_checker(), args.cache or series_base.default_cache()
+            blocked |= {path: untracked(path, ident["chromium"]) for path in missing
+                        if path not in blocked and checker.tagged_source(ident["chromium"], path, cache) is None}
         if blocked:
             message = REPACK + "\n  ".join(blocked[path] for path in sorted(blocked))
             if args.check_only:
@@ -627,7 +702,7 @@ def cmd_extend(args):
         dest = os.path.abspath(args.dest or tempfile.mkdtemp(prefix="ac-series-base-"))
         os.makedirs(dest, exist_ok=True)
         extended, out = extend_archive(archive, extensions, dest, f"chromium {commit}", source_commit(),
-                                       substituted)
+                                       substituted, {path: tagged_blob(src, path, commit)[1] for path in extensions})
         digest = series_base.sha256_file(out)
         pathlib.Path(out + ".sha256").write_text(f"{digest}  {os.path.basename(out)}\n")
         pathlib.Path(out + ".manifest.json").write_text(json.dumps(extended, indent=1, sort_keys=True) + "\n")
@@ -733,12 +808,14 @@ def main():
     extend.add_argument("--check-only", action="store_true")
     extend.add_argument("--helium")
     extend.add_argument("--helium-platform")
+    pin = sub.add_parser("pin")
+    pin.add_argument("rows", nargs="*")
     publish = sub.add_parser("publish")
     publish.add_argument("archive")
     publish.add_argument("--repo", default=os.environ.get("ARDIA_SERIES_BASE_REPO", "ardia-browser/ardia"))
     args = parser.parse_args()
     try:
-        {"pack": cmd_pack, "extend": cmd_extend, "publish": cmd_publish}[args.command](args)
+        {"pack": cmd_pack, "extend": cmd_extend, "pin": cmd_pin, "publish": cmd_publish}[args.command](args)
     except series_base.Problem as error:
         series_base.die(str(error), 2)
 

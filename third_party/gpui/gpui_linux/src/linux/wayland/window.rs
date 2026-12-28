@@ -40,10 +40,10 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
-    FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow,
-    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling,
-    TouchEvent, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    FileDropEvent, FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size,
+    Tiling, TouchEvent, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
@@ -2508,6 +2508,19 @@ impl WaylandWindowStatePtr {
 
     pub(crate) fn catches_page_click(&self, position: Point<Pixels>) -> bool {
         catches_page_click(self.state.borrow().native_view_input.as_deref(), position)
+    }
+
+    #[must_use]
+    pub(crate) fn takes_file_drop(&self, event: FileDropEvent) -> bool {
+        if self.is_blocked() {
+            return false;
+        }
+        let Some(mut callback) = self.callbacks.borrow_mut().input.take() else {
+            return false;
+        };
+        let result = callback(PlatformInput::FileDrop(event));
+        self.callbacks.borrow_mut().input = Some(callback);
+        !result.propagate
     }
 
     pub fn handle_input(&self, input: PlatformInput) {

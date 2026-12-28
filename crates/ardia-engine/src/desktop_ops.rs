@@ -1615,6 +1615,35 @@ mod tests {
     }
 
     #[test]
+    fn silent_page_shutdown_never_falls_back_to_a_process_or_tab_close() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            for v2 in [false, true] {
+                let s = setup_backend(backend, v2);
+                let key = key_of(&s);
+                answer(
+                    &s.host,
+                    "tab.op endSilentPage",
+                    json!({"error": "unsupported"}),
+                );
+                let command = TabCommand::EndSilentPage { document: 17 };
+                assert!(matches!(
+                    s.engine.tab_command(s.tab, command),
+                    Err(EngineError::Unsupported(_))
+                ));
+                if v2 {
+                    let (verb, args, _) = last(&s.host);
+                    assert_eq!(verb, "tab.op");
+                    assert_eq!(
+                        args,
+                        json!({"op": "endSilentPage", "key": key, "document": 17})
+                    );
+                }
+                assert!(s.engine.tab_info(s.tab).is_ok());
+            }
+        }
+    }
+
+    #[test]
     fn a_rejected_tab_command_reaches_its_caller() {
         let s = setup(true);
         answer(&s.host, "tab.op setZoom", json!({ "error": "unsupported" }));

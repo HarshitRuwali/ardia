@@ -46,6 +46,18 @@ impl MockBrowserEngine {
         self.state.lock().keep_alive = Some("trying_to_quit=1");
     }
 
+    pub fn silent_page_requests(&self) -> Vec<(EngineTabId, i32)> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                super::MockCall::Tab(tab, crate::TabCommand::EndSilentPage { document }) => {
+                    Some((tab, document))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn agreed_closes(&self) -> Vec<(EngineTabId, i32)> {
         self.state.lock().agreed_closes.clone()
     }

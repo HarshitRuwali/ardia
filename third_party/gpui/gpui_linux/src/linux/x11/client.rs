@@ -669,21 +669,35 @@ impl X11Client {
         let Some(Settled { entered, finished }) = settled else {
             return;
         };
-        let mut state = self.0.borrow_mut();
-        let Some(position) = state.xdnd_state.as_ref().map(|xdnd| xdnd.position) else {
+        let position = self
+            .0
+            .borrow()
+            .xdnd_state
+            .as_ref()
+            .map(|xdnd| xdnd.position);
+        let Some(position) = position else {
             return;
         };
-        if let Some(accepted) = finished
-            && let Some(xdnd) = state.xdnd_state.take()
-        {
-            xdnd_send_finished(&state, &xdnd, accepted);
-        }
-        drop(state);
         if let Some(entered) = entered {
-            window.handle_input(PlatformInput::FileDrop(entered.entered_at(position)));
+            let taken = window.takes_file_drop(entered.entered_at(position));
+            self.answer_xdnd(taken, finished.is_none());
         }
-        if finished == Some(true) {
-            window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
+        if let Some(usable) = finished {
+            let xdnd = self.0.borrow_mut().xdnd_state.take();
+            let taken = usable && window.takes_file_drop(FileDropEvent::Submit { position });
+            if let Some(xdnd) = xdnd {
+                xdnd_send_finished(&self.0.borrow(), &xdnd, taken);
+            }
+        }
+    }
+
+    fn answer_xdnd(&self, taken: bool, tell: bool) {
+        let mut state = self.0.borrow_mut();
+        if let Some(xdnd) = &mut state.xdnd_state {
+            xdnd.view_answered(taken);
+        }
+        if tell {
+            xdnd_send_status(&state);
         }
     }
 
@@ -1357,13 +1371,13 @@ impl X11Client {
                         xdnd.position =
                             point(px(pos.dst_x as f32 / scale), px(pos.dst_y as f32 / scale));
                     }
+                    xdnd.action = arg4;
                     let position = xdnd.position;
                     let settled = xdnd_go_on(&mut state);
-                    xdnd_send_status(&state, arg4);
                     drop(state);
                     self.settle_xdnd(&window, settled);
-                    window
-                        .handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
+                    let taken = window.takes_file_drop(FileDropEvent::Pending { position });
+                    self.answer_xdnd(taken, true);
                 } else if event.type_ == state.atoms.XdndDrop {
                     state.xdnd_state.as_mut()?.drop_here(arg2);
                     let settled = xdnd_go_on(&mut state);
@@ -1396,7 +1410,7 @@ impl X11Client {
                 }
                 let settled = xdnd_go_on(&mut state);
                 if settled.is_some() && state.xdnd_state.as_ref().is_some_and(Xdnd::refuses) {
-                    xdnd_send_status(&state, x11rb::NONE);
+                    xdnd_send_status(&state);
                 }
                 drop(state);
                 self.settle_xdnd(&window, settled);
@@ -3134,12 +3148,12 @@ fn xdnd_send_finished(state: &X11ClientState, xdnd: &Xdnd, accepted: bool) {
     xdnd_send(state, xdnd.source, state.atoms.XdndFinished, data);
 }
 
-fn xdnd_send_status(state: &X11ClientState, action: u32) {
+fn xdnd_send_status(state: &X11ClientState) {
     let Some(xdnd) = &state.xdnd_state else {
         return;
     };
     let accepted = !xdnd.refuses();
-    let action = if accepted { action } else { x11rb::NONE };
+    let action = if accepted { xdnd.action } else { x11rb::NONE };
     let data = [xdnd.window, u32::from(accepted), 0, 0, action];
     xdnd_send(state, xdnd.source, state.atoms.XdndStatus, data);
 }

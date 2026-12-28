@@ -1,13 +1,11 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use ardia_engine::{
-    BrowserEngine, EngineError, EngineEvent, EngineResult, EngineTabId, Reply, TabInfo,
+    BrowserEngine, EngineError, EngineEvent, EngineResult, EngineTabId, Reply, TabCommand, TabInfo,
 };
 use ardia_state::TabId;
 use futures::future::{Either, select};
-use serde_json::Value;
 
 use super::{AppCoordinator, LeaveState};
 
@@ -85,10 +83,9 @@ pub(crate) async fn ask_page(
     let Some(app) = me.upgrade() else {
         return Answer::Replied(Decision::Stays);
     };
-    let document = document_of(engine, page);
-    let mut reply = app
+    let (document, mut reply) = app
         .take_open_question(page)
-        .unwrap_or_else(|| engine.ask_before_leaving(page));
+        .unwrap_or_else(|| (document_of(engine, page), engine.ask_before_leaving(page)));
     let clock = app.clock();
     drop(app);
     let limit = std::pin::pin!(clock.sleep("page leave answer", ANSWER_LIMIT));
@@ -127,7 +124,6 @@ pub(crate) async fn end_silent_pages(
             break;
         }
         drop(app);
-        let tasks = engine.call_service("ac_tasks_list", "", "{}").await;
         let answered = answered_late(me, silent, gone).await;
         let Some(app) = me.upgrade() else {
             break;
@@ -151,8 +147,15 @@ pub(crate) async fn end_silent_pages(
             .into_iter()
             .partition(|page: &SilentPage| ends(&app, &closing, page));
         *silent = kept;
-        if !ending.is_empty() {
-            app.end_processes(engine, &tasks.unwrap_or_default(), &ending, &closing);
+        for page in &ending {
+            if let Some(document) = page.document
+                && !app.leave_question_shown(page.page)
+            {
+                let command = TabCommand::EndSilentPage { document };
+                if let Err(error) = engine.tab_command(page.page, command) {
+                    log::warn!("Could not end silent page {}: {error}", page.page);
+                }
+            }
         }
         leaving.extend(ending.into_iter().map(|silent| (silent.tab, silent.page)));
         break;
@@ -188,49 +191,6 @@ fn question_shown(me: &Weak<AppCoordinator>, page: EngineTabId) -> bool {
 }
 
 impl AppCoordinator {
-    fn end_processes(
-        &self,
-        engine: &Arc<dyn BrowserEngine>,
-        tasks: &Value,
-        ending: &[SilentPage],
-        closing: &[TabId],
-    ) {
-        let (closed, together) = {
-            let bridge = self.bridge.lock();
-            let together: Vec<(EngineTabId, bool)> = closing
-                .iter()
-                .filter_map(|tab| bridge.tabs.by_left(tab))
-                .map(|page| {
-                    let agreed =
-                        (bridge.leave_states.get(page)).is_some_and(|state| state.may_close());
-                    (*page, agreed)
-                })
-                .collect();
-            (bridge.closing_tabs.clone(), together)
-        };
-        let session = |page: EngineTabId| Some(i64::from(engine.tab_info(page).ok()?.tab_id));
-        let hung: Vec<i64> = ending
-            .iter()
-            .filter_map(|silent| session(silent.page))
-            .collect();
-        let sure_to_close = together.into_iter().filter_map(|(page, agreed)| {
-            let info = engine.tab_info(page).ok()?;
-            (agreed || !info.asks_before_leaving).then(|| i64::from(info.tab_id))
-        });
-        let going: Vec<i64> = closed
-            .into_iter()
-            .filter_map(session)
-            .chain(sure_to_close)
-            .chain(hung.iter().copied())
-            .collect();
-        let own = processes_of_only(tasks, &hung, &going);
-        let tabs: Vec<&TabId> = ending.iter().map(|silent| &silent.tab).collect();
-        log::warn!("{tabs:?} don't answer, so their processes end: {own:?}");
-        for process in own {
-            end_process(process);
-        }
-    }
-
     pub(crate) fn keep_open_questions(&self, pages: Vec<SilentPage>) {
         for silent in pages {
             let SilentPage {
@@ -270,7 +230,7 @@ impl AppCoordinator {
         })
     }
 
-    fn take_open_question(&self, page: EngineTabId) -> Option<Reply<bool>> {
+    fn take_open_question(&self, page: EngineTabId) -> Option<(Option<i32>, Reply<bool>)> {
         let mut bridge = self.bridge.lock();
         let mut open = bridge.open_questions.remove(&page)?;
         if open.reply.try_take().is_some() {
@@ -279,7 +239,7 @@ impl AppCoordinator {
         if open.shown {
             bridge.leave_states.insert(page, LeaveState::Prompting);
         }
-        Some(open.reply)
+        Some((open.document, open.reply))
     }
 
     pub(crate) fn leave_question_shown(&self, page: EngineTabId) -> bool {
@@ -290,49 +250,4 @@ impl AppCoordinator {
         });
         coming || self.bridge.lock().leave_states.get(&page) == Some(&LeaveState::Prompting)
     }
-}
-
-fn processes_of_only(tasks: &Value, hung: &[i64], going: &[i64]) -> Vec<u32> {
-    let mut processes: HashMap<u32, (bool, bool)> = HashMap::new();
-    for task in tasks["tasks"].as_array().into_iter().flatten() {
-        let Some(process) = task["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) else {
-            continue;
-        };
-        let (own, shared) = processes.entry(process).or_default();
-        for tab in task["tabIds"].as_array().into_iter().flatten() {
-            let Some(tab) = tab.as_i64() else {
-                continue;
-            };
-            *own |= hung.contains(&tab) && task["type"] == "renderer";
-            *shared |= !going.contains(&tab);
-        }
-    }
-    let mut own: Vec<u32> = processes
-        .into_iter()
-        .filter(|(process, (own, shared))| {
-            *own && !shared && *process > 1 && *process != std::process::id()
-        })
-        .map(|(process, _)| process)
-        .collect();
-    own.sort_unstable();
-    own
-}
-
-#[cfg(not(test))]
-use crate::platform::ending::end_child as end_process;
-
-#[cfg(test)]
-thread_local! {
-    static ENDED: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-pub(crate) fn ended() -> Vec<u32> {
-    ENDED.with_borrow(Clone::clone)
-}
-
-#[cfg(test)]
-fn end_process(pid: u32) -> bool {
-    ENDED.with_borrow_mut(|ended| ended.push(pid));
-    true
 }

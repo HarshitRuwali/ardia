@@ -20,11 +20,13 @@ pub(crate) struct Xdnd {
     pub(super) source: u32,
     pub(super) window: u32,
     pub(super) position: Point<Pixels>,
+    pub(super) action: u32,
     reader: DropReader,
     asked: Option<Request>,
     time: u32,
     delivered: bool,
     dropped: bool,
+    view_refuses: bool,
 }
 
 impl Xdnd {
@@ -33,11 +35,13 @@ impl Xdnd {
             source,
             window,
             position: Point::default(),
+            action: 0,
             reader: DropReader::new(offered),
             asked: None,
             time: 0,
             delivered: false,
             dropped: false,
+            view_refuses: false,
         }
     }
 
@@ -51,7 +55,11 @@ impl Xdnd {
     }
 
     pub(super) fn refuses(&self) -> bool {
-        self.reader.refuses()
+        self.reader.refuses() || self.view_refuses
+    }
+
+    pub(super) fn view_answered(&mut self, taken: bool) {
+        self.view_refuses = self.delivered && !taken;
     }
 
     pub(super) fn takes(&mut self, reply: Request, data: impl FnOnce() -> Option<Vec<u8>>) -> bool {
@@ -305,6 +313,21 @@ mod tests {
         assert!(!xdnd.takes(asked, || None), "one reply for one request");
         assert!(xdnd.go_on(|_| false).unwrap().entered.is_some());
         assert!(!xdnd.refuses());
+    }
+
+    #[test]
+    fn the_view_is_believed_once_it_has_the_data() {
+        let mut xdnd = Xdnd::new(9, 1, &["text/uri-list"]);
+        let mut asked = None;
+        assert_eq!(xdnd.go_on(|request| asked.replace(request).is_none()), None);
+        xdnd.view_answered(false);
+        assert!(!xdnd.refuses(), "nothing has arrived that it could refuse");
+        assert!(xdnd.takes(asked.unwrap(), || Some(b"https://a.test/".to_vec())));
+        assert!(xdnd.go_on(|_| false).unwrap().entered.is_some());
+        for taken in [false, true, false] {
+            xdnd.view_answered(taken);
+            assert_eq!(xdnd.refuses(), !taken);
+        }
     }
 
     #[test]
