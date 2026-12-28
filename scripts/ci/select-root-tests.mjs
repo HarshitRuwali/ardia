@@ -685,7 +685,7 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
     const limit = Number(process.env.ROOT_TEST_FILE_TIMEOUT_MS) || FILE_TIMEOUT_MS;
-    const deadline = setTimeout(() => {
+    const giveUp = () => {
       timedOut = true;
       const family = processFamily(child.pid);
       const seen = existsSync(progress) ? readFileSync(progress, "utf8") : "";
@@ -693,8 +693,16 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
       stop(child, family);
       child.stdout.destroy();
       child.stderr.destroy();
-    }, limit);
+    };
+    const startsWith = process.env.ROOT_TEST_FILE_TIMEOUT_STARTS_WITH;
+    let deadline = startsWith ? undefined : setTimeout(giveUp, limit);
+    const watch = startsWith && setInterval(() => {
+      if (!existsSync(startsWith)) return;
+      clearInterval(watch);
+      deadline = setTimeout(giveUp, limit);
+    }, 20);
     child.on("close", (code, signal) => {
+      clearInterval(watch);
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
       const skips = timedOut ? [] : jsonLines(skipped);

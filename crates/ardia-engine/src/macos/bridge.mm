@@ -2843,7 +2843,10 @@ NSDictionary<NSString *, WindowOp> *WindowOps() {
         return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:container]));
       },
       @"openExtensionView" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        ArdiaCoreTab *tab = [window openExtensionView:Str(a, @"url") profile:NeedProfile(a, @"profile") kind:Str(a, @"kind")];
+        ArdiaCoreTab *tab = [window openExtensionView:Str(a, @"url")
+                                              profile:NeedProfile(a, @"profile")
+                                                 kind:Str(a, @"kind")
+                                              request:(int)OptNum(a, @"request", 0)];
         return tab ? @(TabIdent(tab)) : nil;
       },
       @"restoreTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {

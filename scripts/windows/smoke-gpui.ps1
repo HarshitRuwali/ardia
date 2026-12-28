@@ -51,6 +51,10 @@ $testBuild = Test-Path -LiteralPath (Join-Path (Split-Path -Parent $exe) "Ardia.
 if ($NoFeatures -and $testBuild) { throw "'$App' carries an Ardia.test-build marker, so -NoFeatures wouldn't check the package people run" }
 $dataDir = Join-Path $outRoot "scratch-data"
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$dataAccess = New-Object System.Security.AccessControl.DirectorySecurity
+$dataAccess.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", [System.Security.AccessControl.AccessControlSections]::Access)
+[System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]::new($dataDir), $dataAccess)
 
 $seedSession = [ordered]@{
   version = 2
@@ -191,7 +195,6 @@ function Invoke-PipeRequest([System.IO.StreamWriter]$writer, [System.IO.StreamRe
   return $reply.result
 }
 
-$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $stdoutPath = Join-Path $outRoot "stdout.log"
 $stderrPath = Join-Path $outRoot "stderr.log"
 

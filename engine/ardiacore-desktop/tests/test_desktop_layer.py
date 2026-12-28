@@ -138,6 +138,19 @@ class DesktopLayerTests(unittest.TestCase):
         self.assertEqual(sorted(routed), sorted(system))
 
 
+def run_with_real_code(name, parts):
+    program = (ROOT / 'tests' / name).read_text()
+    for part, code in parts.items():
+        program = program.replace(f'@@{part}@@', code)
+    with tempfile.TemporaryDirectory(prefix='ardia-extension-') as scratch:
+        unit = pathlib.Path(scratch, name)
+        unit.write_text(program)
+        binary = unit.with_suffix('')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                        '-I', str(ROOT / 'tests'), str(unit), '-o', str(binary)], check=True, timeout=120)
+        subprocess.run([str(binary)], check=True, timeout=60)
+
+
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
 class StandaloneHeaderTests(unittest.TestCase):
     def test_extension_view_ownership_for_integer_and_pointer_windows(self):
@@ -148,6 +161,28 @@ class StandaloneHeaderTests(unittest.TestCase):
                             str(ROOT / 'tests/extension_view_policy_test.cc'), '-o', str(binary)],
                            check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_a_popup_that_cannot_open_answers_its_own_call_in_every_order(self):
+        def cut(path, start, end):
+            text = path.read_text()
+            at = text.index(start)
+            return text[at:text.index(end, at) + len(end)]
+
+        requests = DESKTOP / 'ac_desktop_extension_requests.cc'
+        parts = {
+            'REQUESTS': cut(requests, 'bool IsExtensionPopupWaiting(', '\n}\n')
+            + cut(requests, 'void AnswerExtensionPopup(', '\n}\n'),
+            'OPEN': cut(DESKTOP / 'ac_desktop_extension_view.cc',
+                        'std::unique_ptr<DesktopExtensionView> DesktopExtensionView::Open(', '\n}\n'),
+            'LINUX': re.sub(r'\n    if \(IsRunningOnWayland\(\)\) \{.*?\n    \}\n', '\n', cut(
+                LINUX / 'ac_linux_app_host.cc', '    Browser* browser = ardia::desktop::ExtensionViewBrowser(',
+                '    if (!view) {\n      reply.SendDict(base::DictValue().Set("tab", base::Value()));\n'
+                '      return;\n    }\n'), flags=re.S),
+            'WINDOWS': cut(WIN / 'host.cc', '  Browser* browser = ardia::desktop::ExtensionViewBrowser(',
+                           '  if (!view) {\n    std::move(reply).Run(base::Value(base::DictValue().Set("tab", '
+                           'base::Value())));\n    return;\n  }\n'),
+        }
+        run_with_real_code('extension_view_open_test.cc', parts)
 
     def test_a_tab_muted_while_it_plays_keeps_its_media_session_in_every_order(self):
         name = 'chromium-muted-tab-keeps-media-session.patch'
@@ -3866,6 +3901,27 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
             r'GetWindowIdOfTab\(\s*\+?\s*active_tab->GetContents\(\)\) != window_id\) \{\n'
             r'\+      return RespondNow\(Error\(kOpenPopupInactiveWindow\)\);',
         )
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_the_window_checks_know_the_current_window_and_other_profiles(self):
+        checks = ('bool CanSee(', 'std::optional<int> SeenWindowId(', 'std::vector<content::WebContents*> TabsOf(',
+                  'bool HasNoWebTab(')
+        code = '\n'.join(patch_function(self.patch, f'+{check}') + '\n+}' for check in checks)
+        run_with_real_code('extension_window_checks_test.cc', {'CHECKS': re.sub(r'(?m)^\+', '', code)})
+
+    def test_a_call_for_a_window_without_a_web_tab_fails_before_it_acts(self):
+        guard = r'\+#if BUILDFLAG\(IS_LINUX\) \|\| BUILDFLAG\(IS_WIN\)\n'
+        refuses = (guard + r'\+  if \(params->options\.window_id &&\n'
+                   r'\+      ardia_app_windows::HasNoWebTab\(this, \*params->options\.window_id\)\) \{\n'
+                   r'\+    return RespondNow\(Error\("[^"]+"\)\);\n\+  \}\n\+#endif\n\+\n')
+        self.assertRegex(self.patch, refuses + r'   if \(params->options\.window_id\) \{\n     // Resolve the window ID')
+        self.assertRegex(self.patch, refuses + r'   SidePanelService\* service = GetService\(\);\n'
+                                               r'   base::expected<bool, std::string> close_panel_result;')
+        lacks = r'\+ +if \(ardia_app_windows::HasNoWebTab\(this, window_id\)\) \{\n'
+        self.assertRegex(self.patch, guard + lacks + r'\+    \*error = "[^"]+";\n\+    return nullptr;\n\+  \}\n\+#endif\n'
+                                     r'   WindowController\* window_controller =\n[^\n]+chrome_details_, window_id,')
+        self.assertRegex(self.patch, guard + lacks + r'\+      return RespondNow\(Error\("[^"]+"\)\);\n\+    \}\n\+#endif\n'
+                                     r'     target_window = ExtensionTabUtil::GetControllerFromWindowID\(')
 
     def test_the_first_tab_of_an_empty_window_gets_its_own_page(self):
         create = patch_function(self.patch, 'ExtensionFunction::ResponseAction TabsCreateFunction::Run() {')
