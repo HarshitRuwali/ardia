@@ -7,10 +7,12 @@ import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
 
 const SKIP_REPORTER = new URL("./skip-reporter.mjs", import.meta.url).href;
+const FAILURE_REPORTER = new URL("./failure-reporter.mjs", import.meta.url).href;
 const TEST_PROGRESS = new URL("./root-test-progress.mjs", import.meta.url).href;
 const TEST_PART = new URL("./root-test-part.mjs", import.meta.url).href;
 const KNOWN_ISSUES = new URL("./known-issues.json", import.meta.url);
 const NEEDS_A_MAC = /\b(?:macos|mac|appkit|mach-o|plutil|plistbuddy|lipo|codesign|bsd stat)\b|\/applications\b/i;
+const NEEDS_LINUX = /^needs Linux\b/;
 const RUN_BY_ANOTHER_WORKFLOW = [
   /^needs [\w, -]+ \(the Linux workflow installs them\)$/,
   /^runs only as root$/,
@@ -172,6 +174,23 @@ const CARGO_PATH_CONSUMERS = new Set([
 const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift))$/s;
 const ENTRY_GUARDS_SCAN_PATTERN = /\.(?:[cm]?js|m?ts)$/;
 const CONTROL_START_SCAN_PATTERN = /^scripts\/.*\.(?:mjs|ps1)$/s;
+const END_GROUP_SCAN_PATTERN = /^scripts\/(?:.*\.(?:mjs|js|py|sh)|(?:.*\/)?[^./]+)$/s;
+const SCANNED_PATHS = new Map([
+  ["scripts/lib/ci-status-watchers.test.mjs", /^scripts\/.*(?:\.test|-fixtures)\.mjs$/s],
+  ["scripts/lib/scratch-git.test.mjs", /\.test\.(?:[cm]?js|ts)$|test.*\.py$/s],
+  ["scripts/lib/packages.test.mjs", /^(?:scripts|apps\/docs\/scripts|apps\/browser\/src|\.github|packages\/ardiacore\/tests)\/.*\.[cm]?js$|^engine\/.*\.mjs$/s],
+  ["scripts/linux/reauth-check.test.mjs", /^scripts\/.*\.[cm]?js$/s],
+  ["scripts/release-notes-paths.test.mjs", /^(?:scripts|\.agents\/skills\/release\/scripts|\.github\/workflows)\/.*\.(?:sh|[cm]?js|py|ya?ml)$/s],
+  ["scripts/lib/git-fetch.test.mjs", /^scripts\/agent\/film-[a-z-]+$/],
+  ["scripts/symbols/build-versions.test.mjs", /^(?:scripts|apps\/dashboard\/src)\/(?!.*\.test\.\w+$).*\.(?:tsx?|mjs)$/s],
+  ["scripts/ci/app-types.test.mjs", /^apps\/(?:site|dashboard)\/(?:[^/]+\.(?:ts|mjs)|(?:src|scripts)\/.*\.(?:tsx?|m?js|astro))$/s],
+]);
+const SCANNED_TEXT = new Map([
+  ["scripts/agent/run.test.mjs", [/^(?:scripts|infra|engine|packages|\.agents\/skills)\//, /gh auth (?:status)/]],
+  ["scripts/ci/metal-toolchain.test.mjs", [/^(?:\.github|scripts)\//, /-downloadComponent (?:MetalToolchain)/]],
+  ["scripts/lib/cargo-path.test.mjs", [/^(?:scripts|(?:apps|packages)\/[^/]+\/scripts)\/(?!.*\.test\.(?:[cm]?[jt]s|ps1)$)/s, /\.cargo\}?[\\/]bin|rustup(?:\.sh)?"?\s+target\s+add\b/i]],
+  ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|wav|png|jpg)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/, { skipsBinary: true }]],
+]);
 const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
 const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:ardia-app\/resources\/ubo\.sh|ardia-app\/src\/content_blocker\/|ardia-ui\/src\/settings\/data\.rs)/;
@@ -201,7 +220,46 @@ export function globToRegExp(glob) {
 
 export const PYTHON_SCRIPT_PATTERN = /\.py$|(?:^|\/)[^./]+$/s;
 
-export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
+function textOnDisk(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+const mayRunPython = (file) => !file.startsWith("third_party/") && PYTHON_SCRIPT_PATTERN.test(file);
+const runsPython = (file, textOf) => mayRunPython(file) && (file.endsWith(".py") || /^#!.*python/.test(textOf(file) ?? "#!python"));
+const pickedByText = (file) => (mayRunPython(file) && !file.endsWith(".py")) || [...SCANNED_TEXT.values()].some(([paths]) => paths.test(file));
+
+const isBinary = (text) => Buffer.from(text).subarray(0, 8000).includes(0);
+
+export function changedTexts(changedFiles) {
+  const texts = new Map((changedFiles ?? []).filter(pickedByText).map((file) => [file, textOnDisk(file)]));
+  const absent = [...texts.keys()].filter((file) => texts.get(file) === null);
+  if (absent.length) {
+    const git = (args, options = {}) => spawnSync("git", args, {
+      encoding: "utf8", maxBuffer: 1 << 28, ...options, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+    });
+    const tree = git(["ls-tree", "-r", "-z", "--full-tree", "HEAD"]);
+    const listed = new Map([...(tree.stdout ?? "").matchAll(/(\d+) blob ([0-9a-f]+)\t([^\0]+)\0/g)].map(([, mode, blob, file]) => [file, { mode, blob }]));
+    const inHead = absent.filter((file) => tree.status !== 0 || listed.has(file));
+    for (const file of inHead) texts.set(file, undefined);
+    const readable = inHead.filter((file) => listed.has(file) && listed.get(file).mode !== "120000").map((file) => [file, listed.get(file).blob]);
+    const known = git(["cat-file", "--batch-check"], { input: readable.map(([, blob]) => `${blob}\n`).join("") }).stdout ?? "";
+    const missing = [...known.matchAll(/^([0-9a-f]+) missing$/gm)].map(([, blob]) => blob);
+    if (missing.length) {
+      git(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-filter", "--stdin", "origin"], { input: `${missing.join("\n")}\n`, timeout: 45_000 });
+    }
+    for (const [file, blob] of readable) {
+      const { status, stdout } = git(["cat-file", "blob", blob]);
+      if (status === 0) texts.set(file, stdout);
+    }
+  }
+  return (file) => (texts.has(file) ? texts.get(file) : textOnDisk(file));
+}
+
+export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles, textOf = textOnDisk }) {
   if (eventName !== "pull_request" || fullCi === "true") {
     return { full: true, globs: allGlobs };
   }
@@ -224,6 +282,14 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     if (PYTHON_SCRIPT_PATTERN.test(file)) selected.add("scripts/python-pools.test.mjs");
     if (ENTRY_GUARDS_SCAN_PATTERN.test(file)) selected.add("scripts/lib/entry-guards.test.mjs");
     if (CONTROL_START_SCAN_PATTERN.test(file)) selected.add("scripts/lib/control-start.test.mjs");
+    if (END_GROUP_SCAN_PATTERN.test(file)) selected.add("scripts/lib/end-group.test.mjs");
+    if (runsPython(file, textOf)) selected.add("scripts/engine/fetch-ci-engine.test.mjs");
+    for (const [testFile, paths] of SCANNED_PATHS) if (paths.test(file)) selected.add(testFile);
+    for (const [testFile, [paths, text, { skipsBinary = false } = {}]] of SCANNED_TEXT) {
+      if (!paths.test(file)) continue;
+      const found = textOf(file);
+      if (found === undefined || (text.test(found ?? "") && !(skipsBinary && isBinary(found)))) selected.add(testFile);
+    }
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
@@ -536,7 +602,7 @@ export function partitionFiles(files, totalShards, penalty = 0) {
 }
 
 export function skipExpected(reason, platform = process.platform) {
-  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
+  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || (platform !== "linux" && NEEDS_LINUX.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
 }
 
 export function macSkipLeftOut(file, source, reason, platform = process.platform) {
@@ -590,20 +656,26 @@ function stop(child, family) {
   }
 }
 
-function runTestFile(unit) {
+const jsonLines = (path) => existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+
+export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
   const [file, part] = unit.split("#");
   return new Promise((resolve) => {
     const started = Date.now();
     const chunks = [];
     const reports = mkdtempSync(join(tmpdir(), "root-test-"));
     const skipped = join(reports, "skipped");
+    const failed = join(reports, "failed");
     const progress = join(reports, "progress");
     const child = spawn(process.execPath, [
       "--no-warnings", ...(part ? ["--import", TEST_PART] : []), "--import", TEST_PROGRESS, "--test",
       "--test-reporter=spec", "--test-reporter-destination=stdout",
       `--test-reporter=${SKIP_REPORTER}`, `--test-reporter-destination=${skipped}`,
+      `--test-reporter=${FAILURE_REPORTER}`, `--test-reporter-destination=${failed}`,
+      ...names.map((name) => `--test-name-pattern=^${name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}$`),
       file,
     ], {
+      cwd,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, ROOT_TEST_PROGRESS: progress, ...(part ? { ROOT_TEST_PART: part } : {}) },
       detached: true,
@@ -624,7 +696,8 @@ function runTestFile(unit) {
     child.on("close", (code, signal) => {
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
-      const skips = code === 0 && existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+      const skips = timedOut ? [] : jsonLines(skipped);
+      const failures = code === 0 || timedOut ? [] : jsonLines(failed);
       rmSync(reports, { recursive: true, force: true });
       const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason) || macSkipLeftOut(file, testSource(file), reason)) : [];
       resolve({
@@ -636,6 +709,8 @@ function runTestFile(unit) {
         output,
         skips,
         surprises,
+        failures,
+        timedOut,
       });
     });
   });
@@ -688,6 +763,7 @@ function runPlan() {
     fullCi: process.env.FULL_CI ?? "",
     allGlobs,
     changedFiles,
+    textOf: changedTexts(changedFiles),
   });
   const files = full ? null : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromGitTree, namedPathsOf: namedPathsOnDisk })?.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file)) ?? null;
   const shards = chooseShards({ full, files, penalty: shardOnePenalty(process.env) });
@@ -723,6 +799,7 @@ async function runTests() {
     fullCi: process.env.FULL_CI ?? "",
     allGlobs,
     changedFiles,
+    textOf: changedTexts(changedFiles),
   });
   const selected = full ? expandFromDisk(globs) : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromDisk, namedPathsOf: namedPathsOnDisk });
   const files = selected.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file));
@@ -741,7 +818,8 @@ async function runTests() {
   const started = Date.now();
   const before = cpuTimes();
   const outcomes = await runPool(assigned, concurrency);
-  const failed = outcomes.filter((outcome) => outcome.code !== 0);
+  let failed = outcomes.filter((outcome) => outcome.code !== 0);
+  if (failed.length) failed = await (await import("./main-already-fails.mjs")).withoutMainsFailures(failed, { run: runTestFile });
   const slowest = [...outcomes].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
   console.log(`Shard ${shard}/${totalShards} finished in ${elapsed}s: ${outcomes.length - failed.length} passed, ${failed.length} failed, CPU ${cpuBusy(before, cpuTimes())}% busy`);

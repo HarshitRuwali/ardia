@@ -159,17 +159,7 @@ void ReadDesktopEnvironment(base::Environment& environment) {
   } else if (home) {
     desktop.autostart_directory = Below(*home, ".config/autostart");
   }
-  if (const auto data = AbsoluteVariable(environment, "XDG_DATA_HOME")) {
-    desktop.application_directories.push_back(Below(*data, "applications"));
-  } else if (home) {
-    desktop.application_directories.push_back(Below(*home, ".local/share/applications"));
-  }
-  const std::string shared = NonEmptyVariable(environment, "XDG_DATA_DIRS").value_or("/usr/local/share:/usr/share");
-  for (const std::string& directory : AbsoluteDirectories(shared)) {
-    desktop.application_directories.push_back(Below(directory, "applications"));
-  }
   desktop.search_path = AbsoluteDirectories(environment.GetVar("PATH").value_or(""));
-  desktop.current_desktop = environment.GetVar("XDG_CURRENT_DESKTOP").value_or("");
 }
 
 const base::CommandLine& CommandLine() {
@@ -598,6 +588,13 @@ void InitializeLinuxLaunchConfig() {
     if (downloads) {
       command->AppendSwitchNative("ardia-downloads-dir", *downloads);
     }
+  }
+}
+
+void StartLinuxAppInItsOwnProfile() {
+  auto* command = base::CommandLine::ForCurrentProcess();
+  if (LinuxAppLibraryMode() && !command->HasSwitch(switches::kProfileDirectory)) {
+    command->AppendSwitchASCII(switches::kProfileDirectory, "Default");
   }
 }
 

@@ -461,7 +461,7 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
     "plugins/v3/host/browser.rs": 1,
     "scripting.rs": 1,
     "shared_folders/bindings/rounds.rs": 1,
-    "undo_reopen/mod.rs": 2,
+    "undo_reopen/mod.rs": 3,
     "webkit/tabs.rs": 1,
   };
   const close = /\bAction::(?:CloseTabs|CloseGroup|CloseSyncedTabs|CloseTabsClosedElsewhere|ForgetTabs|CleanUpTabs)\s*\{(?!\s*\.\.)/g;
@@ -1095,7 +1095,9 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   const [queued, surfaces] = frame.split("TransactionFrame::Chrome(images) => images,");
   assert.match(queued, /TransactionFrame::Queued\(drawable, composited\) => \{\s*self\.restore_queues\(\);\s*drawable\.present\(\);/, "the queue comes back together with its next frame (#16851)");
   assert.doesNotMatch(surfaces, /restore_queues/, "steady frames must not re-expose a pre-motion drawable");
-  assert.match(surfaces, /image\.texture\.iosurface\(\)[\s\S]*?layer\.setContents\(Some\([\s\S]*?current\.push\(frame\)/);
+  assert.match(surfaces, /image\.texture\.iosurface\(\)[\s\S]*?frame\.set_contents\(Some\([\s\S]*?current\.push\(frame\)/);
+  assert.match(body(metal, "set_contents"), /with_disabled_actions\(\|\| unsafe \{ self\.image\.layer\.setContents\(contents\) \}\)/);
+  assert.equal(maskLiterals(production(read(metal))).match(/\bsetContents\b/g)?.length, 1, "all Metal contents swaps must disable implicit animation, including queue restoration (#18641)");
   assert.doesNotMatch(surfaces, /\.(?:present|presentDrawable)\(/, "chrome must bypass the image queue during native motion");
   for (const name of ["ChromeImage", "ChromeSurface"]) {
     const fields = block(production(read(metal)), new RegExp("\\bstruct " + name + " \\{([^}]+)\\}"), name);
@@ -5971,6 +5973,11 @@ test("folder_watch only attaches RecursiveMode::Recursive through streams::watch
   assert.match(restart, /super::streams::watches\(&state\.roots\)/, "backend::restart must plan watches through streams::watches");
   assert.match(restart, /watcher\.watch\(&watch\.path,\s*recursive_mode\(watch\.mode\)\)/, "backend::restart must translate WatchMode via recursive_mode");
   assert.doesNotMatch(restart, /\bRecursiveMode::Recursive\b/, "backend::restart must never hardcode RecursiveMode::Recursive");
+  const pollers = rust(app).filter((path) => /\b(?:RecommendedWatcher|recommended_watcher|ReadDirectoryChangesWatcher::new)\b/.test(production(read(path))));
+  assert.deepEqual(pollers, [`${app}/folder_watch/linux.rs`], "notify's Windows watcher wakes ten times a second per watcher, so Windows folders go through folder_watch/windows.rs");
+  const port = production(read(`${app}/folder_watch/windows.rs`));
+  assert.match(functionBody(port, "next"), /GetQueuedCompletionStatus\([^;]*\bINFINITE,?\s*\)/, "the Windows folder watcher sleeps until Windows reports a change");
+  assert.match(functionBody(port, "completed"), /folder\.close\(\);[\s\S]*\bdrop\(folders\);/, "a folder whose watch failed is closed before the lock is released, so whoever stops watching it can rename its parent right away");
   const streams = production(read(`${app}/folder_watch/streams.rs`));
   const streamMode = functionBody(streams, "stream_mode");
   assert.ok(streamMode, "streams::stream_mode exists");

@@ -203,6 +203,7 @@ inline Value::Value(DictValue&& value) : dict(std::make_shared<DictValue>(std::m
 namespace switches {
 inline constexpr char kUserDataDir[] = "user-data-dir";
 inline constexpr char kNoStartupWindow[] = "no-startup-window";
+inline constexpr char kProfileDirectory[] = "profile-directory";
 inline constexpr char kNoFirstRun[] = "no-first-run";
 inline constexpr char kNoDefaultBrowserCheck[] = "no-default-browser-check";
 inline constexpr char kHideCrashRestoreBubble[] = "hide-crash-restore-bubble";
@@ -445,12 +446,8 @@ int main(int argc, char** argv) {
     const char* autostart = std::getenv("FIXTURE_AUTOSTART");
     if (autostart) assert(desktop.autostart_directory == std::string(autostart));
     else assert(!desktop.autostart_directory);
-    const char* applications = std::getenv("FIXTURE_APPLICATIONS");
-    assert(joined(desktop.application_directories) == (applications ? applications : ""));
     const char* search = std::getenv("FIXTURE_SEARCH_PATH");
     assert(joined(desktop.search_path) == (search ? search : ""));
-    const char* current = std::getenv("FIXTURE_CURRENT_DESKTOP");
-    assert(desktop.current_desktop == (current ? current : ""));
   } else if (scenario == "versions") {
     assert(ardiacore::WellFormedLinuxVersion("0.2.44\n") == std::string("0.2.44"));
     assert(ardiacore::WellFormedLinuxVersion(" 0.2.44-nightly.3 \n\n") == std::string("0.2.44-nightly.3"));
@@ -468,6 +465,11 @@ int main(int argc, char** argv) {
     assert(ardiacore::LinuxAppLibraryMode());
     assert(command->HasSwitch("no-startup-window"));
     assert(command->HasSwitch("ardia-added-no-startup-window") == !own_no_startup_window);
+    const char* own_directory = std::getenv("FIXTURE_OWN_PROFILE_DIRECTORY");
+    assert(command->HasSwitch("profile-directory") == (own_directory != nullptr));
+    ardiacore::StartLinuxAppInItsOwnProfile();
+    assert(command->GetSwitchValueASCII("profile-directory") == std::string(own_directory ? own_directory : "Default"));
+    assert(command->SwitchCount("profile-directory") == 1);
     const char* expected = std::getenv("FIXTURE_EXPECTED_DATA_DIR");
     assert(expected != nullptr);
     assert(command->GetSwitchValueNative("ardia-data-dir") == std::string(expected));
@@ -498,6 +500,8 @@ int main(int argc, char** argv) {
     assert(command->SwitchCount("disk-cache-size") == 1);
   } else if (scenario == "app-library-inactive") {
     assert(!ardiacore::LinuxAppLibraryMode());
+    ardiacore::StartLinuxAppInItsOwnProfile();
+    assert(!command->HasSwitch("profile-directory"));
   } else {
     assert(false);
   }
@@ -909,20 +913,14 @@ fn main() {
 
     def test_desktop_folders_follow_the_xdg_variables_then_home(self):
         self.run_case('desktop', environment={
-            'HOME': '/home/someone/', 'XDG_CONFIG_HOME': '/cfg//', 'XDG_DATA_HOME': '/data', 'XDG_DATA_DIRS': '/opt/share/:relative::/usr/share',
-            'PATH': '/usr/local/bin:bin::/usr/bin/:/', 'XDG_CURRENT_DESKTOP': 'ubuntu:GNOME',
-            'FIXTURE_CURRENT_DESKTOP': 'ubuntu:GNOME', 'FIXTURE_AUTOSTART': '/cfg/autostart', 'FIXTURE_APPLICATIONS': '/data/applications|/opt/share/applications|/usr/share/applications|',
+            'HOME': '/home/someone/', 'XDG_CONFIG_HOME': '/cfg//', 'PATH': '/usr/local/bin:bin::/usr/bin/:/', 'FIXTURE_AUTOSTART': '/cfg/autostart',
             'FIXTURE_SEARCH_PATH': '/usr/local/bin|/usr/bin|/|'})
         self.run_case('desktop', environment={
-            'HOME': '/home/someone', 'XDG_CONFIG_HOME': 'relative', 'XDG_DATA_HOME': '', 'XDG_DATA_DIRS': '', 'PATH': '', 'XDG_CURRENT_DESKTOP': '',
-            'FIXTURE_AUTOSTART': '/home/someone/.config/autostart',
-            'FIXTURE_APPLICATIONS': '/home/someone/.local/share/applications|/usr/local/share/applications|/usr/share/applications|'})
-        self.run_case('desktop', environment={
-            'HOME': '', 'XDG_CONFIG_HOME': '', 'XDG_DATA_HOME': '', 'XDG_DATA_DIRS': '/', 'PATH': '/bin', 'XDG_CURRENT_DESKTOP': '',
-            'FIXTURE_APPLICATIONS': '/applications|', 'FIXTURE_SEARCH_PATH': '/bin|'})
+            'HOME': '/home/someone', 'XDG_CONFIG_HOME': 'relative', 'PATH': '', 'FIXTURE_AUTOSTART': '/home/someone/.config/autostart'})
+        self.run_case('desktop', environment={'HOME': '', 'XDG_CONFIG_HOME': '', 'PATH': '/bin', 'FIXTURE_SEARCH_PATH': '/bin|'})
 
     def test_children_read_no_package_or_cli_environment(self):
-        self.run_case('desktop', 'type=renderer', environment={'HOME': '/home/someone', 'XDG_DATA_DIRS': '/usr/share', 'PATH': '/usr/bin', 'XDG_CURRENT_DESKTOP': 'Hyprland'})
+        self.run_case('desktop', 'type=renderer', environment={'HOME': '/home/someone', 'PATH': '/usr/bin'})
         package = self.package_root('child-package', '1.0.0\n')
         self.run_case('package', 'type=renderer', environment={'FIXTURE_EXE_DIR': str(package)})
         self.run_case('cli', 'type=renderer', environment={'HOME': '/home/someone', 'ARDIA_CLI_HOME': '/tmp/cli-home'})
@@ -939,6 +937,20 @@ fn main() {
         self.run_case('app-library-data-dir', '--app-id=mldnpnnoiloahfhddhobgjeophloidmo', environment=env)
         self.run_case('app-library-data-dir', '--no-startup-window',
                       environment={**env, 'FIXTURE_OWN_NO_STARTUP_WINDOW': '1'})
+
+    def test_the_app_starts_in_its_own_profile_once_it_is_the_browser(self):
+        bundle = self.root / 'own-profile'
+        bundle.mkdir()
+        (bundle / 'libardia_app.so').write_text('stub')
+        env = {'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/ardia-app',
+               'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-app'}
+        self.run_case('app-library-data-dir', environment=env)
+        self.run_case('app-library-data-dir', '--app-id=mldnpnnoiloahfhddhobgjeophloidmo', '--profile-directory=Profile 1',
+                      environment={**env, 'FIXTURE_OWN_PROFILE_DIRECTORY': 'Profile 1'})
+        patch = (REPO / 'engine/patches/chromium-linux-launch-config.patch').read_text()
+        added = patch[patch.index('--- a/chrome/app/chrome_main_delegate.cc'):]
+        self.assertEqual(added.count('StartLinuxAppInItsOwnProfile();'), 1)
+        self.assertLess(added.index('ardiacore::HandOffAfterSingleton('), added.index('ardiacore::StartLinuxAppInItsOwnProfile();'))
 
     def test_an_out_of_process_engine_starts_like_the_app_without_its_library(self):
         bundle = self.root / 'no-library-bundle'

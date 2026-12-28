@@ -711,6 +711,23 @@ fn display_time(seconds: f64) -> Option<Duration> {
         .filter(|time| !time.is_zero())
 }
 
+#[allow(missing_docs)]
+pub fn with_disabled_actions<R>(f: impl FnOnce() -> R) -> R {
+    struct RestoreActions;
+
+    impl Drop for RestoreActions {
+        fn drop(&mut self) {
+            CATransaction::setDisableActions(false);
+        }
+    }
+
+    let _restore = (!CATransaction::disableActions()).then(|| {
+        CATransaction::setDisableActions(true);
+        RestoreActions
+    });
+    f()
+}
+
 type ChromeTexture = Retained<ProtocolObject<dyn MTLTexture>>;
 
 struct ChromeImage {
@@ -779,9 +796,15 @@ struct ChromeSurface {
     spares: SmallVec<[ChromeTexture; 2]>,
 }
 
+impl ChromeSurface {
+    fn set_contents(&self, contents: Option<&objc2::runtime::AnyObject>) {
+        with_disabled_actions(|| unsafe { self.image.layer.setContents(contents) });
+    }
+}
+
 impl Drop for ChromeSurface {
     fn drop(&mut self) {
-        unsafe { self.image.layer.setContents(self.queue.as_deref()) };
+        self.set_contents(self.queue.as_deref());
     }
 }
 
@@ -888,7 +911,7 @@ impl ChromeSurfaces {
                     spares: SmallVec::new(),
                 },
             };
-            unsafe { frame.image.layer.setContents(Some((*surface).as_ref())) };
+            frame.set_contents(Some((*surface).as_ref()));
             current.push(frame);
         }
         self.shown.replace(current);
@@ -1486,7 +1509,7 @@ impl MetalRenderer {
         layer.setDrawableSize(old.drawableSize());
         layer.setContentsScale(old.contentsScale());
         layer.setContentsGravity(&old.contentsGravity());
-        layer.setPresentsWithTransaction(old.presentsWithTransaction());
+        with_disabled_actions(|| layer.setPresentsWithTransaction(old.presentsWithTransaction()));
         self.layer = Some(layer);
         true
     }
@@ -1572,7 +1595,7 @@ impl MetalRenderer {
         if let Some(layer) = &self.layer
             && layer.presentsWithTransaction() != transaction
         {
-            layer.setPresentsWithTransaction(transaction);
+            with_disabled_actions(|| layer.setPresentsWithTransaction(transaction));
         }
     }
 
@@ -6327,6 +6350,62 @@ mod tests {
                 renderer.chrome_surfaces_bound(),
                 "moving chrome binds again"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chrome_queue_handoffs_never_animate_an_old_picture() -> Result<()> {
+        use objc2_quartz_core::{CALayer, CARenderer};
+
+        let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
+        renderer.update_drawable_size(size(DevicePixels(16), DevicePixels(16)));
+        renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
+        let layer = renderer.layer().context("the Metal layer")?.retain();
+        let descriptor = MTLTextureDescriptor::new();
+        unsafe {
+            descriptor.setWidth(16);
+            descriptor.setHeight(16);
+        }
+        descriptor.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        let target = renderer
+            .device
+            .newTextureWithDescriptor(&descriptor)
+            .context("compositor target")?;
+        let compositor = unsafe { CARenderer::rendererWithMTLTexture_options(&target, None) };
+        let root = CALayer::new();
+        let bounds = objc2_core_foundation::CGRect::new(
+            objc2_core_foundation::CGPoint::new(0., 0.),
+            CGSize::new(16., 16.),
+        );
+        root.setFrame(bounds);
+        layer.setFrame(bounds);
+        root.addSublayer(&layer);
+        compositor.setBounds(bounds);
+        compositor.setLayer(Some(&root));
+        let queue = draw_chrome(&mut renderer, &layer)?;
+        CATransaction::flush();
+        for disabled in [true, false] {
+            for step in 0..=SETTLED_CHROME_FRAMES + 1 {
+                let returning = step > SETTLED_CHROME_FRAMES;
+                CATransaction::begin();
+                CATransaction::setAnimationDuration(60.);
+                CATransaction::setDisableActions(disabled && !returning);
+                renderer.set_chrome_transaction(step == 0);
+                let picture = draw_chrome(&mut renderer, &layer);
+                let actions = CATransaction::disableActions();
+                CATransaction::commit();
+                CATransaction::flush();
+                assert_eq!(actions, disabled && !returning);
+                assert_eq!(ptr::eq(&*picture?, &*queue), returning);
+                assert!(
+                    !layer
+                        .animationKeys()
+                        .is_some_and(|keys| keys.containsObject(&NSString::from_str("contents"))),
+                    "frame {step} animated the saved drawable queue"
+                );
+            }
         }
         Ok(())
     }

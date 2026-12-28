@@ -9,6 +9,7 @@ pub mod key_loss;
 pub mod labels;
 pub mod motion;
 pub mod organize;
+mod page_address;
 pub mod provider_queries;
 pub mod pulse;
 mod selection;
@@ -32,6 +33,7 @@ use ardia_state::omnibox::providers::{
     ExtensionCandidate, ExtensionOpen, PluginProvider, ProviderConfig, ProviderRow,
     ProviderSection, QUERY_SLOT, ROWS_PER_PROVIDER, match_provider_rows, provider_configs,
 };
+use ardia_state::omnibox::readable::readable_url;
 use ardia_state::omnibox::site_search::{
     KeyModifiers, KeywordProvider, ScopeKey, ScopeSources, SearchScope, SiteSearchKey,
     SiteSearchKeyState, keyword_by_space, keyword_scope_with_hosts, offered_site_search_with_hosts,
@@ -242,6 +244,7 @@ pub struct CommandPanel {
     pub extensions: Vec<ExtensionCandidate>,
     pub providers: Vec<ActiveProvider>,
     pub keyword_scopes: bool,
+    pub(crate) fixed_placeholder: Option<&'static str>,
     provider_rows: HashMap<String, (String, Vec<ProviderRow>)>,
     provider_round: u64,
     provider_tasks: Vec<gpui::Task<()>>,
@@ -512,6 +515,7 @@ impl CommandPanel {
             extensions: Vec::new(),
             providers: Vec::new(),
             keyword_scopes: true,
+            fixed_placeholder: None,
             provider_rows: HashMap::new(),
             provider_round: 0,
             provider_tasks: Vec::new(),
@@ -553,17 +557,6 @@ impl CommandPanel {
 
     pub fn is_hero(&self) -> bool {
         self.open && self.variant.hero()
-    }
-
-    pub fn copies_page_url(&self, page_url: Option<&str>, cx: &gpui::App) -> bool {
-        let input = self.input.read(cx);
-        self.open
-            && !self.variant.hero()
-            && self.new_tab.is_none()
-            && !self.initial_text.is_empty()
-            && page_url == Some(self.initial_text.as_str())
-            && input.text() == self.initial_text
-            && input.selection() == (0..input.text().len())
     }
 
     pub fn note_page_url_copied(&mut self) {
@@ -730,7 +723,8 @@ impl CommandPanel {
         self.new_tab = new_tab;
         self.placement = placement;
         self.initial_text = text.to_owned();
-        self.typed = text.to_owned();
+        let shown = readable_url(text);
+        self.typed.clone_from(&shown);
         self.hero_tab = None;
         self.action_window = state.focus_order.first().cloned();
         self.actions.clear();
@@ -738,7 +732,8 @@ impl CommandPanel {
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_placeholder(placeholder(None, incognito), cx);
-            input.set_text(text, select_all, cx);
+            input.stands_for(&shown, text);
+            input.set_text(shown, select_all, cx);
         });
         crate::primitives::text_input::focus_input(&self.input, window, cx);
     }
@@ -768,6 +763,7 @@ impl CommandPanel {
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_placeholder(placeholder(None, incognito), cx);
+            input.stands_for(&saved, &saved);
             input.set_text(saved, false, cx);
         });
         crate::primitives::text_input::focus_input(&self.input, window, cx);
@@ -1095,8 +1091,9 @@ impl CommandPanel {
         if let Some(engine) = &scoped_engine {
             options.engine = engine;
         }
+        let asked = self.asked_text().to_owned();
         self.session.suggest(
-            &self.typed,
+            &asked,
             index,
             &state.tabs,
             index::tab_rows(state, &profile, window),
@@ -1120,7 +1117,10 @@ impl CommandPanel {
         let preview = self.preview();
         let typed = self.typed.clone();
         let completion = self.completion.clone();
-        let hint = placeholder(self.scope.as_ref(), self.incognito);
+        let hint = match self.fixed_placeholder {
+            Some(fixed) => fixed.to_owned(),
+            None => placeholder(self.scope.as_ref(), self.incognito),
+        };
         self.input.update(cx, |input, cx| {
             input.set_placeholder(hint, cx);
             match preview {
@@ -1192,9 +1192,9 @@ impl CommandPanel {
                 self.rebuild(state, window, true, now, cx);
             }
             (None, Some(Suggestion::Page { url, .. }))
-                if url != &self.typed && !is_bookmarklet(url) =>
+                if readable_url(url) != self.typed && !is_bookmarklet(url) =>
             {
-                self.leave_scope(state, window, Some(url.clone()), now, cx);
+                self.leave_scope(state, window, Some(readable_url(url)), now, cx);
             }
             _ => self.move_by(1, cx),
         }
@@ -1824,9 +1824,7 @@ pub fn active_providers(
     plugins: &[PluginProvider],
     approved: &dyn Fn(&str) -> bool,
 ) -> Vec<ActiveProvider> {
-    let private = state.window(window.as_str()).is_some_and(|w| {
-        w.kind == ardia_state::windows::WindowKind::Incognito || w.profile_id.is_incognito()
-    });
+    let private = crate::pages::links::private_window(state, window);
     let mut out = Vec::new();
     for config in provider_configs(&state.settings.omnibox_providers) {
         let ok = !config.needs_approval() || approved(&config.approval_key);
