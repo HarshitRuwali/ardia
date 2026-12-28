@@ -64,6 +64,7 @@ pub enum MockCall {
     RefuseOffer(String),
     AppWindowClosed(u64),
     PagesPeekingOtherSites(Vec<EngineTabId>),
+    OfferPage(EngineWindowId, Option<(String, String)>),
     LinkKeys {
         peek: String,
         split: String,
@@ -165,6 +166,7 @@ struct MockState {
     lacks_sleep_if_unused: bool,
     redirects: HashMap<String, String>,
     profile_info_errors: HashMap<EngineProfileId, EngineError>,
+    page_offer_error: Option<EngineError>,
     idle_unload_error: Option<EngineError>,
     kept_data: Vec<BrowsingDataKind>,
     forgotten_downloads: Vec<String>,
@@ -879,6 +881,10 @@ impl MockBrowserEngine {
         self.state.lock().refuses_popup_windows = refuse;
     }
 
+    pub fn set_page_offer_error(&self, error: Option<EngineError>) {
+        self.state.lock().page_offer_error = error;
+    }
+
     pub fn refuse_prompt_answers(&self, refuse: bool) {
         self.state.lock().refuses_prompt_answers = refuse;
     }
@@ -1206,6 +1212,13 @@ impl BrowserEngine for MockBrowserEngine {
             EngineQuery::NativeDisplayPicker => json!(state.native_display_picker),
             EngineQuery::TestExternalLaunches | EngineQuery::TestChooserEvents => json!([]),
         })
+    }
+
+    fn offer_page(&self, window: EngineWindowId, page: Option<(&str, &str)>) -> EngineResult<()> {
+        let page = page.map(|(url, title)| (url.to_owned(), title.to_owned()));
+        let mut state = self.state.lock();
+        state.calls.push(MockCall::OfferPage(window, page));
+        state.page_offer_error.clone().map_or(Ok(()), Err)
     }
 
     fn set_pages_peeking_other_sites(&self, pages: &[EngineTabId]) -> EngineResult<()> {

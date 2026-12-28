@@ -138,6 +138,7 @@ fn run(acts: &[Act], versions: [Version; 2]) -> End {
         visits: 1,
         last_visit: START,
         visit_times: vec![START],
+        earlier_visit: None,
     };
     let mut devices = [0, 1].map(|at| Device::new(DEVICES[at], versions[at], vec![first.clone()]));
     let mut now = START;
@@ -309,6 +310,7 @@ fn deleting_a_page_with_two_live_addresses_and_opening_another_deletes_both() {
         visits: 1,
         last_visit: START,
         visit_times: vec![START],
+        earlier_visit: None,
     };
     let others = (0..600).map(|at| format!("https://other{at}.example/"));
     let pages: Vec<_> = [PAGES[1].to_owned()]
@@ -464,6 +466,7 @@ fn docs_at(at: i64) -> HistoryEntry {
         visits: 1,
         last_visit: at,
         visit_times: vec![at],
+        earlier_visit: None,
     }
 }
 

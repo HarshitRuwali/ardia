@@ -809,6 +809,19 @@
       "detected": false
     },
     {
+      "id": "other-app-drag:ExternalItems",
+      "source": "other-app",
+      "guard": "A link or text another program drags over the Windows or Mac app is measured before it is decoded: a value over ExternalItems::MAX_BYTES (4 MiB) is left out whole, never cut, and a link beside it stays. Web addresses together get the same 4 MiB on the Mac; Windows reads one. Files win over both. The views open only http(s) links, at most 50, and search or insert text only where it was dropped",
+      "checks": [
+        "third_party/gpui/gpui/src/interactive.rs#pub fn fits",
+        "third_party/gpui/gpui_windows/src/external_drop/tests.rs#oversized_text_is_left_out_whole_and_keeps_the_link_beside_it",
+        "third_party/gpui/gpui_macos/src/window/external_drop.rs#oversized_text_is_left_out_whole_and_keeps_the_link_beside_it",
+        "crates/ardia-ui/src/sidebar/drag.rs#fn is_web_drop",
+        "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_entries"
+      ],
+      "detected": false
+    },
+    {
       "id": "installed-app-launch:linkCaptured",
       "source": "other-app",
       "guard": "A captured link reaches the engine's app launch only after admit_incoming_url accepts it (external links) or as the page's committed link URL (new-tab clicks), both refused for anything but plain web addresses; the engine call refuses an invalid url and answers an error the app ignores when the app id is unknown",
@@ -1809,12 +1822,13 @@
     {
       "id": "phone-favicons:iconAddresses",
       "source": "page",
-      "guard": "Android loads every image address a page or a synced tab chooses for the tab, bar, library, search and Space icons, the mini player's artwork and the Mac tabs widget only through HttpFaviconFetcher (FaviconCache in Pieces.kt, FaviconFetcher in SystemExport.kt), which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap counted as the body streams, and only on the public web: each hop's host must pass ResearchAddressPolicy.allowsHost, which on Android takes an IPv4 literal only in canonical dotted decimal with no trailing dot (OkHttp connects to a numeric host without asking ResearchDns, and Android reads 010.0.0.1 as 10.0.0.1 where the policy would read octal), and ResearchDns refuses a name that resolves to any non-public address on each connection, so no icon address, redirect or DNS answer reaches a private, loopback, link-local, CGNAT, ULA or metadata address. A page on the local network shows its letter tile (#6367). FaviconPixels.sampleFor refuses an image over 4096 px on a side before decoding. Private tabs load through their own PageImageCache, with no disk cache, forgotten when Incognito ends. The mini player's artwork loads through ArtworkCache, which is HTTPS-only, so a redirect can't move it to plain HTTP, and memory only. It keeps regular and Incognito artwork in separate caches, and the Incognito one is forgotten, with its running loads, when Incognito ends. MiniPlayerRules.artwork already drops artwork from an Incognito tab before it loads. PageImageFetchTest fails when any other file in the app opens its own HTTP client. iPhone: iphone-page-images:addresses",
+      "guard": "Android loads every image address a page or a synced tab chooses for the tab, bar, library, search and Space icons, the mini player's artwork and the Mac tabs widget only through HttpFaviconFetcher (FaviconCache in Pieces.kt, FaviconFetcher in SystemExport.kt), which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap counted as the body streams, and only on the public web: each hop's host must pass ResearchAddressPolicy.allowsHost, which on Android takes an IPv4 literal only in canonical dotted decimal with no trailing dot (OkHttp connects to a numeric host without asking ResearchDns, and Android reads 010.0.0.1 as 10.0.0.1 where the policy would read octal), and ResearchDns refuses a name that resolves to any non-public address on each connection, so no icon address, redirect or DNS answer reaches a private, loopback, link-local, CGNAT, ULA or metadata address. A page on the local network shows its letter tile (#6367). FaviconPixels.sampleFor refuses an image over 4096 px on a side before decoding. A no-store redirect and the rest of that fetch stay out of the disk cache. Private tabs load through their own PageImageCache, with no disk cache, forgotten when Incognito ends. The mini player's artwork loads through ArtworkCache, which is HTTPS-only, so a redirect can't move it to plain HTTP, and memory only. It keeps regular and Incognito artwork in separate caches, and the Incognito one is forgotten, with its running loads, when Incognito ends. MiniPlayerRules.artwork already drops artwork from an Incognito tab before it loads. PageImageFetchTest fails when any other file in the app opens its own HTTP client. iPhone: iphone-page-images:addresses",
       "checks": [
         "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#suspend fun answer",
         "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#fun sampleFor",
         "apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt#private val privately = PageImageCache",
         "apps/android/app/src/test/kotlin/com/ardia/android/ui/PageImageFetchTest.kt#fun aRedirectToALocalAddressStopsBeforeTheSecondRequest",
+        "apps/android/app/src/test/kotlin/com/ardia/android/ui/PageImageFetchTest.kt#fun noStoreRedirectsAndTheirTargetsStayOffDiskAcrossSweeps",
         "packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt#class ResearchDns",
         "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#faviconsAreFetchedOnlyFromThePublicWeb"
       ],
@@ -2101,6 +2115,22 @@
         "crates/ardia-app/src/password_app_pairing.rs#the_told_file_is_read_only_as_a_small_regular_file",
         "crates/ardia-app/src/password_app_pairing.rs#saving_the_told_file_replaces_a_link_instead_of_writing_through_it"
       ]
+    },
+    {
+      "id": "other-app-drag:linux",
+      "source": "other-app",
+      "guard": "Files, links and text dragged from another program on X11 and Wayland: DropReader asks only for the types it knows (text/uri-list or text/x-moz-url, then one kind of plain text), one at a time, and keeps file URLs that name a path here, addresses that parse as a URL and valid UTF-8 text. A value over ExternalItems::MAX_BYTES (4 MiB) is left out whole: X11 never asks the server for more, and Wayland stops reading the pipe there or after PIPE_READ_TIMEOUT. Data that an X11 program sends in pieces (INCR) is left out at any size, and its marker is never deleted, because that tells the program to start sending; links and text have a property each, so an abandoned sender can't write into the next request. Text that is only file URLs counts as files. On X11 a reply counts only for the window, type and time that were asked for, and only from the property that was named for it. A drag that left or was replaced never drops",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/linux/external_drop.rs#pub(crate) fn received",
+        "third_party/gpui/gpui_linux/src/linux/external_drop.rs#a_value_that_is_too_big_is_left_out_and_the_link_beside_it_stays",
+        "third_party/gpui/gpui_linux/src/linux/external_drop.rs#a_drag_with_nothing_to_drop_is_refused",
+        "third_party/gpui/gpui_linux/src/linux/x11/drop_target.rs#a_reply_counts_only_for_its_own_window_type_and_time",
+        "third_party/gpui/gpui_linux/src/linux/x11/drop_target.rs#every_order_of_a_drag_submits_a_drop_once_and_never_one_that_ended",
+        "third_party/gpui/gpui_linux/src/linux/x11/client.rs#fn xdnd_take_data",
+        "third_party/gpui/gpui_linux/src/linux/wayland/client.rs#every_order_of_a_wayland_drag_submits_a_drop_once_and_never_one_that_left",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#a_bounded_read_stops_at_its_limit_and_when_a_writer_dribbles"
+      ],
+      "detected": false
     },
     {
       "id": "rust-external-drop:ardia-ui/src/window/file_drop.rs",

@@ -17,11 +17,6 @@ use crate::settings::SettingsDestination;
 use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
 
-fn is_web_page(url: &str) -> bool {
-    let lower = url.trim_start().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
-}
-
 fn tab_number_index(arg: Option<&str>) -> Option<usize> {
     arg.and_then(|a| a.parse::<usize>().ok())
         .map(|n| n.saturating_sub(1))
@@ -982,7 +977,10 @@ impl BrowserWindowView {
                 }
             }
             Command::ViewSource => {
-                if let Some(page) = active.as_ref().filter(|t| is_web_page(&t.url)) {
+                if let Some(page) = active
+                    .as_ref()
+                    .filter(|t| crate::omnibox::page_commands::runs_on(command, &t.url))
+                {
                     self.host
                         .send(HostCommand::Page(page.id.clone(), PageCommand::ViewSource));
                 }

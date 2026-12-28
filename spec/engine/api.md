@@ -889,7 +889,8 @@ App side, `AppPolicy::pre_handle_key` hands the event to the hosting window's GP
 With #5494: `DesktopEngine` sends the `op` verbs for the methods in [Coverage](#coverage) (in
 `crates/ardia-engine/src/desktop_ops.rs`; ids go out as keys, handles and profile names and come back the same way),
 keeping `tab.call` and `host.info` where v1 engines answer them and falling back to the old answer where an
-`unsupported` reply means a v1 engine (`ask_before_leaving`, `profile_info`, the prompts, `sleep_if_unused`). The
+`unsupported` reply means a v1 engine (`profile_info`, the prompts, `sleep_if_unused`).
+An unsupported `ask_before_leaving` returns an error. Only a successful `{leave: true}` approves a document. The
 quit-flow commands `answerTerminate` and `resolveCloseWithDownloads` stay with #5463; `askBeforeTerminating` goes to the Linux engine since #18597. The
 app exports moved into `crates/ardia-app-host`, and `loader/mod.rs` no longer looks for `ardiacore.dll` or
 `libardiacore.so` exporting `ardia_engine_api`: the engine loads the app, and the `ardia` binary on Linux and Windows

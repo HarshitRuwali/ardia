@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ardia_state::history::{History, HistoryEntry};
+use ardia_state::history::{History, HistoryEntry, MAX_VISIT_TIMES};
 use ardia_state::ids::IdGen;
 use futures::channel::oneshot;
 use futures::executor::LocalPool;
@@ -70,11 +70,16 @@ fn page(url: &str, visit_times: &[i64]) -> HistoryEntry {
         visits: visit_times.len() as u32,
         last_visit: *visit_times.last().unwrap(),
         visit_times: visit_times.to_vec(),
+        earlier_visit: None,
     }
 }
 
 fn not_in_engine() -> HistoryEntry {
-    page(NOT_IN_ENGINE, &[10, 30])
+    HistoryEntry {
+        visits: 80,
+        earlier_visit: Some(10),
+        ..page(NOT_IN_ENGINE, &[30; MAX_VISIT_TIMES])
+    }
 }
 
 fn only_carried() -> [HistoryEntry; 2] {
@@ -130,7 +135,8 @@ impl World {
         world.app.reload_engine_history(&world.home);
         world.settle();
         assert_eq!(world.visits(AROUND), Some(vec![10, 30, 50]));
-        assert_eq!(world.visits(NOT_IN_ENGINE), Some(vec![10, 30]));
+        let often = [vec![10], vec![30; MAX_VISIT_TIMES]].concat();
+        assert_eq!(world.visits(NOT_IN_ENGINE), Some(often));
         world
     }
 
@@ -182,7 +188,8 @@ impl World {
         let state = self.app.store().snapshot();
         let entry = state.history_of(&self.home)?.get(url)?;
         assert_eq!(entry.visit_times.iter().max(), Some(&entry.last_visit));
-        Some(entry.visit_times.clone())
+        let known = entry.earlier_visit.iter().chain(&entry.visit_times);
+        Some(known.copied().collect())
     }
 
     fn saved(&self, url: &str) -> Option<Vec<i64>> {

@@ -536,6 +536,7 @@ fn history_counts_each_new_page_once_and_skips_pages_already_in_history() {
             visits: 1,
             last_visit: 1,
             visit_times: Vec::new(),
+            earlier_visit: None,
         }],
     });
     let mut read = history_rows(3);

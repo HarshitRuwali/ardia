@@ -20,7 +20,8 @@ Logic is written once. Only code that calls the OS is written per platform.
 ## Status (#5416)
 
 Windows ships the GPUI app: `make-installer.ps1` and `smoke-gpui.ps1` refuse a folder without `ArdiaApp.dll`, so no
-installed build opens the WebUI shell on its own. The WebUI shell this document describes (Chromium's
+installed build opens the WebUI shell, not even when an old shortcut or registration still passes `--ardia-shell=webui`
+(#18837): the engine chooses that shell only where `ArdiaApp.dll` is missing. The WebUI shell this document describes (Chromium's
 `chrome.exe` as `Ardia.exe`, serving the shared desktop UI from `apps/desktop` at `chrome://ardia/`) was removed with
 its packaging, installer, `windows-alpha` feed and `windows.yml`; the last tree that had them is `da91d83d26`. The
 Windows engine still builds (x64 on CI's engine workflows, ARM64 on `mini`, `spec/engine/build-windows.md`) from
@@ -97,27 +98,22 @@ is one folder: Chromium's launcher as `Ardia.exe`, `chrome.dll` and the engine's
 `ardia-ui\` (`pnpm -C apps/desktop build:win`, served from `chrome://ardia/`), `ardia-webui-migrate.exe`,
 `ardia-update-verify.exe` with the pinned `windows-update.pem`, and `Ardia.build.json`. `scripts/windows/assemble-webui.ps1`
 puts an engine and that UI build together and gives the launcher Ardia's icon and name ("Packaging, installing and
-upgrading the WebUI shell" below has its switches). A browser process started without `--ardia-shell` or `--headless` opens the
-WebUI shell in the WebUI profile (`%LOCALAPPDATA%\Ardia WebUI\Chromium`), as `--ardia-shell=webui` does, and a child
+upgrading the WebUI shell" below has its switches). Without `ArdiaApp.dll` beside the launcher, a browser process started without `--ardia-shell` or `--headless` opens the
+WebUI shell in the WebUI profile (`%LOCALAPPDATA%\Ardia WebUI\Chromium`), as `--ardia-shell=webui` does. Beside
+`ArdiaApp.dll` neither does, and `--headless --ardia-shell=webui` runs as plain `--headless` (#18837). A child
 process (`--type=` with a value) is no shell ("Selecting the shell and keeping real data out" below). The engine's
 app path (named after the React Native app it first loaded), taken with `--ardia-shell=rnw` or with `ArdiaApp.dll` beside
 the launcher, is the one every GPUI install uses.
 The bullets below that name the React Native app describe what it did, for an upgrade from it.
 
-- A page that other windows fully cover stops drawing, as on the Mac, and starts again when any part of it shows (#14043).
-  Chromium's own window tracker decides it from system events, and also looks again about once a second while any page
-  window is shown, covered or not, because Windows sends no event when a window turns see-through or solid in place.
-  It stops looking when every page window is closed, hidden, minimised or on another virtual desktop, and while the
-  screen is locked or off or the PC sleeps. It uses `src/ardia/win/occlusion_policy.h` under
-  `scripts/windows/engine` to choose what counts as cover. When something can't be read, the page keeps drawing. These
-  never count as cover: Ardia's own Peek, menus and dialogs, and other apps' windows that may be see-through
-  (`WS_EX_NOREDIRECTIONBITMAP`, which some Windows 11 machines use for Chrome and other Chromium windows), are on
-  another desktop, or are tool or borderless popup windows. Measure with both Notepad and an ordinary Chrome window as
-  the cover. A background launch keeps covered pages drawing unless `ARDIA_INSTANCE` turns `allowOcclusion` on, bare or with a value, as on the Mac.
+- Both Windows launch paths keep native window occlusion off (#18918). A rectangle can cover a page while the page
+  still shows through it. A window can also change its backdrop or opacity without moving. Keep drawing until the
+  engine can prove the page is invisible and resume with a correctly sized frame.
 - Features the engine turns off at launch (`AddLaunchSwitches` in `scripts/windows/engine/src/ardia/win/main.cc`,
   appended to any `--disable-features` the launcher passed, which a launcher's `--enable-features` can't undo):
-  `SettingsGlowupJourneys` (engine `windows-engine-20261117-9`, #2326). It feeds Chrome's own guided
-  tours, which Ardia never shows, and its chrome://settings handlers CHECK for a tracked browser view in the tab's window, which a hidden page window doesn't have. The Mac turns it off too (#2289). The
+  `CalculateNativeWinOcclusion`, and `SettingsGlowupJourneys` (engine `windows-engine-20261117-9`, #2326). The latter
+  feeds Chrome's own guided tours, which Ardia never shows, and its chrome://settings handlers CHECK for a tracked
+  browser view in the tab's window, which a hidden page window doesn't have. The Mac turns it off too (#2289). The
   `engine settings:` self-checks change a search engine, a site permission, the theme and browsing data through
   chrome://settings in shown, private, pop-up and hidden pages and ask the engine for the page after each. Both
   `AddLaunchSwitches` and `BeforeWebUIChromeMain` also disable `MemoryMeasurementInFreezingPolicy` (`launch_features.h`

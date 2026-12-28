@@ -91,8 +91,9 @@ mod visual_effect;
 pub use a11y::A11ySubtreeBuilder;
 pub use control_click::ControlClick;
 pub use external_surface::{
-    DmaBufPlane, ExternalSurface, ExternalSurfaceFrame, ExternalSurfaceHandle, ExternalSurfaceSlot,
-    ExternalSurfaceView, PlatformExternalSurface,
+    DmaBufPlane, ExternalSurface, ExternalSurfaceBackoff, ExternalSurfaceFrame,
+    ExternalSurfaceHandle, ExternalSurfaceSlot, ExternalSurfaceView, PlatformExternalSurface,
+    UnsupportedExternalSurface,
 };
 pub use liquid_glass::{PaintGlassSurface, PaintLiquidGlass};
 pub use native_view::NativeViewInputStep;
