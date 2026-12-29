@@ -194,6 +194,7 @@
     "chromium-selector-token-collector-fast-path.patch": {"class": "upstream-candidate", "upstream": "helium", "why": "Selector token collector is slow on DOM changes"},
     "chromium-session-ending-hook.patch": {"class": "retire-phase-4", "group": "in-process-app", "why": "Drains the in-process app before Chromium ends the process", "gate": "The shell drains its own writes in its own process"},
     "chromium-share-picker-finishes-once.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Share sheet callback can run twice"},
+    "chromium-share-picker-skips-hidden-windows.patch": {"class": "permanent-core", "area": "ui-seam", "why": "Ardia's hidden windows stay out of the share picker"},
     "chromium-side-panel-hook.patch": {"class": "permanent-core", "area": "extensions", "why": "Extension side panels in Ardia's UI"},
     "chromium-spellcheck-dictionary-downloads.patch": {"class": "permanent-core", "area": "privacy", "why": "Dictionaries come from Chromium's server, not Helium's"},
     "chromium-split-view-needs-new-active-tab.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Split view pairs a tab that never became active"},
