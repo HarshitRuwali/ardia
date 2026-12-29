@@ -7,7 +7,7 @@ hands the launch to that process. Its pid starts at -1, so a missing SingletonLo
 
 --- a/chrome/browser/process_singleton.h
 +++ b/chrome/browser/process_singleton.h
-@@ -220,7 +220,7 @@ class ProcessSingleton {
+@@ -219,7 +219,7 @@ class ProcessSingleton {
    // display profile in use error dialog (on Linux). If user opted to unlock
    // profile (on Mac OS X by default), unlink the lock file and return true.
    // Otherwise return false.

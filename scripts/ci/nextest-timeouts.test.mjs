@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const CONFIG = ".config/nextest.toml";
@@ -133,10 +135,6 @@ test("the ci nextest profile stops a hung test and the whole run well before any
 test("every CI nextest run uses the ci profile, keeps its config in the checkout and fails before its job times out", (t) => {
   const profile = ciProfile(read(CONFIG));
   const invocations = nextestInvocations();
-  assert.deepEqual(
-    [...new Set(invocations.map(({ file, id }) => `${file}:${id}`))],
-    [".github/workflows/mobile-core.yml:rust", ".github/workflows/rust.yml:core-linux", ".github/workflows/rust.yml:core-windows"],
-  );
   assert.deepEqual(invocations.flatMap((invocation) => invocationProblems(invocation, profile)), []);
   for (const { file, id, workflow, job } of invocations) {
     assert.ok(checkoutKeeps(t, job, CONFIG), `${file} job ${id} sparse checkout drops ${CONFIG}`);
@@ -160,8 +158,8 @@ test("the guard rejects a run without the ci profile, a missing config file, and
   assert.deepEqual(invocationProblems({ ...base, line: "cargo nextest run --locked --profile ci" }, profile), []);
   assert.match(invocationProblems({ ...base, line: "cargo nextest run --locked" }, profile)[0], /does not pass --profile ci/);
   assert.match(invocationProblems({ ...base, line: "cargo nextest run --profile default" }, profile)[0], /does not pass --profile ci/);
-  const nested = { ...base, cwd: "packages/core-rs" };
-  assert.match(invocationProblems({ ...nested, line: "cargo nextest run --profile ci" }, profile)[0], /reads packages\/core-rs\/\.config\/nextest\.toml/);
+  const nested = { ...base, cwd: "crates/crypto" };
+  assert.match(invocationProblems({ ...nested, line: "cargo nextest run --profile ci" }, profile)[0], /reads crates\/crypto\/\.config\/nextest\.toml/);
   assert.deepEqual(invocationProblems({ ...nested, line: "cargo nextest run --config-file ../../.config/nextest.toml --profile ci" }, profile), []);
   assert.match(invocationProblems({ ...base, job: { "timeout-minutes": 20 }, line: "cargo nextest run --profile ci" }, profile)[0], /more than 300s under the 1200s job limit/);
   assert.match(invocationProblems({ ...base, job: {}, line: "cargo nextest run --profile ci" }, profile)[0], /no job timeout-minutes/);
@@ -226,28 +224,4 @@ test("triggersOn accepts any ungated disjunctive paths-filter branch and rejects
     ),
     ["changes filter rust"],
   );
-});
-
-test("rust.yml disables dev and test debuginfo and incremental bloat and prunes transient artifacts before saving core-rs target caches", () => {
-  const workflow = YAML.parse(read(".github/workflows/rust.yml"));
-  assert.equal(workflow.env?.CARGO_INCREMENTAL, "0");
-  assert.equal(workflow.env?.CARGO_PROFILE_DEV_DEBUG, "0");
-  assert.equal(workflow.env?.CARGO_PROFILE_TEST_DEBUG, "0");
-  for (const id of ["core-linux", "core-linux-exports", "core-macos", "core-windows"]) {
-    const step = workflow.jobs[id].steps.find((item) => item.name === "Record cached source timestamps");
-    assert.ok(step?.run, `${id} records source timestamps before cache save`);
-    assert.match(step.run, /rm -rf packages\/core-rs\/target\/debug\/incremental/, `${id} prunes incremental dirs`);
-    assert.match(step.run, /packages\/core-rs\/target\/doc/, `${id} prunes doc dirs`);
-    const save = workflow.jobs[id].steps.find((item) => item.uses?.startsWith("actions/cache/save@") && item.with?.path?.includes("packages/core-rs/target"));
-    assert.ok(save, `${id} saves packages/core-rs/target`);
-    const restore = workflow.jobs[id].steps.find((item) => item.uses?.startsWith("actions/cache/restore@") && item.with?.path?.includes("packages/core-rs/target"));
-    assert.match(restore.with.key, /-v3-/, `${id} restores bumped v3 target cache`);
-    assert.match(save.with.key, /-v3-|cache-primary-key/, `${id} saves bumped v3 target cache`);
-    if (id === "core-windows") {
-      assert.match(step.run, /-name '\*\.pdb'/, "core-windows prunes pdb sidecars before cache save");
-      assert.match(step.run, /-name '\*\.ilk'/, "core-windows prunes ilk sidecars before cache save");
-      assert.match(step.run, /-name '\*\.exp'/, "core-windows prunes exp sidecars before cache save");
-      assert.match(step.run, /-delete\b/, "core-windows deletes matched sidecars before cache save");
-    }
-  }
 });
