@@ -1554,6 +1554,7 @@ int main() {
   ShowDevTools(&c, "toggle");
   assert((commands == std::vector<int>{IDC_DEV_TOOLS_INSPECT, IDC_DEV_TOOLS_TOGGLE}) && Shown(&c) == "console");
   ShowDevTools(nullptr, "network");
+  assert(DevToolsWindow::windows.count(nullptr) == 0 && commands.size() == 2);
   DevToolsWindow::windows.clear();
   return 0;
 }
