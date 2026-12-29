@@ -1,6 +1,6 @@
-use ardia_state::commands::Command;
-use ardia_state::shortcuts::Modifiers;
 use gpui::{Context, Window};
+use state::commands::Command;
+use state::shortcuts::Modifiers;
 
 use super::browser_window::BrowserWindowView;
 

@@ -1,5 +1,5 @@
-use ardia_state::platform::Platform;
 use gpui::{AnyWindowHandle, KeyDownEvent, Keystroke, PlatformInput, TestAppContext};
+use state::platform::Platform;
 
 use super::shortcut_rebinds::rebound;
 use super::support::Browser;
