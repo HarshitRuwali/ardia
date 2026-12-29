@@ -1866,13 +1866,13 @@ mod tests {
         #[gpui::test]
         fn devtools_tool_follows_the_panel_the_engine_reports(cx: &mut gpui::TestAppContext) {
             let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
-            use ardia_engine::{BrowserEngine, EngineEvent, TabCommand, mock::MockCall};
-            use ardia_ui::DevToolsTool::{Console, Network};
+            use engine::{BrowserEngine, EngineEvent, TabCommand, mock::MockCall};
+            use ui::DevToolsTool::{Console, Network};
 
             let _scope = crate::control_scope::ControlScope::isolated();
             let (app, window, engine) = opened_with_engine(cx);
             let url = Some("https://devtools.example/".into());
-            let tab = ardia_state::NewTab {
+            let tab = state::NewTab {
                 url,
                 ..Default::default()
             };
@@ -1902,7 +1902,7 @@ mod tests {
             };
             let closes = |tool| {
                 engine.take_calls();
-                app.send(ardia_ui::HostCommand::DevToolsTool(tab.clone(), tool));
+                app.send(ui::HostCommand::DevToolsTool(tab.clone(), tool));
                 engine
                     .take_calls()
                     .contains(&MockCall::Tab(id, TabCommand::CloseDevTools))

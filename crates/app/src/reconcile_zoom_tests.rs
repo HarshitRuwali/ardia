@@ -160,11 +160,11 @@ fn a_resync_after_dropped_engine_events_refreshes_the_icon_devtools_and_full_scr
             .engine
             .devtools_tool = tool
     };
-    pick(&world, Some(ardia_ui::DevToolsTool::Network));
+    pick(&world, Some(ui::DevToolsTool::Network));
     resync_after_dropped_events(&world);
     assert_eq!(
         tool(&world),
-        Some(ardia_ui::DevToolsTool::Network),
+        Some(ui::DevToolsTool::Network),
         "a pending pick survives"
     );
     world
@@ -184,7 +184,7 @@ fn a_resync_after_dropped_engine_events_refreshes_the_icon_devtools_and_full_scr
         None,
         "an open found by resync has no known panel"
     );
-    pick(&world, Some(ardia_ui::DevToolsTool::Console));
+    pick(&world, Some(ui::DevToolsTool::Console));
     resync_after_dropped_events(&world);
     assert_eq!(
         tool(&world),
