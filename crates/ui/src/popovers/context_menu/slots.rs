@@ -24,8 +24,9 @@ pub(super) fn menu_slot(target: &MenuTarget) -> Option<(SlotId, Option<&str>)> {
     })
 }
 
-pub(crate) fn customized(window: &str, target: &MenuTarget) -> bool {
-    menu_slot(target).is_some_and(|(slot, key)| shown_for(slot, window, key))
+pub(crate) fn requires_window_menu(window: &str, target: &MenuTarget) -> bool {
+    matches!(target, MenuTarget::Choices(..))
+        || menu_slot(target).is_some_and(|(slot, key)| shown_for(slot, window, key))
 }
 
 impl BrowserWindowView {
@@ -39,7 +40,7 @@ impl BrowserWindowView {
             return;
         }
         let target = MenuTarget::Page(tab);
-        if customized(self.window_id().as_str(), &target) {
+        if requires_window_menu(self.window_id().as_str(), &target) {
             self.handle(
                 Msg::Menu(Some((target, window.mouse_position()))),
                 window,

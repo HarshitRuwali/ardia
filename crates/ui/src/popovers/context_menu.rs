@@ -776,7 +776,7 @@ pub fn entries_menu_with(
 
 mod slots;
 mod width;
-pub(crate) use slots::customized;
+pub(crate) use slots::requires_window_menu;
 use slots::{placed_menu, takes_keyboard_focus};
 use width::{level_width, stacked_levels, submenu_lefts};
 

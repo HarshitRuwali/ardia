@@ -5639,7 +5639,7 @@ impl BrowserWindowView {
         let host = Arc::clone(&self.host);
         let native_menu = if self.host.native_menus()
             && !self.ui.menu.as_ref().is_some_and(|(target, _)| {
-                crate::popovers::context_menu::customized(self.window_id.as_str(), target)
+                crate::popovers::context_menu::requires_window_menu(self.window_id.as_str(), target)
             }) {
             self.ui.menu.take()
         } else {

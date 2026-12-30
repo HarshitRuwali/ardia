@@ -1,23 +1,27 @@
 use gpui::{TestAppContext, point, px};
 use state::TabId;
 
-use super::support::{Browser, bar_open, id_selector, send_and_park};
+use super::support::{Browser, bar_open, id_selector, leak, send_and_park};
 use crate::mock::HostCall;
 use crate::msg::Msg;
 use crate::omnibox::PanelMsg;
 
-pub(super) fn pick_command(browser: &Browser, cx: &mut TestAppContext, title: &str) {
+fn command_row(browser: &Browser, cx: &mut TestAppContext, query: &str, title: &str) -> usize {
     browser.keys(cx, "cmd-l");
-    browser.typed(cx, title);
+    browser.typed(cx, query);
     browser.redraw(cx);
-    let row = browser.view(cx, |view| {
+    browser.view(cx, |view| {
         view.panel
             .result
             .items
             .iter()
             .position(|item| crate::omnibox::labels::suggestion_labels(item).0 == title)
             .unwrap_or_else(|| panic!("the bar offers {title}"))
-    });
+    })
+}
+
+pub(super) fn pick_command(browser: &Browser, cx: &mut TestAppContext, title: &str) {
+    let row = command_row(browser, cx, title, title);
     let chosen = browser.view(cx, |view| view.panel.selected);
     for _ in chosen.unwrap_or(0)..row {
         browser.keys(cx, "down");
@@ -94,7 +98,8 @@ fn split_view_with_tab_lists_the_tabs_where_the_bar_was_and_enter_picks_one(
 #[gpui::test]
 fn a_click_picks_the_tab_to_split_with(cx: &mut TestAppContext) {
     let (browser, [one, _, three]) = three_tabs(cx);
-    pick_command(&browser, cx, "Split View with Tab…");
+    let row = command_row(&browser, cx, "split view with", "Split View with Tab…");
+    browser.click(cx, leak(format!("suggestion-{row}")));
     browser.click(cx, split_row(&one));
     assert_eq!(split_of(&browser, &three), [three, one]);
     assert!(!menu_shown(&browser, cx));
@@ -200,5 +205,32 @@ fn the_bars_add_menu_opens_once_whichever_host_draws_it(cx: &mut TestAppContext)
         );
         send_and_park(&browser, cx, Msg::Panel(PanelMsg::AddMenu(None)));
         browser.keys(cx, "escape");
+    }
+}
+
+#[gpui::test]
+fn a_command_menu_keeps_its_original_host_across_redraws(cx: &mut TestAppContext) {
+    for native_at_open in [false, true] {
+        for native_at_redraw in [false, true] {
+            let (browser, [one, _, three]) = three_tabs(cx);
+            browser.host.set_menu_pick(native_at_open.then_some(None));
+            browser.host.take_calls();
+            pick_command(&browser, cx, "Split View with Tab…");
+            assert_eq!(menu_shown(&browser, cx), !native_at_open);
+            browser.host.set_menu_pick(native_at_redraw.then_some(None));
+            assert_eq!(menu_shown(&browser, cx), !native_at_open);
+            let shown = browser
+                .host
+                .take_calls()
+                .iter()
+                .filter(|call| matches!(call, HostCall::ShowMenu(_)))
+                .count();
+            assert_eq!(shown, usize::from(native_at_open));
+            assert!(split_of(&browser, &three).is_empty());
+            if !native_at_open {
+                browser.click(cx, split_row(&one));
+                assert_eq!(split_of(&browser, &three), [three, one]);
+            }
+        }
     }
 }
