@@ -1535,7 +1535,7 @@ if (ARGS.includes("--expired")) {
   });
   test("agent doc dead-path check catches missing repo paths and skips globs, placeholders and fences", () => {
     const sample = [
-      "Real: `tools/checks/conventions/conventions.test.mjs`, `crates/app/src/cli/mod.rs:14`, `spec/dia-parity.md#top`.",
+      "Real: `tools/checks/conventions/conventions.test.mjs`, `crates/app/src/cli/mod.rs:14`, `spec/config.md#top`.",
       "Skip: `apps/browser/scripts/*-test.mjs`, `scripts/foo?.mjs`, `scripts/[ab].mjs`, `scripts/<name>.sh`, `engine/chromium/.../ac.cc`, `packages/{core,sync}`, `scripts/.notary.env`.",
       "Dead: `apps/browser/src/deleted.ts` and `packages/shell`.",
       "```sh",
@@ -1765,6 +1765,13 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(unlisted(allowed.slice(1)), []);
     assert.ok(found.includes("DeckRoot.swift actions.cleanLink = cleaned"), "DeckCardActions.cleanLink returns the address unchanged until DeckRoot sets it");
     assert.deepEqual(unlisted(found), [], "Copy, share and drag page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
+  });
+  test("an Android sync cycle never saves the pairing it read, because a rename or folder change can land while it saves (#15466)", () => {
+    const source = readFileSync(REPO + "apps/android/app/src/main/kotlin/com/ardia/android/sync/AndroidSync.kt", "utf8");
+    const [cycle] = source.match(/^ {4}private suspend fun runCycle\([\s\S]*?^ {4}\}$/m) ?? [];
+    assert.ok(cycle, "runCycle moved: point this check at the code that marks the chain seen");
+    assert.doesNotMatch(cycle, /\bpairingStore\s*\.\s*save\(/, "Change the stored pairing with a SyncPairingStore function that reads it again first, such as markChainSeen");
+    assert.match(cycle, /stateFlow\.update\s*\{\s*it\.withChainSeen\(/, "Check the current pairing inside the state update after the save");
   });
   test("Android code saves a core with shutdown(), because close() returns before the last changes are written", () => {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "apps/android/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
