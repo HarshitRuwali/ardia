@@ -510,6 +510,7 @@ pub(crate) struct X11NativeViews {
     xcb: Rc<XCBConnection>,
     window: xproto::Window,
     focus_moved: xproto::Atom,
+    focus_moved_at: Cell<xproto::Timestamp>,
     moved_to: Cell<Option<xproto::Window>>,
     asked_for: Cell<Option<NativeViewId>>,
     shapes: bool,
@@ -572,6 +573,7 @@ impl X11NativeViews {
             xcb,
             window,
             focus_moved,
+            focus_moved_at: Cell::new(x11rb::CURRENT_TIME),
             moved_to: Cell::new(None),
             asked_for: Cell::new(None),
             shapes,
@@ -1215,14 +1217,46 @@ impl X11NativeViews {
         }
     }
 
+    pub(crate) fn focus_moved_at(&self, time: xproto::Timestamp) {
+        self.focus_moved_at.set(time);
+    }
+
     fn keep_keys_from_leaving_with(&self, container: xproto::Window) {
-        if !self.input_focus_ancestors().contains(&container) {
+        let path = self.input_focus_ancestors();
+        let Some(end) = path.iter().position(|&window| window == container) else {
             return;
+        };
+        let (borrowed, step) = self.next_step(Cause::FieldClosed, Holder::Ardia);
+        let target = if step == Step::GiveBack {
+            KEYS_FOLLOW_POINTER
+        } else {
+            self.key_window_or_parent()
+        };
+        let moved = self.transfer_keys(&path[..=end], target).log_err();
+        self.xcb.flush().log_err();
+        if moved == Some(true) {
+            self.borrows_keys.set(borrowed);
+            self.note_view_with_keys(None);
         }
-        let given_back = self.borrows_keys.get() && self.step(Cause::FieldClosed) == Step::GiveBack;
-        if !given_back {
-            self.focus_key_window(x11rb::CURRENT_TIME);
+    }
+
+    fn transfer_keys(
+        &self,
+        path: &[xproto::Window],
+        target: xproto::Window,
+    ) -> anyhow::Result<bool> {
+        let _grab = x11rb::wrapper::GrabServer::grab(self.xcb.as_ref())?;
+        let focus =
+            || -> anyhow::Result<xproto::Window> { Ok(self.xcb.get_input_focus()?.reply()?.focus) };
+        if !path.contains(&focus()?) {
+            return Ok(false);
         }
+        let time = self.focus_moved_at.get();
+        self.move_focus(target, time);
+        if time != x11rb::CURRENT_TIME && path.contains(&focus()?) {
+            self.move_focus(target, x11rb::CURRENT_TIME);
+        }
+        Ok(true)
     }
 
     pub(crate) fn id_for_view(&self, view: xproto::Window) -> Option<NativeViewId> {
@@ -1617,11 +1651,15 @@ impl X11NativeViews {
         self.xcb.flush().log_err();
     }
 
-    fn focus_key_window(&self, time: xproto::Timestamp) {
+    fn key_window_or_parent(&self) -> xproto::Window {
         if self.key_window.get().is_none() {
             self.key_window.set(self.create_key_window().log_err());
         }
-        self.move_focus(self.key_window.get().unwrap_or(self.window), time);
+        self.key_window.get().unwrap_or(self.window)
+    }
+
+    fn focus_key_window(&self, time: xproto::Timestamp) {
+        self.move_focus(self.key_window_or_parent(), time);
         self.note_view_with_keys(None);
     }
 
@@ -1667,15 +1705,19 @@ impl X11NativeViews {
         }
     }
 
-    fn step(&self, cause: Cause) -> Step {
-        let holder = self.holder();
-        let (borrowed, step) = borrowed_keys::step(
+    fn next_step(&self, cause: Cause, holder: Holder) -> (bool, Step) {
+        borrowed_keys::step(
             self.borrows_keys.get(),
             cause,
             holder,
             || self.pointer_is_over_window(),
             || self.window_manager_runs(),
-        );
+        )
+    }
+
+    fn step(&self, cause: Cause) -> Step {
+        let holder = self.holder();
+        let (borrowed, step) = self.next_step(cause, holder);
         if step != Step::Leave && self.holder() != holder {
             self.borrows_keys.set(false);
             return Step::Leave;

@@ -2612,6 +2612,12 @@ mod linux_host {
                 host.pump_for(Duration::from_millis(50));
                 assert_eq!(focus(), page, "the page has the keys");
                 window.leave_keys_to_pointer(leaves_keys);
+                if leaves_keys && !destroyed {
+                    engine
+                        .set_input_focus(xproto::InputFocus::PARENT, page, x11rb::CURRENT_TIME)
+                        .unwrap();
+                    engine.sync().unwrap();
+                }
                 if destroyed {
                     engine.destroy_window(page).unwrap();
                     engine.sync().unwrap();
@@ -4133,8 +4139,28 @@ mod linux_host {
             );
         }
 
-        focus_window(host, &manager, manager.setup().roots[0].root);
+        focus_window(host, &manager, xid);
+        page_from_gpui();
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), page, "the page has the keys before teardown");
+        let asked_for_the_dialog = time_now();
+        host.pump_until(
+            || time_now() != asked_for_the_dialog,
+            "the X clock to advance",
+        );
         drop(attachment);
+        assert_ne!(
+            focus(),
+            x11rb::NONE,
+            "GPUI keeps the keys until the dialog gets them"
+        );
+        manager
+            .set_input_focus(xproto::InputFocus::PARENT, dialog, asked_for_the_dialog)
+            .unwrap();
+        manager.sync().unwrap();
+        assert_eq!(focus(), dialog, "a pending request survives page teardown");
+
+        focus_window(host, &manager, manager.setup().roots[0].root);
         drop(window);
         manager.destroy_window(page).unwrap();
         manager.destroy_window(dialog).unwrap();
