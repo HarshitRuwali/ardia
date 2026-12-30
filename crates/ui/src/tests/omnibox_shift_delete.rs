@@ -173,6 +173,51 @@ fn a_refused_clipboard_keeps_the_text_and_the_suggestion(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_hold_whose_cut_is_confirmed_late_cuts_once(cx: &mut TestAppContext) {
+    const ADDRESS: &str = "https://alpha.example/one";
+    let selected = |cx: &mut TestAppContext, platform| {
+        let browser = searching(cx, platform);
+        browser.keys(cx, "cmd-a");
+        browser.typed(cx, ADDRESS);
+        browser.keys(cx, "shift-left shift-left shift-left");
+        browser
+    };
+    for platform in [Platform::Linux, Platform::Windows] {
+        for confirmed in [true, false] {
+            let at = format!("{platform:?}, confirmed {confirmed}");
+            let first = selected(cx, platform);
+            let answer = cx.defer_next_clipboard_write();
+            shift_delete(&first, cx, false);
+            assert_eq!(
+                field(&first, cx),
+                ADDRESS,
+                "{at}: not cut before the answer"
+            );
+            assert_eq!(visited(&first), VISITED.len(), "{at}");
+            answer(confirmed);
+            cx.run_until_parked();
+            let left = if confirmed {
+                "https://alpha.example/"
+            } else {
+                ADDRESS
+            };
+            assert_eq!(field(&first, cx), left, "{at}");
+            let next = selected(cx, platform);
+            for _ in 0..3 {
+                shift_delete(&next, cx, true);
+            }
+            let left = if confirmed {
+                ADDRESS
+            } else {
+                "https://alpha.example/"
+            };
+            assert_eq!(field(&next, cx), left, "{at}: one hold cuts one time");
+            assert_eq!(visited(&next), VISITED.len(), "{at}");
+        }
+    }
+}
+
+#[gpui::test]
 fn shift_delete_removes_the_row_that_completes_inline(cx: &mut TestAppContext) {
     for platform in [Platform::Linux, Platform::Windows] {
         let browser = searching(cx, platform);

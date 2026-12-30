@@ -1,4 +1,4 @@
-use gpui::{Context, Global, Window};
+use gpui::{App, Context, Global, Window};
 
 use super::{Cut, CutSelected, TextInput};
 
@@ -6,7 +6,7 @@ use super::{Cut, CutSelected, TextInput};
 enum ShiftDelete {
     #[default]
     NothingSelected,
-    Refused,
+    Kept,
     Cut,
 }
 
@@ -24,17 +24,18 @@ impl ShiftDelete {
     }
 }
 
+pub(super) fn note_cut(cx: &mut App) {
+    cx.set_global(ShiftDelete::Cut);
+}
+
 impl TextInput {
     fn cut_for_shift_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ShiftDelete {
         if self.has_completion() || self.options.secure || self.selection.is_empty() {
             return ShiftDelete::NothingSelected;
         }
+        cx.set_global(ShiftDelete::Kept);
         self.cut(&Cut, window, cx);
-        if self.selection.is_empty() {
-            ShiftDelete::Cut
-        } else {
-            ShiftDelete::Refused
-        }
+        *cx.default_global()
     }
 
     pub(super) fn cut_selected(
@@ -56,13 +57,13 @@ impl TextInput {
 
 #[cfg(test)]
 mod tests {
-    use super::ShiftDelete::{self, Cut, NothingSelected, Refused};
+    use super::ShiftDelete::{self, Cut, Kept, NothingSelected};
 
     #[test]
     fn a_hold_cuts_once_and_never_passes_on_after_a_selection_in_every_order_of_steps() {
         const LENGTH: u32 = 5;
         let steps = [false, true]
-            .map(|repeats| [NothingSelected, Refused, Cut].map(|finds| (repeats, finds)))
+            .map(|repeats| [NothingSelected, Kept, Cut].map(|finds| (repeats, finds)))
             .concat();
         for plan in 0..steps.len().pow(LENGTH) {
             let mut key = ShiftDelete::default();
