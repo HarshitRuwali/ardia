@@ -2590,13 +2590,26 @@ mod linux_host {
                 unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
             window.draw(&scene_with_page(id, scale));
             host.pump_until(|| is_viewable(engine, page), "the page to show");
-            (page, attachment)
+            (page, parent_of(engine, page), attachment)
+        };
+        let wait_for_unmap = |container| {
+            host.pump_until(
+                || !is_viewable(engine, container),
+                "GPUI to unmap the destroyed page's container",
+            );
+        };
+        let detach = |container, attachment| {
+            drop(attachment);
+            host.pump_until(
+                || engine.get_geometry(container).unwrap().reply().is_err(),
+                "GPUI to destroy the detached page's container",
+            );
         };
         let gpui_hears_a_key = |when: &str| {
-            host.pump_for(Duration::from_millis(50));
             keys.set(0);
             press_key(engine);
-            host.pump_for(Duration::from_millis(100));
+            assert_ne!(focus(), x11rb::NONE, "{when}, X focus is on no window");
+            host.pump_until(|| keys.get() > 0, when);
             assert_eq!(keys.get(), 1, "{when}, X focus is on {:#x}", focus());
         };
         fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((1000, 900)));
@@ -2607,10 +2620,9 @@ mod linux_host {
                 focus_window(host, engine, xid);
                 round += 1;
                 let id = NativeViewId::for_test(round);
-                let (page, attachment) = show_page(id);
+                let (page, container, attachment) = show_page(id);
                 window.set_focused_native_view(Some(id));
-                host.pump_for(Duration::from_millis(50));
-                assert_eq!(focus(), page, "the page has the keys");
+                host.pump_until(|| focus() == page, "the page has the keys");
                 window.leave_keys_to_pointer(leaves_keys);
                 if leaves_keys && !destroyed {
                     engine
@@ -2623,9 +2635,10 @@ mod linux_host {
                     engine.sync().unwrap();
                 }
                 if noticed {
+                    wait_for_unmap(container);
                     gpui_hears_a_key("a destroyed page gives its keys back");
                 }
-                drop(attachment);
+                detach(container, attachment);
                 gpui_hears_a_key("a detached page gives its keys back");
                 window.set_focused_native_view(None);
                 gpui_hears_a_key("and GPUI keeps them");
@@ -2642,20 +2655,18 @@ mod linux_host {
         for (round, destroyed) in [(30, true), (31, false)] {
             focus_window(host, engine, xid);
             let id = NativeViewId::for_test(round);
-            let (page, attachment) = show_page(id);
+            let (page, container, attachment) = show_page(id);
             window.set_focused_native_view(Some(id));
-            host.pump_for(Duration::from_millis(50));
-            assert_eq!(focus(), page, "the page has the keys");
+            host.pump_until(|| focus() == page, "the page has the keys");
             focus_window(host, engine, other_app);
             assert_eq!(focus(), other_app, "until another app takes them");
             if destroyed {
                 engine.destroy_window(page).unwrap();
                 engine.sync().unwrap();
-                host.pump_for(Duration::from_millis(50));
+                wait_for_unmap(container);
                 assert_eq!(focus(), other_app, "which keeps them past a destroyed page");
             }
-            drop(attachment);
-            host.pump_for(Duration::from_millis(50));
+            detach(container, attachment);
             assert_eq!(focus(), other_app, "and past a detached one");
             window.set_focused_native_view(None);
             host.pump_for(Duration::from_millis(50));
@@ -2672,19 +2683,17 @@ mod linux_host {
             fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((790, 590)));
             for (round, destroyed) in [(40, true), (41, false)] {
                 let id = NativeViewId::for_test(round);
-                let (page, attachment) = show_page(id);
+                let (page, container, attachment) = show_page(id);
                 focus_window(host, engine, nobody);
                 window.set_focused_native_view(Some(id));
-                host.pump_for(Duration::from_millis(50));
-                assert_eq!(focus(), page, "a page borrows keys nobody holds");
+                host.pump_until(|| focus() == page, "a page borrows keys nobody holds");
                 if destroyed {
                     engine.destroy_window(page).unwrap();
                     engine.sync().unwrap();
-                    host.pump_for(Duration::from_millis(50));
+                    wait_for_unmap(container);
                     assert_eq!(focus(), nobody, "and a destroyed one gives them back");
                 }
-                drop(attachment);
-                host.pump_for(Duration::from_millis(50));
+                detach(container, attachment);
                 assert_eq!(focus(), nobody, "as a detached one does");
                 gpui_hears_a_key("the window under the pointer hears them");
                 window.set_focused_native_view(None);
