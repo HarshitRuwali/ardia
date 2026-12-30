@@ -24,6 +24,7 @@ use x11rb::{
 use crate::fast::x11_borrowed_keys::{self as borrowed_keys, Cause, Holder, Step};
 
 mod first_frame;
+mod teardown;
 
 use first_frame::{Change, FirstFrame, covers_a_page_below};
 
@@ -1221,44 +1222,6 @@ impl X11NativeViews {
         self.focus_moved_at.set(time);
     }
 
-    fn keep_keys_from_leaving_with(&self, container: xproto::Window) {
-        let path = self.input_focus_ancestors();
-        let Some(end) = path.iter().position(|&window| window == container) else {
-            return;
-        };
-        let (borrowed, step) = self.next_step(Cause::FieldClosed, Holder::Ardia);
-        let target = if step == Step::GiveBack {
-            KEYS_FOLLOW_POINTER
-        } else {
-            self.key_window_or_parent()
-        };
-        let moved = self.transfer_keys(&path[..=end], target).log_err();
-        self.xcb.flush().log_err();
-        if moved == Some(true) {
-            self.borrows_keys.set(borrowed);
-            self.note_view_with_keys(None);
-        }
-    }
-
-    fn transfer_keys(
-        &self,
-        path: &[xproto::Window],
-        target: xproto::Window,
-    ) -> anyhow::Result<bool> {
-        let _grab = x11rb::wrapper::GrabServer::grab(self.xcb.as_ref())?;
-        let focus =
-            || -> anyhow::Result<xproto::Window> { Ok(self.xcb.get_input_focus()?.reply()?.focus) };
-        if !path.contains(&focus()?) {
-            return Ok(false);
-        }
-        let time = self.focus_moved_at.get();
-        self.move_focus(target, time);
-        if time != x11rb::CURRENT_TIME && path.contains(&focus()?) {
-            self.move_focus(target, x11rb::CURRENT_TIME);
-        }
-        Ok(true)
-    }
-
     pub(crate) fn id_for_view(&self, view: xproto::Window) -> Option<NativeViewId> {
         self.views
             .borrow()
@@ -1784,8 +1747,12 @@ impl X11NativeViews {
         let Ok(Ok(focus)) = self.xcb.get_input_focus().map(|cookie| cookie.reply()) else {
             return Vec::new();
         };
-        let mut ancestors = vec![focus.focus];
-        let mut current = focus.focus;
+        self.ancestors(focus.focus)
+    }
+
+    fn ancestors(&self, window: xproto::Window) -> Vec<xproto::Window> {
+        let mut ancestors = vec![window];
+        let mut current = window;
         while ancestors.len() < 64 {
             match self.parent_of(current) {
                 Some(parent) if parent != x11rb::NONE => {
