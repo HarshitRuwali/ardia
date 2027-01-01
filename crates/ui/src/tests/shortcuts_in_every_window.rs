@@ -12,13 +12,13 @@ use crate::settings::SettingsDestination;
 use crate::window::app_shortcuts::window_id;
 use crate::window::command_home::{acts_on_the_front_window, runs_without_a_window};
 
-const LISTENING: [UtilityWindowKind; 3] = [
+pub(super) const LISTENING: [UtilityWindowKind; 3] = [
     UtilityWindowKind::Import,
     UtilityWindowKind::Onboarding,
     UtilityWindowKind::PluginInspector,
 ];
 
-fn open(
+pub(super) fn open(
     kind: UtilityWindowKind,
     host: &Arc<MockUiHost>,
     cx: &mut TestAppContext,
@@ -37,7 +37,7 @@ fn open(
     window
 }
 
-fn finish_setup(host: &MockUiHost) {
+pub(super) fn finish_setup(host: &MockUiHost) {
     host.save_onboarding(OnboardingRecord {
         completed: true,
         ..OnboardingRecord::default()
