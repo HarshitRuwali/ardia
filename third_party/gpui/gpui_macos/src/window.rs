@@ -106,6 +106,7 @@ pub(crate) mod native_views;
 mod present_mode;
 mod renderer_health;
 mod silent_links;
+mod sliding_layer;
 mod snapshot;
 mod traffic_lights;
 mod underlay;
@@ -886,12 +887,44 @@ pub(crate) struct MacWindowState {
     deferred_present_delivery: Option<deferred_presents::DeferredPresentDelivery>,
     cached_view_frame: Cell<Option<NSRect>>,
     cached_content_size: Cell<Option<Size<Pixels>>>,
-    cached_bounds: Cell<Option<(u64, Bounds<Pixels>)>>,
+    cached_bounds: Cell<Option<(u64, WindowFrames)>>,
     cached_scale_factor: Cell<Option<(u64, f32)>>,
     cached_display_id: Cell<Option<(u64, Option<CGDirectDisplayID>)>>,
     cached_refresh_interval: Cell<Option<(u64, f64)>>,
     cached_appearance: Cell<Option<(u64, WindowAppearance)>>,
     cached_is_active: Cell<Option<bool>>,
+}
+
+#[derive(Clone, Copy)]
+struct WindowFrames {
+    display: Bounds<Pixels>,
+    desktop: Bounds<Pixels>,
+}
+
+impl WindowFrames {
+    fn desktop(frame: NSRect) -> Bounds<Pixels> {
+        let top = frame.origin.y + frame.size.height;
+        Bounds::new(
+            point(px(frame.origin.x as f32), px(-top as f32)),
+            size(px(frame.size.width as f32), px(frame.size.height as f32)),
+        )
+    }
+
+    fn new(frame: NSRect, screen: NSRect) -> Self {
+        let desktop = Self::desktop(frame);
+        let left = frame.origin.x;
+        let top = frame.origin.y + frame.size.height;
+        Self {
+            display: Bounds::new(
+                point(
+                    px((left - screen.origin.x) as f32),
+                    px((screen.origin.y + screen.size.height - top) as f32),
+                ),
+                desktop.size,
+            ),
+            desktop,
+        }
+    }
 }
 
 impl MacWindowState {
@@ -1742,33 +1775,28 @@ impl MacWindowState {
     }
 
     fn bounds(&self) -> Bounds<Pixels> {
+        self.window_frames().display
+    }
+
+    fn window_frames(&self) -> WindowFrames {
         let generation = DISPLAY_GENERATION.load(Ordering::Acquire);
-        if let Some((cached_gen, bounds)) = self.cached_bounds.get()
+        if let Some((cached_gen, frames)) = self.cached_bounds.get()
             && cached_gen == generation
         {
-            return bounds;
+            return frames;
         }
-        let mut window_frame = self.native_window().frame();
-        let Some(screen) = self.native_window().screen() else {
-            return Bounds::new(point(px(0.), px(0.)), gpui::DEFAULT_WINDOW_SIZE);
+        let window = self.native_window();
+        let frame = window.frame();
+        let Some(screen) = window.screen() else {
+            let fallback = Bounds::new(Point::default(), gpui::DEFAULT_WINDOW_SIZE);
+            return WindowFrames {
+                display: fallback,
+                desktop: WindowFrames::desktop(frame),
+            };
         };
-        let screen_frame = screen.frame();
-
-        window_frame.origin.y =
-            screen_frame.size.height - window_frame.origin.y - window_frame.size.height;
-
-        let bounds = Bounds::new(
-            point(
-                px((window_frame.origin.x - screen_frame.origin.x) as f32),
-                px((window_frame.origin.y + screen_frame.origin.y) as f32),
-            ),
-            size(
-                px(window_frame.size.width as f32),
-                px(window_frame.size.height as f32),
-            ),
-        );
-        self.cached_bounds.set(Some((generation, bounds)));
-        bounds
+        let frames = WindowFrames::new(frame, screen.frame());
+        self.cached_bounds.set(Some((generation, frames)));
+        frames
     }
 
     pub(crate) fn content_size(&self) -> Size<Pixels> {
@@ -2429,6 +2457,8 @@ impl MacWindow {
             this.pending_drawable_size.is_some() || this.deferred_presents.holds_layouts();
         let mut native_view_layout =
             native_views::plan_layout(&this, scene, needs_full_layout, &groups);
+        native_view_layout.slides =
+            composited_groups::GlassSlide::all(&groups, this.scale_factor());
         let shown = this.traffic_light_position;
         let alpha = this.traffic_light_alpha;
         native_view_layout.set_traffic_light(this.traffic_light_requests.for_scene(
@@ -2532,6 +2562,7 @@ impl MacWindow {
             this.link_frames_deferred_for_groups += 1;
             return false;
         }
+        this.composited_groups.keep_motions(&composited.groups);
         native_view_layout.apply_composited(&this, scene, composited.groups);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
@@ -2995,6 +3026,10 @@ fn zoom_window(state: &Rc<Mutex<MacWindowState>>, fill: bool) {
 impl PlatformWindow for MacWindow {
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.as_ref().lock().bounds()
+    }
+
+    fn cross_window_bounds(&self) -> (Bounds<Pixels>, f32) {
+        (self.0.lock().window_frames().desktop, 1.0)
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -3952,6 +3987,23 @@ impl PlatformWindow for MacWindow {
 
     fn set_native_view_warp(&self, id: gpui::NativeViewId, warp: Option<gpui::NativeViewWarp>) {
         native_views::set_warp(&self.0, id, warp);
+    }
+
+    fn supports_layer_motion(&self) -> bool {
+        sliding_layer::plays_in_real_time()
+    }
+
+    fn moves_layer(&self, key: u64, motion: Option<&gpui::LayerMotion>) -> bool {
+        let state = &mut *self.0.lock();
+        let moves = state.composited_groups.moves_layer(key, motion);
+        if moves
+            && let Some(motion) = motion
+            && let Some(group) = state.composited_groups.glass_under(key)
+            && let Some(glass) = &mut state.liquid_glass
+        {
+            glass.follow_page(group, motion);
+        }
+        moves
     }
 
     fn wake_native_view_behind(&self, id: gpui::NativeViewId, behind: gpui::NativeViewId) -> bool {
@@ -7074,22 +7126,33 @@ extern "C" fn attributed_substring_for_proposed_range(
     actual_range: *mut NSRange,
 ) -> *mut AnyObject {
     with_input_handler(this, |input_handler| {
-        let range = range.to_range()?;
-        if range.is_empty() {
-            return None;
-        }
-        let mut adjusted: Option<Range<usize>> = None;
-
-        let selected_text = input_handler.text_for_range(range.clone(), &mut adjusted)?;
-        if let Some(adjusted) = adjusted
-            && adjusted != range
-        {
-            unsafe { actual_range.write(NSRange::from(adjusted)) };
-        }
-        Some(autoreleased_attributed_string(&selected_text))
+        attributed_substring_for_range(range, actual_range, |range, adjusted| {
+            input_handler.text_for_range(range, adjusted)
+        })
     })
     .flatten()
     .unwrap_or(ptr::null_mut::<AnyObject>())
+}
+
+fn attributed_substring_for_range(
+    range: NSRange,
+    actual_range: *mut NSRange,
+    text_for_range: impl FnOnce(Range<usize>, &mut Option<Range<usize>>) -> Option<String>,
+) -> Option<*mut AnyObject> {
+    let range = range.to_range()?;
+    if range.is_empty() {
+        return None;
+    }
+    let mut adjusted: Option<Range<usize>> = None;
+
+    let selected_text = text_for_range(range.clone(), &mut adjusted)?;
+    if let Some(adjusted) = adjusted
+        && adjusted != range
+        && !actual_range.is_null()
+    {
+        unsafe { actual_range.write(NSRange::from(adjusted)) };
+    }
+    Some(autoreleased_attributed_string(&selected_text))
 }
 
 fn autoreleased_attributed_string(text: &str) -> *mut AnyObject {
@@ -7710,6 +7773,21 @@ mod tests {
     use objc2_app_kit::NSPasteboardTypeString;
 
     #[test]
+    fn cross_window_bounds_keep_display_offsets_and_flip_the_vertical_axis_once() {
+        for x in [-1920., 0., 1920.] {
+            for y in [-1080., 0., 1080.] {
+                let screen = NSRect::new(NSPoint::new(x, y), NSSize::new(1920., 1080.));
+                let frame = NSRect::new(NSPoint::new(x + 40., y + 100.), NSSize::new(900., 650.));
+                let frames = WindowFrames::new(frame, screen);
+                assert_eq!(frames.display.origin, point(px(40.), px(330.)));
+                assert_eq!(frames.desktop.size, frames.display.size);
+                let pointer = frames.desktop.origin + point(px(75.), px(120.));
+                assert_eq!(pointer, point(px(x as f32 + 115.), px(-y as f32 - 630.)));
+            }
+        }
+    }
+
+    #[test]
     fn an_occluded_burst_keeps_frame_demand_without_polling_an_absent_link() {
         let mut mode = present_mode::PresentMode::new(true);
         let frames = Rc::new(MetalFrames::default());
@@ -7750,6 +7828,55 @@ mod tests {
         if std::env::var_os(gpui::frame_tap::FRAME_TAP_ENV).is_none() {
             assert!(!gpui::frame_tap::films_hidden_windows());
         }
+    }
+
+    fn ns_range(location: usize, length: usize) -> NSRange {
+        NSRange { location, length }
+    }
+
+    #[test]
+    fn an_ns_range_past_the_last_index_is_no_range() {
+        assert_eq!(ns_range(2, 3).to_range(), Some(2..5));
+        assert_eq!(
+            ns_range(usize::MAX - 1, 1).to_range(),
+            Some(usize::MAX - 1..usize::MAX)
+        );
+        assert_eq!(ns_range(usize::MAX, 1).to_range(), None);
+        assert_eq!(ns_range(1, usize::MAX).to_range(), None);
+        assert_eq!(NSRange::invalid().to_range(), None);
+    }
+
+    fn adjusted_substring(actual_range: *mut NSRange) -> String {
+        autoreleasepool(|_| {
+            let string =
+                attributed_substring_for_range(ns_range(0, 5), actual_range, |range, adjusted| {
+                    assert_eq!(range, 0..5);
+                    *adjusted = Some(1..4);
+                    Some("ell".to_owned())
+                })
+                .expect("an attributed substring")
+                .cast::<NSAttributedString>();
+            unsafe { &*string }.string().to_string()
+        })
+    }
+
+    #[test]
+    fn an_adjusted_range_is_reported_only_to_a_caller_that_asked() {
+        assert_eq!(adjusted_substring(ptr::null_mut()), "ell");
+        let mut actual = ns_range(0, 0);
+        assert_eq!(adjusted_substring(&mut actual), "ell");
+        assert_eq!(actual, ns_range(1, 3));
+    }
+
+    #[test]
+    fn an_overflowing_range_never_reaches_the_input_handler() {
+        let mut actual = ns_range(99, 7);
+        let substring =
+            attributed_substring_for_range(ns_range(usize::MAX, 1), &mut actual, |_, _| {
+                panic!("an overflowing range reached the input handler")
+            });
+        assert!(substring.is_none());
+        assert_eq!(actual, ns_range(99, 7));
     }
 
     #[test]

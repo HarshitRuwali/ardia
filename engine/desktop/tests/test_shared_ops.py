@@ -1588,6 +1588,7 @@ namespace content { enum class Visibility { HIDDEN, VISIBLE }; }
 #include "content/public/browser/visibility.h"
 class Profile;
 namespace content {
+class RenderWidgetHostView;
 class WebContentsObserver;
 class WebContents {
  public:
@@ -1609,6 +1610,8 @@ class WebContents {
   NavigationController& GetController() { return controller_; }
   RenderFrameHost* GetPrimaryMainFrame() { return &main_frame_; }
   RenderFrameHost* GetFocusedFrame() { return focused_frame_; }
+  RenderWidgetHostView* GetRenderWidgetHostView() const { return view; }
+  RenderWidgetHostView* view = nullptr;
   Visibility GetVisibility() const { return visibility_; }
   bool WasDiscarded() const { return discarded_; }
   bool IsFullscreen() const { return false; }
@@ -1630,7 +1633,8 @@ class WebContents {
   void Stop() {}
   void SetAudioMuted(bool muted) { audio_muted_ = muted; }
   bool IsAudioMuted() const { return audio_muted_; }
-  void Focus() {}
+  void Focus() { ++focus_calls_; }
+  int focus_calls_ = 0;
   void SetPageFrozen(bool) {}
   std::unique_ptr<WebContents> Clone() {
     if (!allow_clone_) return nullptr;
@@ -2452,6 +2456,14 @@ WebContents::~WebContents() {
 }
 }
 
+namespace ardia::desktop {
+std::string answered_app_link;
+void ResolveDesktopExternalApp(const std::string& id, bool open, bool remember) {
+  answered_app_link = id + (open ? " open" : " closed") + (remember ? " always" : "");
+}
+base::ListValue DesktopExternalLaunchesForTest() { return {}; }
+}
+
 namespace {
 
 using namespace ardia::desktop;
@@ -2669,6 +2681,12 @@ void TestTabOps() {
   }
   assert(GetTabAudioMutedReason(tab1) == TabMutedReason::kNone);
 
+  assert(CallDesktopExtensionView(tab0, "focus", true).FindBool("ok") == true);
+  assert(tab0->focus_calls_ == 1);
+  assert(CallDesktopExtensionView(tab0, "focus", false).FindBool("ok") == true);
+  assert(*CallDesktopExtensionView(tab0, "loadUrl", true).FindString("error") == "unsupported");
+  assert(tab0->focus_calls_ == 1);
+
   {
     DevToolsWindow active, background;
     DevToolsWindow::windows = {{tab0, &active}, {tab1, &background}};
@@ -2824,6 +2842,15 @@ void TestEngineOpsAndInstallPrompt() {
     assert(HostContentSettingsMapFactory::GetForProfile(&later_profile)->settings_[ContentSettingsType::AUTO_PICTURE_IN_PICTURE] == CONTENT_SETTING_ALLOW);
   }
 
+  {
+    base::DictValue answer;
+    answer.Set("requestId", "x7");
+    answer.Set("open", true);
+    answer.Set("remember", true);
+    auto taken = DispatchDesktopEngineOp("resolveExternalApp", answer, hooks);
+    assert(taken && taken->GetDict().FindBool("ok") == true);
+    assert(ardia::desktop::answered_app_link == "x7 open always");
+  }
   {
     base::DictValue args;
     args.Set("pauses", true);
@@ -3526,13 +3553,21 @@ class BrowserWindowInterface {
 #pragma once
 #include "base/values.h"
 class BrowserWindowInterface;
+class Profile;
 namespace ardia::desktop {
 class DesktopExtensionWindowsDelegate {
  public:
+  Profile* work = nullptr;
+  std::optional<std::string> DesktopNameOf(Profile* profile) const {
+    if (profile != work) return std::nullopt;
+    return "Work";
+  }
   BrowserWindowInterface* owned = nullptr;
   int parent = 0;
   bool HostsBrowser(BrowserWindowInterface* browser) { return owned == browser; }
   int ParentOfBrowser(BrowserWindowInterface*) { return parent; }
+  std::string shown;
+  std::string KeyShownIn(const BrowserWindowInterface*) const { return shown; }
   std::vector<base::DictValue> events;
   void EmitToApp(std::string_view, base::DictValue event) { events.push_back(std::move(event)); }
 };
@@ -3543,6 +3578,8 @@ class DesktopExtensionWindowsDelegate {
 namespace content {
 class RenderWidgetHostView {
  public:
+  bool focused = false;
+  bool HasFocus() const { return focused; }
   bool popup = false;
   bool IsHTMLFormPopup() const { return popup; }
 };
@@ -4183,9 +4220,11 @@ OBSERVER_TEST_MAIN = r'''
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_extension_windows.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "content/public/browser/render_widget_host_view.h"
 
+bool (*g_ardia_linux_off_the_record_navigation)(content::WebContents*, const GURL&) = nullptr;
 bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*, bool) = nullptr;
 bool (*g_ardia_linux_target_url)(content::WebContents*, const GURL&) = nullptr;
 bool (*g_ardia_linux_renderer_unresponsive)(content::WebContents*, content::RenderWidgetHost*,
@@ -4234,6 +4273,32 @@ media_session::mojom::MediaSessionInfoPtr MakeInfo(
   return info;
 }
 
+void TestPrivateLinks(DesktopExtensionWindowsDelegate& host, content::WebContents* page,
+                      std::vector<base::DictValue>& sent) {
+  auto& open = g_ardia_linux_off_the_record_navigation;
+  assert(open && !open(nullptr, GURL("https://example.org/")));
+  for (const char* other : {"", "javascript:alert(1)", "chrome://settings/", "chrome-extension://id/page.html"}) {
+    assert(!open(page, GURL(other)));
+  }
+  assert(!open(page, GURL("https://example.org/" + std::string(32 * 1024, 'a'))));
+  assert(open(page, GURL("https://example.org/")));
+  assert(sent.size() == 1 && *sent[0].FindString("name") == "openWindow");
+  const auto* data = sent[0].FindDict("data");
+  assert(*data->FindString("url") == "https://example.org/");
+  assert(*data->FindString("disposition") == "incognito" && data->FindBool("userGesture") == true);
+  sent.clear();
+  Profile work("/profiles/Work"), private_work("/profiles/Work", true, &work);
+  content::WebContents popup(&private_work);
+  assert(!open(&popup, GURL("https://example.org/")));
+  host.work = &work;
+  assert(open(&popup, GURL("file:///tmp/a.html")));
+  assert(host.events.size() == 1 && *host.events[0].FindString("event") == "openPrivateLink");
+  assert(*host.events[0].FindString("profile") == "Work");
+  assert(*host.events[0].FindString("url") == "file:///tmp/a.html");
+  host.events.clear();
+  host.work = nullptr;
+}
+
 void TestHostHooks() {
   DesktopExtensionWindowsDelegate host;
   BrowserWindowInterface browser, other;
@@ -4263,20 +4328,30 @@ void TestHostHooks() {
     sent.push_back(std::move(data));
   });
   auto* tab = DesktopTabObserver::Attach(page, "tab", delegate);
+  TestPrivateLinks(host, page, sent);
+  enum class View { Missing, Blurred, Focused };
   for (bool attached : {false, true}) {
     host.parent = attached;
     for (bool pip : {false, true}) {
       PictureInPictureWindowManager::GetInstance()->active_ = pip ? page : nullptr;
-      for (bool activate : {false, true}) {
-        assert(present(&browser, activate) == activate);
-        if (activate && attached) {
-          assert(host.events.size() == 1);
-          auto& event = host.events[0];
-          assert(*event.FindString("event") == "activation" && *event.FindString("key") == "tab");
-          assert(*event.FindString("reason") == (pip ? "pictureInPicture" : "page"));
-          host.events.clear();
+      for (const char* shown : {"", "other", "tab"}) {
+        host.shown = shown;
+        for (View focus : {View::Missing, View::Blurred, View::Focused}) {
+          page->view = focus == View::Missing ? nullptr : &view;
+          view.focused = focus == View::Focused;
+          for (bool activate : {false, true}) {
+            assert(present(&browser, activate) == activate);
+            const bool already_active = host.shown == "tab" && focus == View::Focused;
+            if (activate && attached && !already_active) {
+              assert(host.events.size() == 1);
+              auto& event = host.events[0];
+              assert(*event.FindString("event") == "activation" && *event.FindString("key") == "tab");
+              assert(*event.FindString("reason") == (pip ? "pictureInPicture" : "page"));
+              host.events.clear();
+            }
+            assert(host.events.empty());
+          }
         }
-        assert(host.events.empty());
       }
     }
   }
@@ -4327,7 +4402,7 @@ void TestHostHooks() {
   assert(!hover(page, link) && !hang(page, &first, restart));
   assert(present(&browser, true) && host.events.empty());
   UninstallDesktopHostHooks();
-  assert(!hover && !present && !hang && !recover);
+  assert(!hover && !present && !hang && !recover && !g_ardia_linux_off_the_record_navigation);
   browser.model.tabs_.clear();
   assert(!first.observer && !second.observer);
 }
@@ -4558,6 +4633,9 @@ void TestDesktopTabObserverMediaSession() {
   assert(sent.size() == 12);
 
   obs->WasDiscarded();
+  assert(obs->media_session_active() && sent.size() == 12);
+  wc->discarded_ = true;
+  obs->WasDiscarded();
   assert(!obs->media_session_active());
   assert(sent.size() == 14);
   assert(sent[12].topic == "bridge" && *sent[12].payload.FindString("json") == "null");
@@ -4786,6 +4864,9 @@ void TestMainFrameStartWhileLoadingUpdatesVisibleUrl() {
   assert(sent[0].payload.FindDict("data")->FindBool("isLoading") == true);
 
   sent.clear();
+  observer->WasDiscarded();
+  assert(sent.empty());
+
   content::NavigationHandle second;
   second.url_ = GURL("https://second.ardia.test/");
   wc->main_frame_.url_ = second.url_;
