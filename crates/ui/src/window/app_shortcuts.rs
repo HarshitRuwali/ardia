@@ -87,7 +87,7 @@ pub(crate) fn pass_on(
     if let Some(handle) = main.and_then(|main| WindowRegistry::get(&main, cx)) {
         return handle
             .update(cx, |view, window, cx| {
-                view.run_shortcut(id, None, window, cx);
+                view.run_command(id, window, cx);
                 if !id_opens_its_own_window(id) {
                     window.activate_window();
                 }

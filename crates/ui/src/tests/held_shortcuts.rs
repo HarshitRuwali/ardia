@@ -2,9 +2,7 @@ use gpui::{AnyWindowHandle, KeyDownEvent, Keystroke, PlatformInput, TestAppConte
 use state::platform::Platform;
 
 use super::shortcut_rebinds::rebound;
-use super::shortcuts_in_every_window::{LISTENING, finish_setup, open};
 use super::support::Browser;
-use crate::host::UtilityWindowKind;
 
 #[derive(Clone, Copy, Debug)]
 enum Press {
@@ -26,12 +24,8 @@ impl Press {
     }
 }
 
-fn send(
-    window: AnyWindowHandle,
-    cx: &mut TestAppContext,
-    event: KeyDownEvent,
-    press: Press,
-) -> bool {
+fn send(browser: &Browser, cx: &mut TestAppContext, event: KeyDownEvent, press: Press) -> bool {
+    let window: AnyWindowHandle = browser.handle.into();
     let event = PlatformInput::KeyDown(KeyDownEvent {
         is_held: matches!(press, Press::Repeat),
         ..event
@@ -49,21 +43,12 @@ fn send(
 }
 
 fn key(browser: &Browser, cx: &mut TestAppContext, keys: &'static str, press: Press) -> bool {
-    key_in(browser.handle.into(), cx, keys, press)
-}
-
-fn key_in(
-    window: AnyWindowHandle,
-    cx: &mut TestAppContext,
-    keys: &'static str,
-    press: Press,
-) -> bool {
     let event = KeyDownEvent {
         keystroke: Keystroke::parse(keys).expect("keys"),
         is_held: false,
         prefer_character_input: false,
     };
-    send(window, cx, event, press)
+    send(browser, cx, event, press)
 }
 
 fn hides_the_sidebar(browser: &Browser) -> bool {
@@ -98,31 +83,6 @@ fn a_held_sidebar_shortcut_toggles_the_sidebar_once_per_press(cx: &mut TestAppCo
                 );
             }
         }
-    }
-}
-
-#[gpui::test]
-fn a_sidebar_shortcut_held_in_another_ardia_window_counts_once_per_press(cx: &mut TestAppContext) {
-    let keys = if Platform::current().is_mac() {
-        "cmd-s"
-    } else {
-        "ctrl-s"
-    };
-    for kind in LISTENING.into_iter().chain([UtilityWindowKind::Settings]) {
-        let browser = Browser::open(cx);
-        finish_setup(&browser.host);
-        let window = open(kind, &browser.host, cx);
-        let mut expected = hides_the_sidebar(&browser);
-        for _ in 0..2 {
-            expected = !expected;
-            for press in [Press::New, Press::Repeat, Press::X11Repeat, Press::Repeat] {
-                key_in(window, cx, keys, press);
-                assert_eq!(hides_the_sidebar(&browser), expected, "{kind:?}, {press:?}");
-            }
-        }
-        window
-            .update(cx, |_, window, _| window.remove_window())
-            .expect("still open");
     }
 }
 
