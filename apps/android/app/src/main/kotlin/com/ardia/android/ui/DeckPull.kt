@@ -50,10 +50,10 @@ internal class DeckPull(
         armed = false
         caughtAt = if (transition.isReturning) transition.currentProgress().coerceIn(0f, 1f) else 0f
         transition.pullTo(0f, caughtAt)
-        if (transition.isReturning) {
-            transition.beginPull()
-        } else if (transition.placeOfPulledPage() != null) {
-            preparePicture { if (pulling && gesture == mine) transition.beginPull() }
+        if (transition.isReturning) return transition.beginPull()
+        val tab = transition.placeOfPulledPage()?.tab?.id ?: return
+        preparePicture {
+            if (pulling && gesture == mine && transition.placeOfPulledPage()?.tab?.id == tab) transition.beginPull()
         }
     }
 
@@ -119,6 +119,6 @@ internal fun rememberDeckPull(browser: Browser, transition: DeckTransitionContro
     val density = LocalDensity.current.density
     val haptics = LocalHapticFeedback.current
     return remember(browser, transition, density, haptics) {
-        DeckPull(transition, density, haptics, browser::pictureShownPage, browser::showDeck)
+        DeckPull(transition, density, haptics, browser::pictureShownPage, browser::showTabs)
     }
 }

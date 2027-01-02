@@ -54,7 +54,15 @@ pub trait HostLoop {
 
     fn claim_native_key(&self, _time: u32, _key: u32) {}
 
-    fn place_native_view(&self, _window: u64, _view: u64, _placement: NativeViewFrame, _seq: u64) {}
+    fn place_native_view(
+        &self,
+        _window: u64,
+        _view: u64,
+        _placement: NativeViewFrame,
+        _seq: u64,
+        _shown_now: bool,
+    ) {
+    }
 
     fn rounds_page_corners(&self) -> bool {
         false
@@ -68,8 +76,24 @@ pub trait HostLoop {
 
     fn native_view_attached(&self, _window: u64, _view: u64, _generation: u64, _attached: bool) {}
 
-    fn write_clipboard_text(&self, _text: String) -> bool {
+    fn write_clipboard_image(
+        &self,
+        _mime: &str,
+        _bytes: &[u8],
+        _text: Option<String>,
+        done: Box<dyn FnOnce(bool)>,
+    ) -> bool {
+        done(false);
         false
+    }
+
+    fn write_clipboard_text(&self, _text: String, done: Box<dyn FnOnce(bool)>) -> bool {
+        done(false);
+        false
+    }
+
+    fn write_concealed_clipboard_text(&self, _text: String, copied: Box<dyn FnOnce(bool)>) {
+        copied(false)
     }
 }
 
