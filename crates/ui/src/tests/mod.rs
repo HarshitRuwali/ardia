@@ -116,6 +116,7 @@ mod onboarding_swipe;
 mod open_in_group;
 mod outside_drop;
 mod overlay_stage;
+mod page_area;
 mod page_beside_sidebar;
 pub(crate) mod page_chrome_counts;
 mod page_cover_shape;
