@@ -40,7 +40,7 @@ trap 'rm -rf "$work"' EXIT
 
 echo "==> GPUI port"
 port_commit="$(git -C "$gpui" rev-parse HEAD 2>/dev/null || echo unknown)"
-port_dirty="$(git -C "$gpui" status --porcelain -- version.env crates Cargo.toml Cargo.lock engine third_party 2>/dev/null | awk 'NR <= 5' || true)"
+port_dirty="$(git -C "$gpui" status --porcelain -- version.env crates Cargo.toml Cargo.lock rust-toolchain.toml engine third_party 2>/dev/null | awk 'NR <= 5' || true)"
 echo "port $gpui at $port_commit${port_dirty:+ + uncommitted changes}"
 if [ -n "$port_dirty" ] && [ "${GPUI_ALLOW_DIRTY:-0}" != 1 ]; then
   echo "$port_dirty" >&2
@@ -102,7 +102,7 @@ plist="$app/Contents/Info.plist"
 feed_suffix="$(mac_arch_suffix "$arch")"
 python3 -I - "$release_plist" "$plist" "$version" "$build" "$min_macos" "$channel" "$port_commit" "$feed_suffix" \
   SUFeedURL SUPublicEDKey SUEnableAutomaticChecks SUAutomaticallyUpdate \
-  SUScheduledCheckInterval ACReleaseNotesURL ACFeedbackURL ACFeedbackEmail \
+  SUScheduledCheckInterval SUVerifyUpdateBeforeExtraction ACReleaseNotesURL ACFeedbackURL ACFeedbackEmail \
   NSCalendarsFullAccessUsageDescription CFBundleLocalizations <<'PY' || die "the update and app keys didn't carry over from crates/app/resources/release/Info.plist (above)"
 import plistlib, sys
 source_path, target_path, version, build, min_macos, channel, port_commit, feed_suffix, *keys = sys.argv[1:]

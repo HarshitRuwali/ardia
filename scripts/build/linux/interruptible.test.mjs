@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile as execFileCallback, spawn } from "node:child_process";
+import { execFile as execFileCallback, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,21 +9,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { endGroup } from "../../lib/end-group.mjs";
-import { isAlive } from "../../lib/pid.mjs";
+import { runningState } from "../../lib/pid.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const skip = process.platform === "win32";
-
-function isRunning(pid) {
-  if (process.platform !== "linux") return isAlive(Number(pid));
-  try {
-    return !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ESRCH") return false;
-    throw error;
-  }
-}
 
 const RUNNER = `
 import importlib.machinery, importlib.util, os, pathlib, signal, subprocess, sys, tempfile, threading, time
@@ -67,8 +57,12 @@ def stubborn(also):
     subprocess.run(["sh", "-c", f'trap "" TERM {also}; echo $$ > "$1/$$"; while :; do sleep 0.1; done', "sh", str(busy)])
 
 
+parent = os.getpid()
+
+
 def slow(*_, **__):
-    (busy / f"job-{threading.get_ident()}").touch()
+    marker = f"job-{threading.get_ident()}" if os.getpid() == parent else str(os.getpid())
+    (busy / marker).touch()
     time.sleep(40)
 
 
@@ -88,7 +82,7 @@ async function interrupted(t, body, { jobs = 1, wakes = false, stop = "SIGINT", 
   prepare(tmp);
   const script = join(tmp, "case.py");
   writeFileSync(script, `${RUNNER}\ndef case():\n${body.trim().split("\n").map((line) => `    ${line}`).join("\n")}\n\n\ninterruptible.run(case)\nprint("not interrupted")\n`);
-  const run = spawn("python3", [script, root, tmp, String(jobs), wakes ? "wakes" : "missed", stop], { env: { ...process.env, PATH: `${join(tmp, "bin")}:${process.env.PATH}` }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const run = spawn("python3", [script, root, tmp, String(jobs), wakes ? "wakes" : "missed", stop], { env: { ...process.env, TMPDIR: tmp, PATH: `${join(tmp, "bin")}:${process.env.PATH}` }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   t.after(async () => {
     await endGroup(run);
     rmSync(tmp, { recursive: true, force: true });
@@ -99,11 +93,12 @@ async function interrupted(t, body, { jobs = 1, wakes = false, stop = "SIGINT", 
   const closed = once(run, "close");
   const [, signal] = await once(run, "exit");
   clearTimeout(late);
-  const alive = readdirSync(join(tmp, "busy")).filter((name) => /^\d+$/.test(name) && isRunning(name));
+  const pids = readdirSync(join(tmp, "busy")).filter((name) => /^\d+$/.test(name));
+  const survivors = pids.map((pid) => ({ pid, state: runningState(Number(pid)) })).filter(({ state }) => state !== null);
   await endGroup(run);
   await closed;
   assert.equal(signal, stop, output);
-  assert.deepEqual(alive, [], `children left running: ${output}`);
+  assert.deepEqual(survivors, [], `children left running: ${output}`);
   assert.deepEqual(readdirSync(join(tmp, "scratch")), [], `left behind: ${output}`);
   return { tmp, output };
 }
@@ -147,6 +142,108 @@ test("Ctrl-C while the only package is built stops it and leaves nothing", { ski
   const { tmp } = await interrupted(t, `${STAGED}
 script.pack_staged(staged, version="1.0.0", deb=out / "a.deb")`, { wakes: true });
   assert.deepEqual(readdirSync(join(tmp, "out")), []);
+});
+
+const RELEASE_WAITS = {
+  "Python replaces the interrupt during a package build": `
+${STAGED}
+def masked(*args, **kwargs):
+    try:
+        while not list(busy.iterdir()):
+            threading.Event().wait(0.01)
+        signal.raise_signal(signal.SIGINT)
+    except KeyboardInterrupt:
+        raise RuntimeError("release unlocked lock")
+interruptible.concurrent.futures.wait = masked
+script.pack_staged(staged, version="1.0.0", deb=out / "a.deb", appimage=out / "a.AppImage")`,
+  "a dashboard sync is locked": `
+import fcntl, types
+sys.modules.update(db=types.ModuleType("db"), leads=types.ModuleType("leads"))
+script = load("apps/dashboard/pipeline/ch_sync.py")
+script.LOCK = tmp / "sync.lock"
+with script.LOCK.open("w") as held:
+    fcntl.flock(held, fcntl.LOCK_EX)
+    (busy / "job").touch()
+    script.sync(ensure=False)`,
+  "the engine checks saved modification times": `
+script = load("engine/scripts/ci/mtime_rescue.py")
+state = tmp / "state"
+state.touch()
+record = dict(out=str(tmp), state=script.sha256(state), entries=[("file", 0)] * 513)
+lstat = os.lstat
+os.lstat = lambda path, **kw: slow() if path == "file" else lstat(path, **kw)
+script.mtimes_match(record, state)`,
+  "a snapshot lists files": `
+script = load("engine/scripts/ci/snapshot_index.py")
+script.list_shard = slow
+script.listing(tmp, ())`,
+  "a snapshot hashes the overlay": `
+script = load("engine/scripts/ci/snapshot_index.py")
+script.part_digest = slow
+script.build_index("engine-mac-test", "1-1", "c", "true", "a", 1, "0", str(tmp))`,
+  "a Windows tree records a file": `
+script = load("engine/scripts/ci/sync_tree_win.py")
+script.snapshot = slow
+script.record(tmp, ["a"])`,
+  "a tree seal hashes files": `
+script = load("engine/scripts/ci/tripwire.py")
+script.os.cpu_count = lambda: 2
+script.tree_scan.digest = slow
+script.hash_records([(name, name, script.stat.S_IFREG, 0, 5000000, 0, None) for name in ("a", "b")])`,
+  "a plugin pin waits for downloads": `
+script = load("scripts/release/official-plugins.py")
+pin = tmp / "pin"
+pin.write_bytes(script.PIN.read_bytes())
+script.download = slow
+script.write_pin("cli", "0.3.0", origin=str(tmp), path=pin, write_installer=tmp / "install")`,
+  "Swift compilers are running": `
+script = load("scripts/release/swift-shims.py")
+(tmp / "crates/app").mkdir(parents=True)
+os.environ.update(GPUI_TREE=str(tmp), ARDIA_ARCH="arm64")
+script.prepare(tmp / "shims")`,
+  "a Flatpak manifest is locked": `
+import fcntl
+script = load("scripts/build/linux/linux_formats.py")
+with (tmp / ".manifest.lock").open("w") as held:
+    fcntl.flock(held, fcntl.LOCK_EX)
+    (busy / "job").touch()
+    with script.flatpak_state_lock(tmp):
+        raise AssertionError("entered a locked folder")`,
+  "a failed part is waiting for another download": `
+script = load("engine/scripts/ci/artifact_store.py")
+with script.worker_pool(2) as pool:
+    pool.submit(slow)
+    raise ValueError("failed part")`,
+  "GNOME installs beside packaging": `
+import types
+script = load("scripts/dev/agent/film-gnome")
+script.OUT = tmp / "out"
+script.SANDBOX_LIMIT = tmp / "absent"
+script.package = lambda *_: None
+script.output = child
+os.environ.update(GITHUB_ACTIONS="true", AGENT_DOWNLOADS=str(tmp), RUNNER_TEMP=str(tmp))
+script.on_runner(types.SimpleNamespace(steps=script.base64.b64encode(b"wait 1"), before="a:1", after="b:2"))`,
+  "the Linux publisher writes symbols": `
+script = load("scripts/build/linux/publish_engine.py")
+def stage(out, source, folder, cpu):
+    engine = folder / script.runtime_files.archive_root(cpu)
+    engine.mkdir()
+    (engine / "chrome").touch()
+    return dict(chromium_version="1", args_gn_sha256="2", built_at="now")
+script.stage_locked = stage
+script.engine_identity = lambda *_: ("a" * 40, "")
+script.require_binutils = script.check_machines = script.keep_symbols = script.strip = script.build_id = lambda *_: None
+script.runtime_files.select = script.runtime_files.check_shared_wayland = lambda *_: None
+script.write_archive = lambda stage, dest, name: child() if name == script.runtime_files.symbols_root("x64") else dest.touch()
+script.publish(tmp, tmp, tmp / "out", "", False, "x64")`,
+};
+
+test("release and engine waits", { skip, concurrency: true }, async (t) => {
+  await Promise.all(Object.entries(RELEASE_WAITS).map(([name, body]) => t.test(`Ctrl-C ends the script while ${name}`, async (t) => {
+    const { tmp } = await interrupted(t, body, { prepare: (dir) => program(dir, "xcrun", `echo $$ > "${dir}/busy/$$"; exec sleep 40`) });
+    const leftovers = readdirSync(tmp, { recursive: true }).filter((file) => file.endsWith(".partial") || file.endsWith(".deb"));
+    assert.deepEqual(leftovers, []);
+  })));
 });
 
 const WORK_IN_PYTHON = {
@@ -255,7 +352,7 @@ for (const stop of ["SIGINT", "SIGTERM"])
     clearTimeout(late);
     assert.match(child ?? "", /^\d+$/);
     assert.equal(signal, stop);
-    assert.equal(isRunning(child), false, `${child} was left running`);
+    assert.equal(runningState(Number(child)), null, `${child} was left running`);
   });
 
 test("a build that can't find what to stop says so once and still ends", { skip: process.platform !== "linux" }, async (t) => {
@@ -271,6 +368,17 @@ except KeyboardInterrupt:
     interruptible.stop_all(jobs=True)
     raise`);
   assert.match(output, /^the kernel won't hand over orphans \(.+\), so .+\nps can't start \(.+\), so .+\n$/);
+});
+
+test("a process that has ended but still has a row in ps is not one left to stop", { skip }, (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "interruptible-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const rows = ["Z", "Z+", "X", "x", "R", "Ss", "D", "T"].map((state, index) => `${4194000 + index} 1 ${state} Sat Jan  2 12:00:00 2027`);
+  program(tmp, "ps", `cat <<'ROWS'\n${rows.join("\n")}\nROWS`);
+  const list = "import json, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import interruptible; print(json.dumps(sorted(interruptible.processes())))";
+  const listed = spawnSync("python3", ["-c", list, join(root, "scripts/build/linux")], { encoding: "utf8", env: { ...process.env, PATH: `${join(tmp, "bin")}:${process.env.PATH}` } });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), [4194004, 4194005, 4194006, 4194007]);
 });
 
 const EVERY_STEP = `

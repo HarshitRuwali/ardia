@@ -27,8 +27,10 @@
 #include "ardia/win/autoplay.h"
 #include "ardia/win/context_menu.h"
 #include "ardia/win/extension_view_policy.h"
+#include "ardia/win/external_apps.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
+#include "ardia/win/link_sender.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/private_sessions.h"
@@ -624,11 +626,13 @@ void Host::Start() {
   }
   started_ = true;
   PrivateSessions::Get();
-  ardia::desktop::InstallDesktopExtensionInstallPrompt(
+  ardia::desktop::DesktopBridgeEventEmitter emit =
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
-      }),
-      ProfileDisplayNames());
+      });
+  ardia::desktop::InstallDesktopExtensionInstallPrompt(emit,
+                                                       ProfileDisplayNames());
+  ardia::desktop::InstallDesktopExternalApps(emit, &ProgramForLinks);
   ardia::desktop::InstallDesktopExtensionSidePanel(
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
@@ -725,6 +729,7 @@ void Host::Stop() {
   g_ardia_linux_unhandled_key = nullptr;
   g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+  ardia::desktop::UninstallDesktopExternalApps();
   ardia::desktop::UninstallDesktopExtensionSidePanel();
   ardia::desktop::UninstallDesktopExtensionRequests();
   while (!parents_.empty()) {
@@ -809,6 +814,7 @@ void Host::DetachWindow(HWND window) {
   extension_view_browsers_.erase(window);
   automation_parents_.erase(window);
   internal_parents_.erase(window);
+  core_.page_areas().Forget(ParentId(window));
   CloseExtensionViewsOf(window);
   for (auto& entry : hosted_) {
     Hosted& hosted = entry.second;
@@ -1094,6 +1100,7 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
         }
       }
     }
+    SizeHiddenPage(BrowserOf(existing), ardia::desktop::OnlyPage(key));
     base::DictValue result;
     result.Set("tab", TabState::TabIdOf(existing));
     std::move(reply).Run(std::move(result));
@@ -1178,6 +1185,7 @@ void Host::CreateTabInProfile(std::string key,
   }
   TabEvents::Attach(contents);
   extension_windows_.KeyBound(key);
+  SizeHiddenPage(browser, ardia::desktop::OnlyPage(key));
   base::DictValue result;
   result.Set("tab", TabState::TabIdOf(contents));
   std::move(reply).Run(std::move(result));
@@ -1387,6 +1395,8 @@ base::DictValue Host::Info() {
   result.Set("chromiumVersion", std::string(version_info::GetVersionNumber()));
   result.Set("keepAlive", KeepAliveActive());
   result.Set("pageInFront", true);
+  result.Set("openedBy",
+             LinkSender(*base::CommandLine::ForCurrentProcess()));
   result.Set("capabilities",
              base::ListValue().Append(
                  ardia::desktop::kExtensionWindowsCapability));
@@ -1572,6 +1582,12 @@ ardia::desktop::DesktopWindowOpHooks Host::WindowOpHooks() {
   hooks.tab_key_in_use = base::BindRepeating(
       [](const Host* host, const std::string& key) {
         return host->extension_views_.contains(key);
+      },
+      base::Unretained(this));
+  hooks.size_hidden_pages = base::BindRepeating(
+      [](Host* host, uint64_t window_handle,
+         const ardia::desktop::DesktopPageKeys& only) {
+        host->SizeHiddenPages(ParentOfId(window_handle), only);
       },
       base::Unretained(this));
   hooks.is_shutting_down = base::BindRepeating(&IsQuitting);
@@ -1888,7 +1904,7 @@ Browser* Host::NewPage(HWND parent, Profile* profile) {
   Browser* browser = nullptr;
   {
     base::AutoReset<bool> creating(&creating_own_page_, IsOwnPageParent(parent));
-    browser = core_.CreateHostedBrowser(profile, nullptr);
+    browser = core_.CreateHostedBrowser(profile, nullptr, ParentId(parent));
   }
   if (!browser) {
     return nullptr;
@@ -1900,7 +1916,43 @@ Browser* Host::NewPage(HWND parent, Profile* profile) {
   extension_windows_.Hosted(browser);
   WatchParent(parent);
   Adopt(browser);
+  SizeHiddenPage(browser);
   return browser;
+}
+
+void Host::SizeHiddenPage(Browser* browser,
+                          const ardia::desktop::DesktopPageKeys& only) {
+  auto found = hosted_.find(browser);
+  if (found == hosted_.end() || !found->second.parent) {
+    return;
+  }
+  const uint64_t parent = ParentId(found->second.parent);
+  const ardia::desktop::DesktopPageArea* area = core_.page_areas().ForHiddenPage(
+      parent,
+      core_.KeyOf(browser->GetTabStripModel()->GetActiveWebContents()), only);
+  HWND window = WindowOf(browser);
+  RECT now;
+  if (area && window && found->second.shown.empty() &&
+      ::GetWindowRect(window, &now) &&
+      (now.right - now.left != area->width_px ||
+       now.bottom - now.top != area->height_px)) {
+    base::AutoReset<bool> placing(&placing_, true);
+    ::SetWindowPos(window, nullptr, 0, 0, area->width_px, area->height_px,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE |
+                       SWP_NOOWNERZORDER);
+  }
+  core_.SizeInactiveTabs(browser, parent,
+                         ardia::desktop::DesktopHostCore::PageUnit::kPixels,
+                         only);
+}
+
+void Host::SizeHiddenPages(HWND parent,
+                           const ardia::desktop::DesktopPageKeys& only) {
+  for (const auto& [browser, hosted] : hosted_) {
+    if (hosted.parent == parent) {
+      SizeHiddenPage(browser, only);
+    }
+  }
 }
 
 Browser* Host::BrowserOf(content::WebContents* contents) const {
@@ -1947,6 +1999,7 @@ bool Host::PlaceTab(content::WebContents* contents, HWND parent) {
   if (!source_profile_name.empty() && hosted_[target].profile_name.empty()) {
     hosted_[target].profile_name = source_profile_name;
   }
+  SizeHiddenPage(target, ardia::desktop::OnlyPage(core_.KeyOf(contents)));
   return true;
 }
 
@@ -2588,6 +2641,10 @@ std::optional<std::string> Host::DesktopNameOf(Profile* profile) const {
   return PrivateSessions::Get()->NameForOffer(profile, NameOfProfile(profile));
 }
 
+Profile* Host::LoadedProfileNamed(const std::string& name) const {
+  return FindLoadedProfile(name);
+}
+
 gfx::Rect Host::WindowBounds(uint64_t app_window, const gfx::Size&) const {
   HWND window = ParentOfId(app_window);
   WINDOWPLACEMENT placement = {.length = sizeof(placement)};
@@ -2719,6 +2776,10 @@ void Host::OnTabStripModelChanged(TabStripModel* tab_strip_model,
             },
             base::Unretained(this)));
   }
+}
+
+void Host::OnTabBlockedStateChanged(tabs::TabInterface* tab) {
+  ardia::desktop::DesktopTabObserver::NoteTabBlocked(tab);
 }
 
 void Host::OnBrowserCreated(BrowserWindowInterface* browser) {
