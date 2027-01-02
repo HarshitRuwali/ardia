@@ -62,7 +62,7 @@ contract the app, the CLI, the feedback service and the dashboard build against.
    attachment list, `watch_until`, `issue_number`, `issue_url`) through the collector, with `distinct_id`
    the install id or the one-time id, and opens a GitHub issue. Answers `{ id, name, issue_url }`.
 - The GitHub issue is public: title, description (scrubbed of emails, keys, URL queries and home paths),
-  kind, version, macOS, the reference and a link to the private dashboard page. Attachments, contact,
+  kind, version, OS, the reference and a link to the private dashboard page. Attachments, contact,
   page address and diagnostics never go to GitHub. The form says so.
 - Issue labels follow the repo's rule: `feedback` on every report, plus `bug` for bug and slow,
   `enhancement` for idea, and nothing more for other.
@@ -150,8 +150,14 @@ Record Performance Issue; Copy Diagnostics stays.
   `unsupported` (status -1, never retried) when the platform has no native uploader for the attached files, which is
   what every Windows report on the React Native shell hit and was shown as offline (#4419); then `storage`,
   `server`, `rate_limited`, `expired` and `rejected` from the server's answer.
+- System info and Settings are read when the sheet opens. Try Again resumes the report already created only while
+  the sheet still says the same (an app update alone changes nothing); after any change it creates a new one, with the
+  details read last. While a report is being sent, Preview shows what that send posted. A failed send saved by a
+  version that kept no record of what it posted is sent as a new report, unless only its last step failed: that one may
+  already be filed, so it is resumed while its files, text, contact, watch and switches stay as they were read back,
+  and Preview shows it without System info or Settings (#19212).
 - Windows and Linux hosts without the native sender open the repo's bug form with the details filled instead of the
-  sheet (`scripts/build/linux/linux-port.md` › Report a Problem).
+  sheet (`scripts/platform/linux/linux-port.md` › Report a Problem).
 
 ## CLI
 

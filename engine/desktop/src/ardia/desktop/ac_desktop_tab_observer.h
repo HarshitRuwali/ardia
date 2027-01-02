@@ -49,6 +49,10 @@ namespace find_in_page {
 class FindTabHelper;
 }
 
+namespace tabs {
+class TabInterface;
+}
+
 namespace zoom {
 class ZoomController;
 }
@@ -107,11 +111,13 @@ class DesktopTabObserver : public content::WebContentsObserver,
   static DesktopTabObserver* Attach(content::WebContents* contents,
                                     std::string key,
                                     DesktopTabObserverDelegate delegate);
+  static void NoteTabBlocked(tabs::TabInterface* tab);
   static int TabIdOf(content::WebContents* contents);
   static GURL CommittedPageURL(content::WebContents* contents);
   static double ZoomFactor(content::WebContents* contents);
 
   const std::string& key() const { return key_; }
+  int document_count() const { return document_count_; }
   void ReleaseKey(bool notify_close = false);
   const std::string& profile_name() const { return profile_name_; }
   void set_profile_name(std::string profile_name) {

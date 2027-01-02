@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ardia/desktop/ac_desktop_page_area.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/auto_reset.h"
@@ -116,6 +117,7 @@ class DesktopHostCore {
   ~DesktopHostCore();
 
   static Browser* BrowserOf(content::WebContents* contents);
+  static std::string KeyOf(content::WebContents* contents);
   static std::optional<int> ParseOfferId(std::string_view adopt);
 
   content::WebContents* FindTab(const std::string& key) const;
@@ -123,7 +125,14 @@ class DesktopHostCore {
   void TabDestroyed(DesktopTabObserver* observer);
 
   Browser* CreateHostedBrowser(Profile* profile,
-                               TabStripModelObserver* observer);
+                               TabStripModelObserver* observer,
+                               uint64_t window);
+  enum class PageUnit { kPixels, kDips };
+  void SizeInactiveTabs(Browser* browser,
+                        uint64_t window,
+                        PageUnit unit,
+                        const DesktopPageKeys& only,
+                        float text_scale = 1.f);
   void ClearBrowsers();
   bool IsForeignBrowser(Browser* browser) const;
   Browser* ForeignOwnerOf(const TabStripModel* model) const;
@@ -211,6 +220,7 @@ class DesktopHostCore {
       const TabStripModelChange::Remove& remove,
       base::RepeatingCallback<void(Browser*, const std::string&)> hide_if_shown);
 
+  DesktopPageAreas& page_areas() { return page_areas_; }
   bool creating_browser() const { return creating_browser_; }
   base::AutoReset<bool> ScopedCreatingTab();
   bool creating_tab() const { return creating_tab_; }
@@ -227,6 +237,7 @@ class DesktopHostCore {
 
   std::map<std::string, raw_ptr<content::WebContents>> tabs_;
   std::map<int, DesktopOffer> offers_;
+  DesktopPageAreas page_areas_;
   std::set<Browser*> foreign_;
   std::set<Browser*> popup_browsers_;
   DesktopOpening opening_;
